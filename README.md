@@ -32,6 +32,8 @@ Slice 12 adds `skip_spaces`, `strim`, and `strstrip`.
 
 Slice 13 adds maple `mtree_destroy`.
 
+Slice 14 adds `sysfs_streq`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
