@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`. Slice 23 adds `get_options`. Slice 24 adds `parse_option_str`. Slice 25 adds `next_arg`. Slice 26 adds `kstrtoull`. Slice 27 adds `kstrtoll`. Slice 28 adds `kstrtouint` and `kstrtoint`. Slice 29 adds `kstrtou16` and `kstrtos16`. Slice 30 adds `kstrtou8` and `kstrtos8`. Slice 31 adds `kstrtobool`.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`. Slice 23 adds `get_options`. Slice 24 adds `parse_option_str`. Slice 25 adds `next_arg`. Slice 26 adds `kstrtoull`. Slice 27 adds `kstrtoll`. Slice 28 adds `kstrtouint` and `kstrtoint`. Slice 29 adds `kstrtou16` and `kstrtos16`. Slice 30 adds `kstrtou8` and `kstrtos8`. Slice 31 adds `kstrtobool`. Slice 32 adds `kstrtoudec64`.
 
 ## Components & Boundaries
 
@@ -27,7 +27,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | IDA | [`src/ida.rs`](../src/ida.rs) | Linux `ida_alloc_range` / `ida_free` on a bitmap |
 | String helpers | [`src/string.rs`](../src/string.rs) | Linux string ops plus helpers through `memcpy_and_pad` |
 | Cmdline parse | [`src/cmdline.rs`](../src/cmdline.rs) | Linux `memparse`, `get_option`, `get_options`, `parse_option_str`, and `next_arg` |
-| Integer conversion | [`src/kstrtox.rs`](../src/kstrtox.rs) | Linux `kstrto*` parsers through 8-bit, plus `kstrtobool` |
+| Integer conversion | [`src/kstrtox.rs`](../src/kstrtox.rs) | Linux `kstrto*` parsers, `kstrtobool`, and `kstrtoudec64` |
 
 ## Key Invariants & Contracts
 
@@ -66,6 +66,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 33. `kstrtou16` and `kstrtos16` reject values that do not fit in 16 bits.
 34. `kstrtou8` and `kstrtos8` reject values that do not fit in 8 bits.
 35. `kstrtobool` matches a prefix such as `y`, `n`, `on`, or `off`.
+36. `kstrtoudec64` scales a decimal by `10^scale` and truncates extra digits.
 
 ## External Integrations & Data Stores
 

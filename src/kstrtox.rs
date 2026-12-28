@@ -7,6 +7,8 @@
 //! that do not fit in 32, 16, or 8 bits. `kstrtobool` matches a prefix:
 //! `e/y/t/1`, `d/n/f/0`, or `on`/`off`. Overflow returns `ERANGE`. Parse
 //! errors return `EINVAL`. The result is written only on success.
+//! `kstrtoudec64` parses a scaled decimal: scale 3 turns `"123.45"` into
+//! `123450`. Extra fractional digits are truncated.
 
 use crate::errno::Errno;
 
@@ -103,6 +105,80 @@ pub fn kstrtobool(s: &[u8]) -> Result<bool, Errno> {
         },
         _ => Err(Errno::Inval),
     }
+}
+
+/// Linux `kstrtoudec64`.
+pub fn kstrtoudec64(s: &[u8], scale: u32) -> Result<u64, Errno> {
+    let mut rest = s;
+    if byte_at(rest, 0) == b'+' {
+        rest = rest.get(1..).unwrap_or(&[]);
+    }
+    parse_udec64(rest, scale)
+}
+
+fn parse_udec64(s: &[u8], scale: u32) -> Result<u64, Errno> {
+    let (mut result, rv_int) = parse_dec_digits(s, 0, u32::MAX, 0)?;
+    let mut i = rv_int as usize;
+    if byte_at(s, i) == b'.' {
+        i += 1;
+    }
+    let (frac, rv_frac) = parse_dec_digits(s, i, scale, result)?;
+    result = frac;
+    i += rv_frac as usize;
+    if rv_int == 0 && rv_frac == 0 && !byte_at(s, i).is_ascii_digit() {
+        return Err(Errno::Inval);
+    }
+    while byte_at(s, i).is_ascii_digit() {
+        i += 1;
+    }
+    if byte_at(s, i) == b'\n' {
+        i += 1;
+    }
+    if byte_at(s, i) != 0 {
+        return Err(Errno::Inval);
+    }
+    let pad = scale - rv_frac;
+    if result != 0 {
+        if pad > 19 {
+            return Err(Errno::Range);
+        }
+        result = result.checked_mul(pow10(pad)).ok_or(Errno::Range)?;
+    }
+    Ok(result)
+}
+
+fn parse_dec_digits(
+    s: &[u8],
+    start: usize,
+    max_chars: u32,
+    init: u64,
+) -> Result<(u64, u32), Errno> {
+    let mut result = init;
+    let mut consumed = 0u32;
+    let mut i = start;
+    while consumed < max_chars && i < s.len() && s[i] != 0 {
+        if !s[i].is_ascii_digit() {
+            break;
+        }
+        let val = u64::from(s[i] - b'0');
+        result = result
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(val))
+            .ok_or(Errno::Range)?;
+        i += 1;
+        consumed += 1;
+    }
+    Ok((result, consumed))
+}
+
+fn pow10(exp: u32) -> u64 {
+    let mut value = 1u64;
+    let mut n = 0u32;
+    while n < exp {
+        value *= 10;
+        n += 1;
+    }
+    value
 }
 
 fn parse_u64(s: &[u8], mut base: u32) -> Result<u64, Errno> {
@@ -287,5 +363,41 @@ mod tests {
         assert_eq!(kstrtobool(b"maybe\0").unwrap_err(), Errno::Inval);
         assert_eq!(kstrtobool(b"\0").unwrap_err(), Errno::Inval);
         assert_eq!(kstrtobool(b" yes\0").unwrap_err(), Errno::Inval);
+    }
+
+    #[test]
+    fn kstrtoudec64_scales_and_truncates() {
+        assert_eq!(kstrtoudec64(b"1.5\0", 1).unwrap(), 15);
+        assert_eq!(kstrtoudec64(b"1.234\0", 3).unwrap(), 1234);
+        assert_eq!(kstrtoudec64(b"42\0", 3).unwrap(), 42000);
+        assert_eq!(kstrtoudec64(b"123.\0", 2).unwrap(), 12300);
+        assert_eq!(kstrtoudec64(b".5\0", 1).unwrap(), 5);
+        assert_eq!(kstrtoudec64(b".5\0", 0).unwrap(), 0);
+        assert_eq!(kstrtoudec64(b"1.2\0", 3).unwrap(), 1200);
+        assert_eq!(kstrtoudec64(b"1.23456\0", 3).unwrap(), 1234);
+        assert_eq!(kstrtoudec64(b"1.234\0", 0).unwrap(), 1);
+        assert_eq!(kstrtoudec64(b"+1.5\n\0", 1).unwrap(), 15);
+        assert_eq!(kstrtoudec64(b"1.\0", 0).unwrap(), 1);
+        assert_eq!(
+            kstrtoudec64(b"18446744073.709551615\0", 9).unwrap(),
+            u64::MAX
+        );
+        assert_eq!(kstrtoudec64(b"0.00000000000000000001\0", 20).unwrap(), 1);
+        assert_eq!(
+            kstrtoudec64(b"0.0000000000000000000012345\0", 23).unwrap(),
+            123
+        );
+        assert_eq!(kstrtoudec64(b"\0", 3).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoudec64(b".\0", 3).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoudec64(b"-1.5\0", 1).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoudec64(b"1.2x\0", 3).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoudec64(b" 1.5\0", 1).unwrap_err(), Errno::Inval);
+        assert_eq!(
+            kstrtoudec64(b"18446744073710.551615\0", 6).unwrap_err(),
+            Errno::Range
+        );
+        assert_eq!(kstrtoudec64(b"1.0\0", 21).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtoudec64(b"0.2\0", 20).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtoudec64(b"1\0", 20).unwrap_err(), Errno::Range);
     }
 }
