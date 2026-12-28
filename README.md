@@ -22,6 +22,8 @@ Slice 7 adds `mtree_alloc_range` / `mtree_alloc_rrange` gap allocation.
 
 Slice 8 adds `mtree_alloc_cyclic`.
 
+Slice 9 adds IDA bitmap allocation: `ida_alloc_range`, `ida_free`, and `ida_find_first_range`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
