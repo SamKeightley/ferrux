@@ -8,6 +8,7 @@
 //! `match_int` parses a captured substring with `simple_strtol` base 0.
 //! `match_uint` parses a captured substring with `kstrtouint` base 10.
 //! `match_u64` parses a captured substring with `kstrtoull` base 0.
+//! `match_octal` parses a captured substring with `simple_strtol` base 8.
 
 use crate::errno::Errno;
 use crate::kstrtox::{kstrtouint, kstrtoull};
@@ -57,6 +58,14 @@ pub fn match_token(s: &[u8], table: &[MatchToken<'_>], args: &mut [Substring]) -
 /// number are ignored. A substring of 24 or more bytes returns `ERANGE`.
 pub fn match_int(s: &[u8], arg: Substring) -> Result<i32, Errno> {
     match_number(s, arg, 0)
+}
+
+/// Linux `match_octal`.
+///
+/// Parses `arg` from `s` with `simple_strtol` base 8. Trailing bytes after the
+/// number are ignored. A substring of 24 or more bytes returns `ERANGE`.
+pub fn match_octal(s: &[u8], arg: Substring) -> Result<i32, Errno> {
+    match_number(s, arg, 8)
 }
 
 /// Linux `match_uint`.
@@ -498,6 +507,44 @@ mod tests {
         let long = [b'1'; 24];
         assert_eq!(
             match_u64(&long, Substring { from: 0, to: 24 }),
+            Err(Errno::Range)
+        );
+    }
+
+    #[test]
+    fn match_octal_parses_base8_and_rejects_range() {
+        assert_eq!(match_octal(b"10", Substring { from: 0, to: 2 }), Ok(8));
+        assert_eq!(match_octal(b"010", Substring { from: 0, to: 3 }), Ok(8));
+        assert_eq!(match_octal(b"-10", Substring { from: 0, to: 3 }), Ok(-8));
+        assert_eq!(match_octal(b"12abc", Substring { from: 0, to: 5 }), Ok(10));
+        assert_eq!(match_octal(b"08", Substring { from: 0, to: 2 }), Ok(0));
+        assert_eq!(
+            match_octal(b"8", Substring { from: 0, to: 1 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_octal(b"", Substring { from: 0, to: 0 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_octal(b"17777777777", Substring { from: 0, to: 11 }),
+            Ok(i32::MAX)
+        );
+        assert_eq!(
+            match_octal(b"20000000000", Substring { from: 0, to: 11 }),
+            Err(Errno::Range)
+        );
+        assert_eq!(
+            match_octal(b"-20000000000", Substring { from: 0, to: 12 }),
+            Ok(i32::MIN)
+        );
+        assert_eq!(
+            match_octal(b"-20000000001", Substring { from: 0, to: 12 }),
+            Err(Errno::Range)
+        );
+        let long = [b'1'; 24];
+        assert_eq!(
+            match_octal(&long, Substring { from: 0, to: 24 }),
             Err(Errno::Range)
         );
     }
