@@ -3,10 +3,9 @@
 //!
 //! `kstrtoull` accepts an optional leading `+`, an optional trailing newline,
 //! and base 0 autodetection. `kstrtoll` also accepts a leading `-`.
-//! `kstrtouint`/`kstrtoint` and `kstrtou16`/`kstrtos16` reuse those parsers,
-//! then reject values that do not fit in 32 or 16 bits. Overflow returns
-//! `ERANGE`. Parse errors return `EINVAL`. The result is written only on
-//! success.
+//! Narrower `kstrto*` parsers reuse those 64-bit parsers, then reject values
+//! that do not fit in 32, 16, or 8 bits. Overflow returns `ERANGE`. Parse
+//! errors return `EINVAL`. The result is written only on success.
 
 use crate::errno::Errno;
 
@@ -71,6 +70,24 @@ pub fn kstrtos16(s: &[u8], base: u32) -> Result<i16, Errno> {
         return Err(Errno::Range);
     }
     Ok(tmp as i16)
+}
+
+/// Linux `kstrtou8`.
+pub fn kstrtou8(s: &[u8], base: u32) -> Result<u8, Errno> {
+    let tmp = kstrtoull(s, base)?;
+    if tmp > u64::from(u8::MAX) {
+        return Err(Errno::Range);
+    }
+    Ok(tmp as u8)
+}
+
+/// Linux `kstrtos8`.
+pub fn kstrtos8(s: &[u8], base: u32) -> Result<i8, Errno> {
+    let tmp = kstrtoll(s, base)?;
+    if tmp < i64::from(i8::MIN) || tmp > i64::from(i8::MAX) {
+        return Err(Errno::Range);
+    }
+    Ok(tmp as i8)
 }
 
 fn parse_u64(s: &[u8], mut base: u32) -> Result<u64, Errno> {
@@ -220,5 +237,20 @@ mod tests {
         assert_eq!(kstrtos16(b"32768\0", 10).unwrap_err(), Errno::Range);
         assert_eq!(kstrtos16(b"-32769\0", 10).unwrap_err(), Errno::Range);
         assert_eq!(kstrtos16(b"12x\0", 10).unwrap_err(), Errno::Inval);
+    }
+
+    #[test]
+    fn kstrto8_rejects_values_outside_8_bits() {
+        assert_eq!(kstrtou8(b"255\0", 10).unwrap(), u8::MAX);
+        assert_eq!(kstrtou8(b"+42\n\0", 10).unwrap(), 42);
+        assert_eq!(kstrtou8(b"0xff\0", 0).unwrap(), u8::MAX);
+        assert_eq!(kstrtou8(b"256\0", 10).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtou8(b"-1\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtos8(b"127\0", 10).unwrap(), i8::MAX);
+        assert_eq!(kstrtos8(b"-128\0", 10).unwrap(), i8::MIN);
+        assert_eq!(kstrtos8(b"-42\0", 10).unwrap(), -42);
+        assert_eq!(kstrtos8(b"128\0", 10).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtos8(b"-129\0", 10).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtos8(b"12x\0", 10).unwrap_err(), Errno::Inval);
     }
 }
