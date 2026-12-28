@@ -51,8 +51,7 @@
 | IDR allocator on XArray | [`src/idr.rs`](./src/idr.rs) |
 | Maple-tree range store/load/erase/alloc | [`src/maple.rs`](./src/maple.rs) |
 | IDA bitmap allocator | [`src/ida.rs`](./src/ida.rs) |
-| Linux `lib/string.c` helpers | [`src/string.rs`](./src/string.rs) |
-| string helpers through `memcpy_and_pad` | [`src/string.rs`](./src/string.rs) |
+| String helpers and `memparse` | [`src/string.rs`](./src/string.rs) · [`src/cmdline.rs`](./src/cmdline.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -71,17 +70,13 @@
 - **Maple gaps:** `alloc_range` takes the lowest fitting gap; `alloc_rrange` takes the highest. No gap returns `EBUSY`. `size == 0` or `min > max` returns `EINVAL`.
 - **Maple cyclic:** `alloc_cyclic` searches from `*next` for one free index, then wraps to `range_lo`. Success reports whether the search wrapped.
 - **Maple walk:** `find` returns the entry at or after `*index` and advances `*index` past that range. `next`/`prev` skip the range containing the start index.
-- **Maple destroy:** `destroy` drops every stored entry and leaves the arena reusable.
-- **Maple dup:** `dup` requires an empty destination. A short arena returns `ENOMEM` and leaves the destination empty.
+- **Maple destroy/dup:** `destroy` clears the arena. `dup` needs an empty destination; a short arena returns `ENOMEM` and leaves it empty.
 - **IDA ranges:** `ida_alloc_range` `min`/`max` are inclusive. `max > INT_MAX` clamps to `INT_MAX`. No free ID returns `ENOSPC`.
 - **C strings:** Slice helpers stop at the first NUL or the slice end. `sized_strscpy` returns `E2BIG` when truncated. Short copy buffers return `EINVAL`.
 - **Whitespace:** Linux `isspace` is tab–CR, space, and `0xA0`. `strim` writes a NUL over the first trailing space.
 - **sysfs_streq:** Strings match if they are equal, or if one has exactly one trailing newline.
-- **match_string:** Scan at most `n` entries and stop at the first `None`. A miss returns `EINVAL`.
-- **sysfs_match_string:** Same scan as `match_string`, but compares with `sysfs_streq`.
-- **kbasename:** Returns the index after the last `/`, or `0` when the path has no slash.
-- **strreplace:** Replaces every `old` with `new` until the first NUL. Bytes after that NUL stay unchanged.
-- **memcpy_and_pad:** Copies `count` bytes and pads the rest of `dest`. A short `dest` copies only `dest.len()` bytes. Short `src` returns `EINVAL`.
+- **String match/copy:** `match_string` / `sysfs_match_string` stop at `None` and return `EINVAL` on a miss. `kbasename` is the index after the last `/`. `strreplace` stops at NUL. `memcpy_and_pad` pads leftover `dest` bytes.
+- **memparse:** Base-0 integer plus optional `K/M/G/T/P/E` suffix. Overflow saturates to `u64::MAX` and still consumes the suffix.
 
 ## On-Demand Context Hub
 
