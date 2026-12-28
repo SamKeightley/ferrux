@@ -51,6 +51,7 @@
 | IDR allocator on XArray | [`src/idr.rs`](./src/idr.rs) |
 | Maple-tree range store/load/erase/alloc | [`src/maple.rs`](./src/maple.rs) |
 | IDA bitmap allocator | [`src/ida.rs`](./src/ida.rs) |
+| Linux `lib/string.c` helpers | [`src/string.rs`](./src/string.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -69,6 +70,7 @@
 - **Maple gaps:** `alloc_range` takes the lowest fitting gap; `alloc_rrange` takes the highest. No gap returns `EBUSY`. `size == 0` or `min > max` returns `EINVAL`.
 - **Maple cyclic:** `alloc_cyclic` searches from `*next` for one free index, then wraps to `range_lo`. Success reports whether the search wrapped.
 - **IDA ranges:** `ida_alloc_range` `min`/`max` are inclusive. `max > INT_MAX` clamps to `INT_MAX`. No free ID returns `ENOSPC`.
+- **C strings:** Slice helpers stop at the first NUL or the slice end. `sized_strscpy` returns `E2BIG` when truncated. Short copy buffers return `EINVAL`.
 
 ## On-Demand Context Hub
 

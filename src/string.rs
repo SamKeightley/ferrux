@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-2.0
+//! Linux `lib/string.c` helpers on bounded byte slices.
+//!
+//! C strings are `&[u8]` that stop at the first NUL or at the slice end.
+//! Pointer-returning C APIs become indices. Unbounded `strcpy` / `strcat`
+//! are omitted in favour of `sized_strscpy` and `strlcat`.
+
+use crate::errno::Errno;
+
+fn c_len(s: &[u8]) -> usize {
+    s.iter().position(|&b| b == 0).unwrap_or(s.len())
+}
+
+fn byte_at(s: &[u8], i: usize) -> u8 {
+    s.get(i).copied().unwrap_or(0)
+}
+
+fn ascii_tolower(c: u8) -> u8 {
+    if c.is_ascii_uppercase() {
+        c + (b'a' - b'A')
+    } else {
+        c
+    }
+}
+
+/// Linux `strlen`. Stops at the first NUL or the slice end.
+#[must_use]
+pub fn strlen(s: &[u8]) -> usize {
+    c_len(s)
+}
+
+/// Linux `strnlen`.
+#[must_use]
+pub fn strnlen(s: &[u8], count: usize) -> usize {
+    let limit = count.min(s.len());
+    s[..limit].iter().position(|&b| b == 0).unwrap_or(limit)
+}
+
+/// Linux `strcmp`. Returns `-1`, `0`, or `1`.
+#[must_use]
+pub fn strcmp(cs: &[u8], ct: &[u8]) -> i32 {
+    let mut i = 0;
+    loop {
+        let c1 = byte_at(cs, i);
+        let c2 = byte_at(ct, i);
+        if c1 != c2 {
+            return if c1 < c2 { -1 } else { 1 };
+        }
+        if c1 == 0 {
+            return 0;
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strncmp`.
+#[must_use]
+pub fn strncmp(cs: &[u8], ct: &[u8], count: usize) -> i32 {
+    let mut i = 0;
+    let mut left = count;
+    while left > 0 {
+        let c1 = byte_at(cs, i);
+        let c2 = byte_at(ct, i);
+        if c1 != c2 {
+            return if c1 < c2 { -1 } else { 1 };
+        }
+        if c1 == 0 {
+            break;
+        }
+        i += 1;
+        left -= 1;
+    }
+    0
+}
+
+/// Linux `strcasecmp`.
+#[must_use]
+pub fn strcasecmp(s1: &[u8], s2: &[u8]) -> i32 {
+    let mut i = 0;
+    loop {
+        let c1 = i32::from(ascii_tolower(byte_at(s1, i)));
+        let c2 = i32::from(ascii_tolower(byte_at(s2, i)));
+        if c1 != c2 {
+            return c1 - c2;
+        }
+        if c1 == 0 {
+            return 0;
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strncasecmp`. `len == 0` returns 0.
+#[must_use]
+pub fn strncasecmp(s1: &[u8], s2: &[u8], len: usize) -> i32 {
+    if len == 0 {
+        return 0;
+    }
+    let mut i = 0;
+    let mut left = len;
+    loop {
+        let mut c1 = byte_at(s1, i);
+        let mut c2 = byte_at(s2, i);
+        if c1 == 0 || c2 == 0 {
+            return i32::from(c1) - i32::from(c2);
+        }
+        if c1 != c2 {
+            c1 = ascii_tolower(c1);
+            c2 = ascii_tolower(c2);
+            if c1 != c2 {
+                return i32::from(c1) - i32::from(c2);
+            }
+        }
+        left -= 1;
+        if left == 0 {
+            return i32::from(c1) - i32::from(c2);
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strchr`. Searching for NUL finds the terminator.
+#[must_use]
+pub fn strchr(s: &[u8], c: u8) -> Option<usize> {
+    let mut i = 0;
+    loop {
+        let b = byte_at(s, i);
+        if b == c {
+            if i < s.len() || c == 0 {
+                return Some(i.min(s.len()));
+            }
+            return None;
+        }
+        if b == 0 {
+            return None;
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strrchr`.
+#[must_use]
+pub fn strrchr(s: &[u8], c: u8) -> Option<usize> {
+    let mut last = None;
+    let mut i = 0;
+    loop {
+        let b = byte_at(s, i);
+        if b == c {
+            last = Some(i.min(s.len()));
+        }
+        if b == 0 {
+            return last;
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strnchr`.
+#[must_use]
+pub fn strnchr(s: &[u8], count: usize, c: u8) -> Option<usize> {
+    let mut i = 0;
+    let mut left = count;
+    while left > 0 {
+        let b = byte_at(s, i);
+        if b == c {
+            return Some(i.min(s.len()));
+        }
+        if b == 0 {
+            break;
+        }
+        i += 1;
+        left -= 1;
+    }
+    None
+}
+
+/// Linux `strspn`.
+#[must_use]
+pub fn strspn(s: &[u8], accept: &[u8]) -> usize {
+    let mut i = 0;
+    loop {
+        let b = byte_at(s, i);
+        if b == 0 || strchr(accept, b).is_none() {
+            return i;
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strcspn`.
+#[must_use]
+pub fn strcspn(s: &[u8], reject: &[u8]) -> usize {
+    let mut i = 0;
+    loop {
+        let b = byte_at(s, i);
+        if b == 0 || strchr(reject, b).is_some() {
+            return i;
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strpbrk`.
+#[must_use]
+pub fn strpbrk(cs: &[u8], ct: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    loop {
+        let b = byte_at(cs, i);
+        if b == 0 {
+            return None;
+        }
+        if strchr(ct, b).is_some() {
+            return Some(i);
+        }
+        i += 1;
+    }
+}
+
+/// Linux `strstr`. An empty needle returns index 0.
+#[must_use]
+pub fn strstr(s1: &[u8], s2: &[u8]) -> Option<usize> {
+    let l2 = strlen(s2);
+    if l2 == 0 {
+        return Some(0);
+    }
+    let mut l1 = strlen(s1);
+    let mut i = 0;
+    while l1 >= l2 {
+        l1 -= 1;
+        if memcmp(&s1[i..], &s2[..l2.min(s2.len())], l2) == 0 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Linux `strnstr`.
+#[must_use]
+pub fn strnstr(s1: &[u8], s2: &[u8], len: usize) -> Option<usize> {
+    let l2 = strlen(s2);
+    if l2 == 0 {
+        return Some(0);
+    }
+    let mut left = len;
+    let mut i = 0;
+    while left >= l2 {
+        left -= 1;
+        if i + l2 <= s1.len() && memcmp(&s1[i..], &s2[..l2.min(s2.len())], l2) == 0 {
+            return Some(i);
+        }
+        i += 1;
+        if i >= s1.len() {
+            break;
+        }
+    }
+    None
+}
+
+/// Linux `strstarts`.
+#[must_use]
+pub fn strstarts(s: &[u8], prefix: &[u8]) -> bool {
+    strncmp(s, prefix, strlen(prefix)) == 0
+}
+
+/// Linux `sized_strscpy`. Always NUL-terminates `dest` when `count > 0`.
+pub fn sized_strscpy(dest: &mut [u8], src: &[u8], count: usize) -> Result<usize, Errno> {
+    if count == 0 || count > i32::MAX as usize {
+        return Err(Errno::TooBig);
+    }
+    if dest.len() < count {
+        return Err(Errno::Inval);
+    }
+    let src_len = strlen(src);
+    let copy = src_len.min(count - 1);
+    dest[..copy].copy_from_slice(&src[..copy]);
+    dest[copy] = 0;
+    if src_len >= count {
+        Err(Errno::TooBig)
+    } else {
+        Ok(copy)
+    }
+}
+
+/// Linux `strlcat`. Returns the length it tried to create.
+pub fn strlcat(dest: &mut [u8], src: &[u8], count: usize) -> Result<usize, Errno> {
+    if dest.len() < count {
+        return Err(Errno::Inval);
+    }
+    let dsize = strlen(&dest[..count.min(dest.len())]);
+    if dsize >= count {
+        return Err(Errno::Inval);
+    }
+    let src_len = strlen(src);
+    let res = dsize + src_len;
+    let room = count - dsize;
+    let copy = if src_len >= room { room - 1 } else { src_len };
+    dest[dsize..dsize + copy].copy_from_slice(&src[..copy]);
+    dest[dsize + copy] = 0;
+    Ok(res)
+}
+
+/// Linux `memset`.
+pub fn memset(buf: &mut [u8], c: u8) {
+    buf.fill(c);
+}
+
+/// Linux `memset16`. `count` is the number of `u16` values.
+pub fn memset16(buf: &mut [u16], v: u16, count: usize) -> Result<(), Errno> {
+    if buf.len() < count {
+        return Err(Errno::Inval);
+    }
+    buf[..count].fill(v);
+    Ok(())
+}
+
+/// Linux `memset32`.
+pub fn memset32(buf: &mut [u32], v: u32, count: usize) -> Result<(), Errno> {
+    if buf.len() < count {
+        return Err(Errno::Inval);
+    }
+    buf[..count].fill(v);
+    Ok(())
+}
+
+/// Linux `memset64`.
+pub fn memset64(buf: &mut [u64], v: u64, count: usize) -> Result<(), Errno> {
+    if buf.len() < count {
+        return Err(Errno::Inval);
+    }
+    buf[..count].fill(v);
+    Ok(())
+}
+
+/// Linux `memcpy`. `dest` must hold every byte of `src`.
+pub fn memcpy(dest: &mut [u8], src: &[u8]) -> Result<(), Errno> {
+    if dest.len() < src.len() {
+        return Err(Errno::Inval);
+    }
+    dest[..src.len()].copy_from_slice(src);
+    Ok(())
+}
+
+/// Linux `memmove` inside one buffer. Overlap is allowed.
+pub fn memmove(buf: &mut [u8], dest: usize, src: usize, count: usize) -> Result<(), Errno> {
+    let dest_end = dest.checked_add(count).ok_or(Errno::Inval)?;
+    let src_end = src.checked_add(count).ok_or(Errno::Inval)?;
+    if dest_end > buf.len() || src_end > buf.len() {
+        return Err(Errno::Inval);
+    }
+    buf.copy_within(src..src_end, dest);
+    Ok(())
+}
+
+/// Linux `memcmp`. Returns the first differing unsigned-byte difference.
+#[must_use]
+pub fn memcmp(cs: &[u8], ct: &[u8], count: usize) -> i32 {
+    let n = count.min(cs.len()).min(ct.len());
+    for i in 0..n {
+        if cs[i] != ct[i] {
+            return i32::from(cs[i]) - i32::from(ct[i]);
+        }
+    }
+    0
+}
+
+/// Linux `bcmp`. Only the zero / non-zero result is meaningful.
+#[must_use]
+pub fn bcmp(a: &[u8], b: &[u8], len: usize) -> i32 {
+    memcmp(a, b, len)
+}
+
+/// Linux `memchr`.
+#[must_use]
+pub fn memchr(s: &[u8], c: u8, n: usize) -> Option<usize> {
+    s.iter().take(n).position(|&b| b == c)
+}
+
+/// Linux `memscan`. Returns `n` when `c` is absent, one past the searched area.
+#[must_use]
+pub fn memscan(s: &[u8], c: u8, size: usize) -> usize {
+    memchr(s, c, size).unwrap_or(size.min(s.len()))
+}
+
+/// Linux `memchr_inv`. First byte that is not `c`.
+#[must_use]
+pub fn memchr_inv(start: &[u8], c: u8, bytes: usize) -> Option<usize> {
+    start.iter().take(bytes).position(|&b| b != c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strlen_and_compare_match_linux() {
+        assert_eq!(strlen(b"abc\0xyz"), 3);
+        assert_eq!(strnlen(b"abcdef", 3), 3);
+        assert_eq!(strcmp(b"abc\0", b"abd\0"), -1);
+        assert_eq!(strcmp(b"abc\0", b"abc\0"), 0);
+        assert_eq!(strncmp(b"abc", b"abd", 2), 0);
+        assert_eq!(strcasecmp(b"AbC\0", b"aBc\0"), 0);
+        assert_eq!(strncasecmp(b"AbC", b"abd", 0), 0);
+        assert!(strcasecmp(b"abc\0", b"ABD\0") < 0);
+    }
+
+    #[test]
+    fn search_and_span_match_linux() {
+        assert_eq!(strchr(b"abc\0", b'b'), Some(1));
+        assert_eq!(strchr(b"abc\0", 0), Some(3));
+        assert_eq!(strrchr(b"abca\0", b'a'), Some(3));
+        assert_eq!(strnchr(b"abc", 2, b'c'), None);
+        assert_eq!(strspn(b"aabbc", b"ab\0"), 4);
+        assert_eq!(strcspn(b"hello", b"l\0"), 2);
+        assert_eq!(strpbrk(b"hello", b"ol\0"), Some(2));
+        assert_eq!(strstr(b"hello", b""), Some(0));
+        assert_eq!(strstr(b"hello", b"ll\0"), Some(2));
+        assert_eq!(strnstr(b"hello", b"lo\0", 4), None);
+        assert!(strstarts(b"kernel", b"kern"));
+    }
+
+    #[test]
+    fn copy_concat_and_memory_ops() {
+        let mut dest = [0xffu8; 8];
+        assert_eq!(sized_strscpy(&mut dest, b"hi\0", 8).unwrap(), 2);
+        assert_eq!(&dest[..3], b"hi\0");
+        assert_eq!(
+            sized_strscpy(&mut dest, b"toolong\0", 4).unwrap_err(),
+            Errno::TooBig
+        );
+        assert_eq!(&dest[..4], b"too\0");
+        assert_eq!(
+            sized_strscpy(&mut dest, b"x", 0).unwrap_err(),
+            Errno::TooBig
+        );
+
+        let mut cat = *b"ab\0xxxxx";
+        assert_eq!(strlcat(&mut cat, b"cd\0", 8).unwrap(), 4);
+        assert_eq!(&cat[..5], b"abcd\0");
+
+        let mut mem = [1u8, 2, 3, 4, 5];
+        memset(&mut mem[1..3], 9);
+        assert_eq!(mem, [1, 9, 9, 4, 5]);
+        memcpy(&mut mem[3..], &[7, 8]).unwrap();
+        assert_eq!(mem, [1, 9, 9, 7, 8]);
+        memmove(&mut mem, 1, 0, 4).unwrap();
+        assert_eq!(mem, [1, 1, 9, 9, 7]);
+        assert_eq!(memcmp(b"ab", b"ac", 2), -1);
+        assert_eq!(bcmp(b"ab", b"ab", 2), 0);
+        assert_eq!(memchr(b"abcd", b'c', 4), Some(2));
+        assert_eq!(memscan(b"abcd", b'z', 4), 4);
+        assert_eq!(memchr_inv(&[7, 7, 7, 1], 7, 4), Some(3));
+        assert_eq!(memchr_inv(&[7, 7], 7, 2), None);
+
+        let mut w16 = [0u16; 3];
+        memset16(&mut w16, 0xb1b2, 2).unwrap();
+        assert_eq!(w16, [0xb1b2, 0xb1b2, 0]);
+        let mut w32 = [0u32; 2];
+        memset32(&mut w32, 0xb1b2_b3b4, 1).unwrap();
+        assert_eq!(w32, [0xb1b2_b3b4, 0]);
+        let mut w64 = [0u64; 2];
+        memset64(&mut w64, 9, 2).unwrap();
+        assert_eq!(w64, [9, 9]);
+    }
+}
