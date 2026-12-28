@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! xxHash matching Linux `lib/xxhash.c`.
 //!
-//! `xxh64` hashes a byte slice with a seed. Streaming uses [`Xxh64State`].
+//! `xxh32` and `xxh64` hash a byte slice with a seed. Streaming uses [`Xxh64State`].
+
+const PRIME32_1: u32 = 2_654_435_761;
+const PRIME32_2: u32 = 2_246_822_519;
+const PRIME32_3: u32 = 3_266_489_917;
+const PRIME32_4: u32 = 668_265_263;
+const PRIME32_5: u32 = 374_761_393;
 
 const PRIME64_1: u64 = 11_400_714_785_074_694_791;
 const PRIME64_2: u64 = 14_029_467_366_897_019_727;
@@ -23,6 +29,67 @@ fn le32(bytes: &[u8]) -> u32 {
     let mut buf = [0u8; 4];
     buf.copy_from_slice(&bytes[..4]);
     u32::from_le_bytes(buf)
+}
+
+fn xxh32_round(seed: u32, input: u32) -> u32 {
+    let mut seed = seed.wrapping_add(input.wrapping_mul(PRIME32_2));
+    seed = seed.rotate_left(13);
+    seed.wrapping_mul(PRIME32_1)
+}
+
+/// Calculate the 32-bit xxHash of `input` with `seed`.
+pub fn xxh32(input: &[u8], seed: u32) -> u32 {
+    let n = input.len();
+    let mut p = 0;
+    let mut h32 = if n >= 16 {
+        let limit = n - 16;
+        let mut v1 = seed.wrapping_add(PRIME32_1).wrapping_add(PRIME32_2);
+        let mut v2 = seed.wrapping_add(PRIME32_2);
+        let mut v3 = seed;
+        let mut v4 = seed.wrapping_sub(PRIME32_1);
+
+        loop {
+            v1 = xxh32_round(v1, le32(&input[p..]));
+            p += 4;
+            v2 = xxh32_round(v2, le32(&input[p..]));
+            p += 4;
+            v3 = xxh32_round(v3, le32(&input[p..]));
+            p += 4;
+            v4 = xxh32_round(v4, le32(&input[p..]));
+            p += 4;
+            if p > limit {
+                break;
+            }
+        }
+
+        v1.rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18))
+    } else {
+        seed.wrapping_add(PRIME32_5)
+    };
+
+    h32 = h32.wrapping_add(n as u32);
+
+    while p + 4 <= n {
+        h32 = h32.wrapping_add(le32(&input[p..]).wrapping_mul(PRIME32_3));
+        h32 = h32.rotate_left(17).wrapping_mul(PRIME32_4);
+        p += 4;
+    }
+
+    while p < n {
+        h32 = h32.wrapping_add(u32::from(input[p]).wrapping_mul(PRIME32_5));
+        h32 = h32.rotate_left(11).wrapping_mul(PRIME32_1);
+        p += 1;
+    }
+
+    h32 ^= h32 >> 15;
+    h32 = h32.wrapping_mul(PRIME32_2);
+    h32 ^= h32 >> 13;
+    h32 = h32.wrapping_mul(PRIME32_3);
+    h32 ^= h32 >> 16;
+    h32
 }
 
 fn xxh64_round(acc: u64, input: u64) -> u64 {
@@ -228,6 +295,52 @@ mod tests {
             byte_gen = byte_gen.wrapping_mul(PRIME64_GEN);
         }
         buf
+    }
+
+    #[test]
+    fn xxh32_matches_linux_kunit_vectors() {
+        let buf = test_buf();
+        let cases = [
+            (0, 0, 0x02CC_5D05),
+            (1, 0, 0xCF65_B03E),
+            (3, 0, 0xC238_84F5),
+            (4, 0, 0xA9DE_7CE9),
+            (5, 0, 0xEB17_34BB),
+            (8, 0, 0xA3F6_F44B),
+            (14, 0, 0x1208_E7E2),
+            (15, 0, 0x6B85_9E14),
+            (16, 0, 0x93BA_3759),
+            (17, 0, 0x89FD_C23E),
+            (31, 0, 0x5F40_E562),
+            (32, 0, 0xD898_29EC),
+            (33, 0, 0x31A4_27E5),
+            (63, 0, 0xF1D4_8FDB),
+            (64, 0, 0x02E9_5DBB),
+            (65, 0, 0x1699_2B3D),
+            (100, 0, 0x96AD_8143),
+            (222, 0, 0x5BD1_1DBD),
+            (0, 0x9E37_79B1, 0x36B7_8AE7),
+            (1, 0x9E37_79B1, 0xB454_5AA4),
+            (3, 0x9E37_79B1, 0x1A26_9947),
+            (4, 0x9E37_79B1, 0x2BAA_FE83),
+            (5, 0x9E37_79B1, 0x5874_DAB0),
+            (8, 0x9E37_79B1, 0xC2A8_E239),
+            (14, 0x9E37_79B1, 0x6AF1_D1FE),
+            (15, 0x9E37_79B1, 0xAD53_090D),
+            (16, 0x9E37_79B1, 0xA94F_C1E1),
+            (17, 0x9E37_79B1, 0xC991_0739),
+            (31, 0x9E37_79B1, 0x5C0C_3350),
+            (32, 0x9E37_79B1, 0xA5C4_4467),
+            (33, 0x9E37_79B1, 0x0DE5_B1F9),
+            (63, 0x9E37_79B1, 0x956B_3D77),
+            (64, 0x9E37_79B1, 0xCF82_F830),
+            (65, 0x9E37_79B1, 0x428E_EC5F),
+            (100, 0x9E37_79B1, 0x83D4_8124),
+            (222, 0x9E37_79B1, 0x5880_3C5F),
+        ];
+        for (len, seed, hash) in cases {
+            assert_eq!(xxh32(&buf[..len], seed), hash);
+        }
     }
 
     #[test]
