@@ -11,6 +11,7 @@
 //! `intlog10` converts that result with `log10(2)`.
 //! `reciprocal_value` builds the multiplier used by `reciprocal_divide`.
 //! `reciprocal_value_adv` builds the advanced multiplier used by JIT divide.
+//! `rational_best_approximation` finds a bounded continued-fraction convergent.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -172,6 +173,63 @@ pub fn reciprocal_divide_adv(n: u32, d: u32) -> u32 {
         result = ((u64::from(result) * u64::from(rvalue.m)) >> 32) as u32;
         result >> rvalue.sh
     }
+}
+
+/// Linux `rational_best_approximation`.
+///
+/// Returns `(best_numerator, best_denominator)` for `given_numerator /
+/// given_denominator` with both terms at most the given maxima. This port
+/// sets `BITS_PER_LONG = 64`. Arithmetic wraps like Linux `unsigned long`.
+#[must_use]
+pub fn rational_best_approximation(
+    given_numerator: u64,
+    given_denominator: u64,
+    max_numerator: u64,
+    max_denominator: u64,
+) -> (u64, u64) {
+    let mut n = given_numerator;
+    let mut d = given_denominator;
+    let mut n0 = 0u64;
+    let mut d1 = 0u64;
+    let mut n1 = 1u64;
+    let mut d0 = 1u64;
+
+    loop {
+        if d == 0 {
+            break;
+        }
+        let dp = d;
+        let a = n / d;
+        d = n % d;
+        n = dp;
+
+        let n2 = n0.wrapping_add(a.wrapping_mul(n1));
+        let d2 = d0.wrapping_add(a.wrapping_mul(d1));
+
+        if n2 > max_numerator || d2 > max_denominator {
+            let mut t = u64::MAX;
+            if let Some(limit) = max_denominator.wrapping_sub(d0).checked_div(d1) {
+                t = limit;
+            }
+            if let Some(limit) = max_numerator.wrapping_sub(n0).checked_div(n1) {
+                t = t.min(limit);
+            }
+            if d1 == 0
+                || 2u64.wrapping_mul(t) > a
+                || (2u64.wrapping_mul(t) == a && d0.wrapping_mul(dp) > d1.wrapping_mul(d))
+            {
+                n1 = n0.wrapping_add(t.wrapping_mul(n1));
+                d1 = d0.wrapping_add(t.wrapping_mul(d1));
+            }
+            break;
+        }
+        n0 = n1;
+        n1 = n2;
+        d0 = d1;
+        d1 = d2;
+    }
+
+    (n1, d1)
 }
 
 fn fls(x: u32) -> u32 {
@@ -506,5 +564,28 @@ mod tests {
                 assert_eq!(reciprocal_divide_adv(n, d), n / d);
             }
         }
+    }
+
+    #[test]
+    fn rational_best_approximation_matches_linux_kunit_vectors() {
+        let cases = [
+            (1230, 10, 100, 20, 100, 1),
+            (34567, 100, 120, 20, 120, 1),
+            (1, 30, 100, 10, 0, 1),
+            (1, 19, 100, 10, 1, 10),
+            (27, 32, 16, 16, 11, 13),
+            (1155, 7735, 255, 255, 33, 221),
+            (87, 32, 70, 32, 68, 25),
+            (14533, 4626, 15000, 2400, 7433, 2366),
+            (31415, 10000, 255, 31, 22, 7),
+        ];
+        for (num, den, max_num, max_den, exp_num, exp_den) in cases {
+            assert_eq!(
+                rational_best_approximation(num, den, max_num, max_den),
+                (exp_num, exp_den)
+            );
+        }
+        assert_eq!(rational_best_approximation(1, 0, 100, 20), (1, 0));
+        assert_eq!(rational_best_approximation(0, 1, 100, 20), (0, 1));
     }
 }
