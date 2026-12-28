@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`. Slice 23 adds `get_options`. Slice 24 adds `parse_option_str`. Slice 25 adds `next_arg`.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`. Slice 23 adds `get_options`. Slice 24 adds `parse_option_str`. Slice 25 adds `next_arg`. Slice 26 adds `kstrtoull`.
 
 ## Components & Boundaries
 
@@ -27,6 +27,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | IDA | [`src/ida.rs`](../src/ida.rs) | Linux `ida_alloc_range` / `ida_free` on a bitmap |
 | String helpers | [`src/string.rs`](../src/string.rs) | Linux string ops plus helpers through `memcpy_and_pad` |
 | Cmdline parse | [`src/cmdline.rs`](../src/cmdline.rs) | Linux `memparse`, `get_option`, `get_options`, `parse_option_str`, and `next_arg` |
+| Integer conversion | [`src/kstrtox.rs`](../src/kstrtox.rs) | Linux `kstrtoull` |
 
 ## Key Invariants & Contracts
 
@@ -59,6 +60,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 27. `get_options` writes the collected count to `ints[0]` and expands positive ranges.
 28. `parse_option_str` matches only a whole comma-separated token.
 29. `next_arg` splits one `param[=value]` token and writes NULs over separators.
+30. `kstrtoull` accepts an optional `+` and one trailing newline; overflow is `ERANGE`.
 
 ## External Integrations & Data Stores
 
