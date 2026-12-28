@@ -1,0 +1,91 @@
+{
+  "_examples": {
+    "bannedPatterns": [
+      {
+        "excludeGlobs": [
+          "**/tests/**",
+          "**/*_test.rs"
+        ],
+        "glob": "src/**/*.rs",
+        "name": "no-unwrap-in-prod-rust",
+        "pattern": "\\.unwrap\\("
+      }
+    ],
+    "importRules": [
+      {
+        "forbidImportPattern": "from\\s+.*(ui|db)|use\\s+crate::(ui|db)",
+        "fromGlob": "src/core/**",
+        "name": "core-no-ui-or-db-imports"
+      }
+    ],
+    "maxFileLines": [
+      {
+        "glob": "src/**/*.py",
+        "maxLines": 800,
+        "name": "cap-python-module-size"
+      }
+    ]
+  },
+  "bannedPatterns": [
+    {
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/fixtures/**",
+        "**/testdata/**",
+        "**/generated/**",
+        "**/rustdoc/**"
+      ],
+      "glob": "**/*",
+      "name": "no-committed-private-key",
+      "pattern": "-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----"
+    },
+    {
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/fixtures/**",
+        "**/testdata/**",
+        "**/generated/**",
+        "**/rustdoc/**"
+      ],
+      "glob": "**/*",
+      "name": "no-aws-akia-literal",
+      "pattern": "\\bAKIA[0-9A-Z]{16}\\b"
+    },
+    {
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/*_test.rs"
+      ],
+      "glob": "{src,crates}/**/*.rs",
+      "name": "no-unwrap-in-prod-rust",
+      "pattern": "\\.unwrap\\("
+    }
+  ],
+  "importRules": [],
+  "maxAgentLines": 100,
+  "maxFileLines": [
+    {
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/*_test.rs",
+        "**/generated/**"
+      ],
+      "glob": "{src,crates}/**/*.rs",
+      "maxLines": 1500,
+      "name": "rust-module-line-cap"
+    },
+    {
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/generated/**",
+        "**/*.lock",
+        "**/*.json",
+        "**/*.snap"
+      ],
+      "glob": "src/**/*",
+      "maxLines": 2000,
+      "name": "source-god-file-ceiling"
+    }
+  ],
+  "schemaVersion": "1.0.0"
+}

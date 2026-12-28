@@ -1,0 +1,5 @@
+.agents/handoff.md
+.agents/.receipt.json
+.agents/.autonomy-session.json
+.agents/.autonomy.lock
+/target

@@ -1,0 +1,57 @@
+# rlinux-nrp
+
+> Native `#![no_std]` `#![forbid(unsafe_code)]` zero-dependency Rust port of the Linux kernel. Rewrite semantics; do not bind to or vendor the C tree.
+
+- **Stack:** Rust 2024 (`rlinux` crate, zero crates.io deps, `unsafe_code = forbid`), Linux 7.4 semantics as the oracle.
+- **Single Source of Truth:** This file and `.agents/` govern all coding agents. Check `.agents/handoff.md` (if present) and any local `AGENTS.md` in subdirectories you touch.
+
+## Commands
+
+| Task | Command |
+| :--- | :--- |
+| Install | `cargo fetch` |
+| Dev | `cargo test --workspace` |
+| Single Test | `cargo test <test_name> -- --nocapture` |
+| Affected / Package Test | `cargo test --workspace` |
+| Full Test | `cargo test --workspace` |
+| Lint / Format | `cargo fmt --all -- --check` · `cargo clippy --workspace --all-targets -- -D warnings` |
+| Typecheck | `cargo check --workspace` |
+| Build | `cargo build --workspace` |
+
+## Boundaries
+
+| Policy | Scope |
+| :--- | :--- |
+| **Do freely** | Read code, trace callers/graphs, run local tests/linters/builds, make focused edits on a feature branch, and execute approved plans continuously to completion without pausing between subtasks (recording reversible `[ASSUMPTION]` defaults for optional user override instead of stalling). |
+| **Ask first** | *(Unless already covered by an approved plan)* Add/upgrade dependencies, alter public APIs, rename/delete shared modules, change CI/infra, edit `AGENTS.md` or `.agents/`, merge PRs, or do broad refactors. |
+| **Never do** | Push directly to `main`, pass `--no-verify`, force-push shared branches, commit secrets/env files, add crates.io dependencies, introduce `unsafe`, weaken checks/characterization tests, imitate quarantined legacy code, or guess past 2 failed bug hypotheses. |
+
+## Task-Tier Routing
+
+| Tier | Scope | Required Rigor |
+| :--- | :--- | :--- |
+| **Tier 1** | Localized fix / 1–2 files | Edit directly, run single test + lint, atomic commit, report concisely. No ceremony. |
+| **Tier 2** | Multi-file feature or refactor | Use `plan-and-verify`. `sync-docs` if the public surface changed. Orchestrate only when opted in and shards are disjoint. |
+| **Tier 3** | ABI, syscall numbers, `uapi` layouts, architecture | Explicit approval, `spec-feature`/`threat-model`, full suite, Draft PR, ADR (`record-decision`). |
+
+## Canonical Examples vs. Legacy Quarantine
+
+| Pattern | Canonical Reference (Mirror This) |
+| :--- | :--- |
+| Linux errno table and aliases | [`src/errno.rs`](./src/errno.rs) |
+| 64-bit `BIT` / `GENMASK` / last-word masks | [`src/bits.rs`](./src/bits.rs) |
+| Bitmap ops with last-word don't-care bits | [`src/bitmap.rs`](./src/bitmap.rs) |
+
+- **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
+
+## Known Landmines & Non-Obvious Rules
+
+- **64-bit words:** This port sets `BITS_PER_LONG = 64` to match x86_64/arm64 Linux `unsigned long`. Do not silently switch to 32-bit words.
+- **Last-word don't-care bits:** Unused bits past `nbits` in the final word must not affect `weight`, `equal`, `empty`, `full`, `intersects`, or `subset`.
+- **Safe buffer checks:** C bitmap helpers assume the caller allocated `BITS_TO_LONGS(nbits)` words. Rust APIs return `Errno::EINVAL` when the slice is short.
+- **Reference tree:** Local oracle is `D:\-dev\_mega-bench-tmp\linux` (Linux 7.4.0). Do not vendor it into this repo.
+
+## On-Demand Context Hub
+
+- **Rules & Skills Catalog:** [`.agents/INDEX.md`](./.agents/INDEX.md) *(skills under `.agents/skills/` are auto-discovered natively; read `INDEX.md` for all installed core, stack, and domain packs)*
+- **Project Docs:** [`docs/architecture.md`](./docs/architecture.md) · [`docs/assurance-ledger.md`](./docs/assurance-ledger.md) · [`docs/decisions/`](./docs/decisions/0000-template.md) · [`.github/pull_request_template.md`](./.github/pull_request_template.md)
