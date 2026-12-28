@@ -20,6 +20,7 @@
 //! `iter_div_u64_rem` divides a `u64` by a `u32` and returns a `u32` quotient.
 //! `mul_u64_u32_div` multiplies a `u64` by a `u32` and divides by a `u32`.
 //! `mul_u64_u64_shr` multiplies two `u64` values and shifts the 128-bit product.
+//! `mul_u64_u32_shr` multiplies a `u64` by a `u32` and shifts the product.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -385,6 +386,18 @@ pub fn mul_u64_u64_shr(a: u64, b: u64, shift: u32) -> u64 {
         0
     } else {
         ((u128::from(a) * u128::from(b)) >> shift) as u64
+    }
+}
+
+/// Linux `mul_u64_u32_shr`. Returns `(a * mul) >> shift` truncated to 64 bits.
+///
+/// A shift of 128 or more returns 0.
+#[must_use]
+pub fn mul_u64_u32_shr(a: u64, mul: u32, shift: u32) -> u64 {
+    if shift >= 128 {
+        0
+    } else {
+        ((u128::from(a) * u128::from(mul)) >> shift) as u64
     }
 }
 
@@ -1083,6 +1096,27 @@ mod tests {
         assert_eq!(
             mul_u64_u64_shr(0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321, 32),
             ((0x1234_5678_9abc_def0_u128 * 0x0fed_cba9_8765_4321) >> 32) as u64
+        );
+    }
+
+    #[test]
+    fn mul_u64_u32_shr_matches_128bit_shift() {
+        assert_eq!(mul_u64_u32_shr(10, 3, 0), 30);
+        assert_eq!(mul_u64_u32_shr(10, 3, 1), 15);
+        assert_eq!(
+            mul_u64_u32_shr(u64::MAX, u32::MAX, 0),
+            0xffff_ffff_0000_0001
+        );
+        assert_eq!(
+            mul_u64_u32_shr(u64::MAX, u32::MAX, 32),
+            0xffff_fffe_ffff_ffff
+        );
+        assert_eq!(mul_u64_u32_shr(1 << 63, 2, 64), 1);
+        assert_eq!(mul_u64_u32_shr(u64::MAX, u32::MAX, 96), 0);
+        assert_eq!(mul_u64_u32_shr(u64::MAX, u32::MAX, 128), 0);
+        assert_eq!(
+            mul_u64_u32_shr(0x1234_5678_9abc_def0, 1000, 16),
+            ((0x1234_5678_9abc_def0_u128 * 1000) >> 16) as u64
         );
     }
 }
