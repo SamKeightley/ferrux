@@ -509,6 +509,25 @@ pub fn strreplace(s: &mut [u8], old: u8, new: u8) {
     }
 }
 
+/// Linux `memcpy_and_pad`. Copies `count` bytes, then pads the rest of `dest`.
+///
+/// When `dest` is not longer than `count`, copies only `dest.len()` bytes.
+pub fn memcpy_and_pad(dest: &mut [u8], src: &[u8], count: usize, pad: u8) -> Result<(), Errno> {
+    if dest.len() > count {
+        if src.len() < count {
+            return Err(Errno::Inval);
+        }
+        dest[..count].copy_from_slice(&src[..count]);
+        dest[count..].fill(pad);
+    } else {
+        if src.len() < dest.len() {
+            return Err(Errno::Inval);
+        }
+        dest.copy_from_slice(&src[..dest.len()]);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,5 +715,26 @@ mod tests {
         let mut none = *b"abc\0";
         strreplace(&mut none, b'z', b'y');
         assert_eq!(&none, b"abc\0");
+    }
+
+    #[test]
+    fn memcpy_and_pad_fills_or_truncates() {
+        let mut dest = [0xffu8; 6];
+        memcpy_and_pad(&mut dest, b"abcd", 4, 0).unwrap();
+        assert_eq!(&dest, b"abcd\0\0");
+
+        let mut trunc = [0u8; 3];
+        memcpy_and_pad(&mut trunc, b"abcdef", 6, b' ').unwrap();
+        assert_eq!(&trunc, b"abc");
+
+        let mut exact = [0u8; 3];
+        memcpy_and_pad(&mut exact, b"xyz", 3, b'!').unwrap();
+        assert_eq!(&exact, b"xyz");
+
+        let mut short = [0u8; 4];
+        assert_eq!(
+            memcpy_and_pad(&mut short, b"ab", 3, 0).unwrap_err(),
+            Errno::Inval
+        );
     }
 }
