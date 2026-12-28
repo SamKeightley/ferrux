@@ -7,6 +7,9 @@
 //! bytes are ignored. A short buffer or a bad digit returns `EINVAL`.
 //! `bin2hex` writes lowercase hex and does not add a trailing NUL. It returns
 //! the index after the last written digit.
+//! `hex_dump_to_buffer` formats one line of hex plus optional ASCII. Group
+//! sizes 2, 4, and 8 use little-endian words. Truncation still returns the
+//! length that a full buffer would have held, excluding the NUL.
 
 use crate::errno::Errno;
 
@@ -58,6 +61,174 @@ pub fn bin2hex(dst: &mut [u8], src: &[u8], count: usize) -> Result<usize, Errno>
         i += 1;
     }
     Ok(need)
+}
+
+/// Linux `hex_dump_to_buffer`.
+#[allow(clippy::too_many_arguments)]
+pub fn hex_dump_to_buffer(
+    buf: &[u8],
+    mut len: usize,
+    mut rowsize: i32,
+    mut groupsize: i32,
+    linebuf: &mut [u8],
+    linebuflen: usize,
+    ascii: bool,
+) -> usize {
+    let linebuflen = core::cmp::min(linebuflen, linebuf.len());
+    if rowsize != 16 && rowsize != 32 {
+        rowsize = 16;
+    }
+    if len > buf.len() {
+        len = buf.len();
+    }
+    if len > rowsize as usize {
+        len = rowsize as usize;
+    }
+    if !is_power_of_two(groupsize) || groupsize > 8 {
+        groupsize = 1;
+    }
+    if !len.is_multiple_of(groupsize as usize) {
+        groupsize = 1;
+    }
+    let ngroups = len / groupsize as usize;
+    let ascii_column = (rowsize as usize) * 2 + (rowsize as usize) / (groupsize as usize) + 1;
+    let overflow = || {
+        if ascii {
+            ascii_column + len
+        } else {
+            (groupsize as usize * 2 + 1) * ngroups - usize::from(ngroups > 0)
+        }
+    };
+
+    if linebuflen == 0 {
+        return overflow();
+    }
+    if len == 0 {
+        linebuf[0] = 0;
+        return 0;
+    }
+
+    let mut lx = 0usize;
+    if groupsize == 8 || groupsize == 4 || groupsize == 2 {
+        let width = (groupsize as usize) * 2;
+        let mut j = 0usize;
+        while j < ngroups {
+            let mut chunk = [0u8; 17];
+            let mut n = 0usize;
+            if j != 0 {
+                chunk[0] = b' ';
+                n = 1;
+            }
+            let word = read_le_word(buf, j * groupsize as usize, groupsize as usize);
+            write_hex_word(&mut chunk[n..n + width], word, width);
+            n += width;
+            match append_snprintf(linebuf, linebuflen, lx, &chunk[..n]) {
+                Ok(added) => lx += added,
+                Err(()) => return overflow(),
+            }
+            j += 1;
+        }
+    } else {
+        let mut j = 0usize;
+        while j < len {
+            if linebuflen < lx + 2 {
+                return overflow_nul(linebuf, lx, overflow());
+            }
+            linebuf[lx] = HEX_ASC[(buf[j] >> 4) as usize];
+            lx += 1;
+            if linebuflen < lx + 2 {
+                return overflow_nul(linebuf, lx, overflow());
+            }
+            linebuf[lx] = HEX_ASC[(buf[j] & 0x0f) as usize];
+            lx += 1;
+            if linebuflen < lx + 2 {
+                return overflow_nul(linebuf, lx, overflow());
+            }
+            linebuf[lx] = b' ';
+            lx += 1;
+            j += 1;
+        }
+        if j != 0 {
+            lx -= 1;
+        }
+    }
+
+    if ascii {
+        while lx < ascii_column {
+            if linebuflen < lx + 2 {
+                return overflow_nul(linebuf, lx, overflow());
+            }
+            linebuf[lx] = b' ';
+            lx += 1;
+        }
+        let mut j = 0usize;
+        while j < len {
+            if linebuflen < lx + 2 {
+                return overflow_nul(linebuf, lx, overflow());
+            }
+            let ch = buf[j];
+            linebuf[lx] = if is_ascii_print(ch) { ch } else { b'.' };
+            lx += 1;
+            j += 1;
+        }
+    }
+
+    linebuf[lx] = 0;
+    lx
+}
+
+fn overflow_nul(linebuf: &mut [u8], lx: usize, ret: usize) -> usize {
+    if lx < linebuf.len() {
+        linebuf[lx] = 0;
+    }
+    ret
+}
+
+fn append_snprintf(
+    linebuf: &mut [u8],
+    linebuflen: usize,
+    lx: usize,
+    bytes: &[u8],
+) -> Result<usize, ()> {
+    let ret = bytes.len();
+    let avail = linebuflen.saturating_sub(lx);
+    if ret >= avail {
+        if avail > 0 {
+            let n = avail - 1;
+            linebuf[lx..lx + n].copy_from_slice(&bytes[..n]);
+            linebuf[lx + n] = 0;
+        }
+        return Err(());
+    }
+    linebuf[lx..lx + ret].copy_from_slice(bytes);
+    Ok(ret)
+}
+
+fn read_le_word(buf: &[u8], start: usize, width: usize) -> u64 {
+    let mut value = 0u64;
+    let mut i = 0usize;
+    while i < width {
+        value |= u64::from(buf[start + i]) << (8 * i);
+        i += 1;
+    }
+    value
+}
+
+fn write_hex_word(dst: &mut [u8], mut value: u64, width: usize) {
+    let mut i = width;
+    while i > 0 {
+        i -= 1;
+        dst[i] = HEX_ASC[(value & 0x0f) as usize];
+        value >>= 4;
+    }
+}
+
+fn is_power_of_two(n: i32) -> bool {
+    n > 0 && (n & (n - 1)) == 0
+}
+
+fn is_ascii_print(ch: u8) -> bool {
+    (0x20..=0x7e).contains(&ch)
 }
 
 #[cfg(test)]
@@ -134,5 +305,42 @@ mod tests {
             bin2hex(&mut short_src, &[0x11], 2).unwrap_err(),
             Errno::Inval
         );
+    }
+
+    #[test]
+    fn hex_dump_to_buffer_formats_one_line() {
+        let data = [
+            0x40u8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
+            0x4e, 0x4f,
+        ];
+        let mut line = [0u8; 80];
+        let n = hex_dump_to_buffer(&data, 16, 16, 1, &mut line, 80, true);
+        assert_eq!(n, 65);
+        assert_eq!(
+            core::str::from_utf8(&line[..n]).unwrap(),
+            "40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f  @ABCDEFGHIJKLMNO"
+        );
+
+        let raw = [
+            0xbeu8, 0x32, 0xdb, 0x7b, 0x0a, 0x18, 0x93, 0xb2, 0x70, 0xba, 0xc4, 0x24, 0x7d, 0x83,
+            0x34, 0x9b,
+        ];
+        let mut le = [0u8; 80];
+        let n = hex_dump_to_buffer(&raw, 16, 16, 2, &mut le, 80, false);
+        assert_eq!(n, 39);
+        assert_eq!(
+            core::str::from_utf8(&le[..n]).unwrap(),
+            "32be 7bdb 180a b293 ba70 24c4 837d 9b34"
+        );
+
+        let mut short = [0u8; 8];
+        let n = hex_dump_to_buffer(&data, 16, 16, 1, &mut short, 8, false);
+        assert_eq!(n, 47);
+        assert_eq!(&short[..7], b"40 41 4");
+        assert_eq!(short[7], 0);
+
+        let mut empty = [0xffu8; 4];
+        assert_eq!(hex_dump_to_buffer(&data, 0, 16, 1, &mut empty, 4, true), 0);
+        assert_eq!(empty[0], 0);
     }
 }
