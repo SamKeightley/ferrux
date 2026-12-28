@@ -4,6 +4,9 @@
 //! `memparse` uses `simple_strtoull` with base 0, then applies a K/M/G/T/P/E
 //! suffix. Overflow saturates to `u64::MAX` and still consumes a valid suffix.
 //! `get_option` parses one integer and reports a trailing comma or hyphen.
+//! `get_options` expands comma lists and positive hyphen ranges into `ints`.
+
+use crate::errno::Errno;
 
 /// Linux `memparse`. Returns the parsed value and the index after the parse.
 #[must_use]
@@ -57,6 +60,102 @@ pub fn get_option(s: &[u8], index: &mut usize, pint: Option<&mut i32>) -> i32 {
         }
         b'-' => 3,
         _ => 1,
+    }
+}
+
+/// Linux `get_options`.
+///
+/// `ints[0]` receives the collected count. Values follow in `ints[1..]`.
+/// `nints == 0` validates and still writes the count to `ints[0]`.
+/// Returns the index where parsing stopped.
+pub fn get_options(s: &[u8], nints: usize, ints: &mut [i32]) -> Result<usize, Errno> {
+    if ints.is_empty() || (nints > 0 && ints.len() < nints) {
+        return Err(Errno::Inval);
+    }
+    let validate = nints == 0;
+    let mut index = 0usize;
+    let mut i = 1usize;
+    while i < nints || validate {
+        let res = if validate {
+            get_option(s, &mut index, Some(&mut ints[0]))
+        } else {
+            get_option(s, &mut index, Some(&mut ints[i]))
+        };
+        if res == 0 {
+            break;
+        }
+        if res == 3 {
+            let lower = if validate { ints[0] } else { ints[i] };
+            let n = if validate { 0 } else { nints - i };
+            let range_nums = if validate {
+                get_range(s, &mut index, lower, 0, None)
+            } else {
+                let (head, tail) = ints.split_at_mut(i);
+                let _ = head;
+                get_range(s, &mut index, lower, n, Some(tail))
+            };
+            if range_nums < 0 {
+                break;
+            }
+            if !validate && range_nums as usize > n {
+                i = nints;
+                break;
+            }
+            if range_nums >= i32::MAX - i as i32 {
+                break;
+            }
+            i += (range_nums as usize).saturating_sub(1);
+        }
+        i += 1;
+        if res == 1 {
+            break;
+        }
+    }
+    ints[0] = (i - 1) as i32;
+    Ok(index)
+}
+
+fn get_range(s: &[u8], index: &mut usize, lower: i32, n: usize, out: Option<&mut [i32]>) -> i32 {
+    *index = index.saturating_add(1);
+    let mut upper_at = *index;
+    let upper = simple_strtol(s, &mut upper_at);
+    let range_nums = match upper.checked_sub(lower) {
+        Some(diff) => diff,
+        None if upper < lower => -1,
+        None => i32::MAX,
+    };
+    if let Some(out) = out {
+        let mut x = lower;
+        let mut written = 0usize;
+        let mut left = n;
+        while left > 0 && x < upper && written < out.len() {
+            out[written] = x;
+            written += 1;
+            x = x.saturating_add(1);
+            left -= 1;
+        }
+    }
+    range_nums
+}
+
+fn simple_strtol(s: &[u8], index: &mut usize) -> i32 {
+    if *index >= s.len() || s[*index] == 0 {
+        return 0;
+    }
+    let negative = s[*index] == b'-';
+    if negative {
+        *index += 1;
+    }
+    let (parsed, consumed) = if *index < s.len() {
+        simple_strtoull(&s[*index..])
+    } else {
+        (0, 0)
+    };
+    *index += consumed;
+    if negative {
+        (parsed as i32).wrapping_neg()
+    } else {
+        parsed as i32
     }
 }
 
@@ -198,5 +297,39 @@ mod tests {
         assert_eq!(get_option(b"0x10,\0", &mut index, Some(&mut value)), 2);
         assert_eq!(value, 16);
         assert_eq!(get_option(b"9\0", &mut 0, None), 1);
+    }
+
+    #[test]
+    fn get_options_expands_lists_and_ranges() {
+        let mut ints = [0i32; 8];
+        let end = get_options(b"1,3,5\0", 8, &mut ints).unwrap();
+        assert_eq!(ints[0], 3);
+        assert_eq!(&ints[1..4], &[1, 3, 5]);
+        assert_eq!(end, 5);
+
+        let mut range = [0i32; 8];
+        get_options(b"1-4\0", 8, &mut range).unwrap();
+        assert_eq!(range[0], 4);
+        assert_eq!(&range[1..5], &[1, 2, 3, 4]);
+
+        let mut mixed = [0i32; 8];
+        get_options(b"1-3,8\0", 8, &mut mixed).unwrap();
+        assert_eq!(mixed[0], 4);
+        assert_eq!(&mixed[1..5], &[1, 2, 3, 8]);
+
+        let mut small = [0i32; 3];
+        get_options(b"1-4\0", 3, &mut small).unwrap();
+        assert_eq!(small[0], 2);
+        assert_eq!(&small[1..3], &[1, 2]);
+
+        let mut scratch = [0i32; 1];
+        get_options(b"2-4\0", 0, &mut scratch).unwrap();
+        assert_eq!(scratch[0], 3);
+        let end = get_options(b"2-4\0", 8, &mut ints).unwrap();
+        assert_eq!(ints[0], 3);
+        assert_eq!(&ints[1..4], &[2, 3, 4]);
+        assert_eq!(end, 3);
+
+        assert_eq!(get_options(b"1\0", 1, &mut []).unwrap_err(), Errno::Inval);
     }
 }
