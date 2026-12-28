@@ -8,7 +8,8 @@
 //! `e/y/t/1`, `d/n/f/0`, or `on`/`off`. Overflow returns `ERANGE`. Parse
 //! errors return `EINVAL`. The result is written only on success.
 //! `kstrtoudec64` parses a scaled decimal: scale 3 turns `"123.45"` into
-//! `123450`. Extra fractional digits are truncated.
+//! `123450`. Extra fractional digits are truncated. `kstrtodec64` also
+//! accepts a leading `-`.
 
 use crate::errno::Errno;
 
@@ -114,6 +115,24 @@ pub fn kstrtoudec64(s: &[u8], scale: u32) -> Result<u64, Errno> {
         rest = rest.get(1..).unwrap_or(&[]);
     }
     parse_udec64(rest, scale)
+}
+
+/// Linux `kstrtodec64`.
+pub fn kstrtodec64(s: &[u8], scale: u32) -> Result<i64, Errno> {
+    if byte_at(s, 0) == b'-' {
+        let tmp = parse_udec64(s.get(1..).unwrap_or(&[]), scale)?;
+        // Linux rejects when `(s64)-tmp > 0`, so `-0` and `LLONG_MIN` pass.
+        if tmp > (i64::MAX as u64) + 1 {
+            return Err(Errno::Range);
+        }
+        Ok((tmp as i64).wrapping_neg())
+    } else {
+        let tmp = kstrtoudec64(s, scale)?;
+        if tmp > i64::MAX as u64 {
+            return Err(Errno::Range);
+        }
+        Ok(tmp as i64)
+    }
 }
 
 fn parse_udec64(s: &[u8], scale: u32) -> Result<u64, Errno> {
@@ -399,5 +418,36 @@ mod tests {
         assert_eq!(kstrtoudec64(b"1.0\0", 21).unwrap_err(), Errno::Range);
         assert_eq!(kstrtoudec64(b"0.2\0", 20).unwrap_err(), Errno::Range);
         assert_eq!(kstrtoudec64(b"1\0", 20).unwrap_err(), Errno::Range);
+    }
+
+    #[test]
+    fn kstrtodec64_accepts_sign_and_rejects_range() {
+        assert_eq!(kstrtodec64(b"1.5\0", 1).unwrap(), 15);
+        assert_eq!(kstrtodec64(b"-1.5\0", 1).unwrap(), -15);
+        assert_eq!(kstrtodec64(b"-0\0", 1).unwrap(), 0);
+        assert_eq!(kstrtodec64(b"-.5\0", 1).unwrap(), -5);
+        assert_eq!(kstrtodec64(b"-1.23456\0", 3).unwrap(), -1234);
+        assert_eq!(kstrtodec64(b"+1.5\n\0", 1).unwrap(), 15);
+        assert_eq!(kstrtodec64(b"9223372036.854775807\0", 9).unwrap(), i64::MAX);
+        assert_eq!(
+            kstrtodec64(b"-9223372036.854775808\0", 9).unwrap(),
+            i64::MIN
+        );
+        assert_eq!(kstrtodec64(b"-0.00000000000000000001\0", 20).unwrap(), -1);
+        assert_eq!(kstrtodec64(b"\0", 3).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtodec64(b"-.\0", 3).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtodec64(b"-\0", 3).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtodec64(b"-+1.5\0", 1).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtodec64(b"-1.2x\0", 3).unwrap_err(), Errno::Inval);
+        assert_eq!(
+            kstrtodec64(b"9223372036.854775808\0", 9).unwrap_err(),
+            Errno::Range
+        );
+        assert_eq!(
+            kstrtodec64(b"-9223372036.854775809\0", 9).unwrap_err(),
+            Errno::Range
+        );
+        assert_eq!(kstrtodec64(b"0.1\0", 20).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtodec64(b"-0.1\0", 20).unwrap_err(), Errno::Range);
     }
 }
