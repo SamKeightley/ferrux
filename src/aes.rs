@@ -2,7 +2,7 @@
 //! AES matching Linux `lib/crypto/aes.c`.
 //!
 //! Blocks are 16 bytes. Keys are 16, 24, or 32 bytes. ECB encrypts and
-//! decrypts whole blocks. Modes such as CBC stay for later slices.
+//! decrypts whole blocks. CBC lives in [`crate::aes_cbc`].
 
 use crate::errno::Errno;
 
@@ -157,6 +157,16 @@ pub struct CryptoAesCtx {
 }
 
 impl AesEnckey {
+    /// An all-zero encryption key, ready for `aes_prepareenckey`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            len: 0,
+            nrounds: 0,
+            rndkeys: [0; AES_MAX_KEYLENGTH_U32],
+        }
+    }
+
     fn zeroize(&mut self) {
         self.len = 0;
         self.nrounds = 0;
@@ -164,11 +174,32 @@ impl AesEnckey {
     }
 }
 
+impl Default for AesEnckey {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AesKey {
+    /// An all-zero bidirectional key, ready for `aes_preparekey`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            enc: AesEnckey::new(),
+            inv_rndkeys: [0; AES_MAX_KEYLENGTH_U32],
+        }
+    }
+
     /// Linux `aes_zeroize_key`.
     pub fn zeroize(&mut self) {
         self.enc.zeroize();
         self.inv_rndkeys.fill(0);
+    }
+}
+
+impl Default for AesKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
