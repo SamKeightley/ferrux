@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0
+//! Linux `lib/kstrtox.c` integer conversion.
+//!
+//! `kstrtoull` accepts an optional leading `+`, an optional trailing newline,
+//! and base 0 autodetection. Overflow returns `ERANGE`. Parse errors return
+//! `EINVAL`. The result is written only on success.
+
+use crate::errno::Errno;
+
+/// Linux `kstrtoull`.
+pub fn kstrtoull(s: &[u8], base: u32) -> Result<u64, Errno> {
+    let mut rest = s;
+    if byte_at(rest, 0) == b'+' {
+        rest = rest.get(1..).unwrap_or(&[]);
+    }
+    parse_u64(rest, base)
+}
+
+fn parse_u64(s: &[u8], mut base: u32) -> Result<u64, Errno> {
+    let (start, base) = fixup_radix(s, &mut base);
+    let mut result = 0u64;
+    let mut i = start;
+    let mut digits = 0usize;
+    while i < s.len() && s[i] != 0 {
+        let Some(val) = digit_value(s[i]) else {
+            break;
+        };
+        if val >= base {
+            break;
+        }
+        result = result
+            .checked_mul(u64::from(base))
+            .and_then(|v| v.checked_add(u64::from(val)))
+            .ok_or(Errno::Range)?;
+        i += 1;
+        digits += 1;
+    }
+    if digits == 0 {
+        return Err(Errno::Inval);
+    }
+    if byte_at(s, i) == b'\n' {
+        i += 1;
+    }
+    if byte_at(s, i) != 0 {
+        return Err(Errno::Inval);
+    }
+    Ok(result)
+}
+
+fn fixup_radix(s: &[u8], base: &mut u32) -> (usize, u32) {
+    if *base == 0 {
+        if byte_at(s, 0) == b'0' {
+            if ascii_tolower(byte_at(s, 1)) == b'x' && digit_value(byte_at(s, 2)).is_some() {
+                *base = 16;
+            } else {
+                *base = 8;
+            }
+        } else {
+            *base = 10;
+        }
+    }
+    let start = if *base == 16 && byte_at(s, 0) == b'0' && ascii_tolower(byte_at(s, 1)) == b'x' {
+        2
+    } else {
+        0
+    };
+    (start, *base)
+}
+
+fn digit_value(c: u8) -> Option<u32> {
+    match c {
+        b'0'..=b'9' => Some(u32::from(c - b'0')),
+        b'a'..=b'f' => Some(u32::from(c - b'a' + 10)),
+        b'A'..=b'F' => Some(u32::from(c - b'A' + 10)),
+        _ => None,
+    }
+}
+
+fn ascii_tolower(c: u8) -> u8 {
+    if c.is_ascii_uppercase() {
+        c + (b'a' - b'A')
+    } else {
+        c
+    }
+}
+
+fn byte_at(s: &[u8], i: usize) -> u8 {
+    s.get(i).copied().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kstrtoull_parses_bases_and_rejects_junk() {
+        assert_eq!(kstrtoull(b"42\0", 10).unwrap(), 42);
+        assert_eq!(kstrtoull(b"+42\n\0", 10).unwrap(), 42);
+        assert_eq!(kstrtoull(b"0x10\0", 0).unwrap(), 16);
+        assert_eq!(kstrtoull(b"010\0", 0).unwrap(), 8);
+        assert_eq!(kstrtoull(b"10\0", 0).unwrap(), 10);
+        assert_eq!(kstrtoull(b"ff\0", 16).unwrap(), 255);
+        assert_eq!(kstrtoull(b"-1\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoull(b"12x\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoull(b"\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoull(b"0x\0", 0).unwrap_err(), Errno::Inval);
+        assert_eq!(
+            kstrtoull(b"18446744073709551616\0", 10).unwrap_err(),
+            Errno::Range
+        );
+        assert_eq!(kstrtoull(b"18446744073709551615\0", 10).unwrap(), u64::MAX);
+    }
+}
