@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`.
 
 ## Components & Boundaries
 
@@ -25,7 +25,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | IDR | [`src/idr.rs`](../src/idr.rs) | Linux `idr_alloc` / find / remove on XArray |
 | Maple tree | [`src/maple.rs`](../src/maple.rs) | Inclusive range store, load, insert, erase, gap allocation, walk, destroy, and dup |
 | IDA | [`src/ida.rs`](../src/ida.rs) | Linux `ida_alloc_range` / `ida_free` on a bitmap |
-| String helpers | [`src/string.rs`](../src/string.rs) | Linux string ops plus `skip_spaces`, `strim`, `sysfs_streq`, `match_string`, `sysfs_match_string`, and `kbasename` |
+| String helpers | [`src/string.rs`](../src/string.rs) | Linux string ops plus `skip_spaces`, `strim`, `sysfs_streq`, `match_string`, `sysfs_match_string`, `kbasename`, and `strreplace` |
 
 ## Key Invariants & Contracts
 
@@ -51,6 +51,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 20. `match_string` returns the first matching index, or `EINVAL` on a miss.
 21. `sysfs_match_string` uses `sysfs_streq`, so a trailing newline still matches.
 22. `kbasename` returns the index after the last `/`.
+23. `strreplace` rewrites matching bytes until the first NUL.
 
 ## External Integrations & Data Stores
 

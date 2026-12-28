@@ -52,7 +52,7 @@
 | Maple-tree range store/load/erase/alloc | [`src/maple.rs`](./src/maple.rs) |
 | IDA bitmap allocator | [`src/ida.rs`](./src/ida.rs) |
 | Linux `lib/string.c` helpers | [`src/string.rs`](./src/string.rs) |
-| `skip_spaces` / `strim` / `sysfs_streq` / `match_string` / `sysfs_match_string` / `kbasename` | [`src/string.rs`](./src/string.rs) |
+| `skip_spaces` / `strim` / `sysfs_streq` / `match_string` / `sysfs_match_string` / `kbasename` / `strreplace` | [`src/string.rs`](./src/string.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -80,6 +80,7 @@
 - **match_string:** Scan at most `n` entries and stop at the first `None`. A miss returns `EINVAL`.
 - **sysfs_match_string:** Same scan as `match_string`, but compares with `sysfs_streq`.
 - **kbasename:** Returns the index after the last `/`, or `0` when the path has no slash.
+- **strreplace:** Replaces every `old` with `new` until the first NUL. Bytes after that NUL stay unchanged.
 
 ## On-Demand Context Hub
 
