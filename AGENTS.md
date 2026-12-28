@@ -66,6 +66,7 @@
 - **IDR ranges:** `idr_alloc` `end` is exclusive; `end == 0` means `INT_MAX`. Full ranges return `ENOSPC`. `xa_alloc` returns `EBUSY`.
 - **Maple ranges:** `last` is inclusive. `mtree_erase` removes the whole range containing the index. Overlapping `store_range` splits remainders. Insert into an occupied range returns `EEXIST`.
 - **Maple gaps:** `alloc_range` takes the lowest fitting gap; `alloc_rrange` takes the highest. No gap returns `EBUSY`. `size == 0` or `min > max` returns `EINVAL`.
+- **Maple cyclic:** `alloc_cyclic` searches from `*next` for one free index, then wraps to `range_lo`. Success reports whether the search wrapped.
 
 ## On-Demand Context Hub
 
