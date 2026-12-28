@@ -24,6 +24,169 @@ pub struct BitmapMut<'a> {
     nbits: usize,
 }
 
+/// Linux `bitmap_parselist`.
+pub fn bitmap_parselist(buf: &[u8], mask: &mut [Word], nbits: usize) -> Result<(), Errno> {
+    let mut map = BitmapMut::new(mask, nbits)?;
+    map.zero();
+    let nbits_u32 = u32::try_from(nbits).map_err(|_| Errno::Inval)?;
+    let mut i = 0usize;
+    loop {
+        i = match find_region(buf, i) {
+            Some(next) => next,
+            None => return Ok(()),
+        };
+        let (region, next) = parse_region(buf, i, nbits_u32)?;
+        check_region(&region)?;
+        set_region(&mut map, &region)?;
+        i = next;
+    }
+}
+
+struct Region {
+    start: u32,
+    off: u32,
+    group_len: u32,
+    end: u32,
+    nbits: u32,
+}
+
+fn find_region(buf: &[u8], mut i: usize) -> Option<usize> {
+    while i < buf.len() && is_region_sep(buf[i]) {
+        i += 1;
+    }
+    if i >= buf.len() || buf[i] == 0 || buf[i] == b'\n' {
+        None
+    } else {
+        Some(i)
+    }
+}
+
+fn parse_region(buf: &[u8], mut i: usize, nbits: u32) -> Result<(Region, usize), Errno> {
+    let lastbit = nbits.wrapping_sub(1);
+    let mut region = Region {
+        start: 0,
+        off: 0,
+        group_len: 0,
+        end: 0,
+        nbits,
+    };
+    if starts_with_all(buf, i) {
+        region.start = 0;
+        region.end = lastbit;
+        i += 3;
+    } else {
+        let (start, next) = getnum(buf, i, lastbit)?;
+        region.start = start;
+        i = next;
+        if is_end_of_region(byte_at(buf, i)) {
+            region.end = region.start;
+            region.off = region.end.wrapping_add(1);
+            region.group_len = region.end.wrapping_add(1);
+            return Ok((region, i));
+        }
+        if byte_at(buf, i) != b'-' {
+            return Err(Errno::Inval);
+        }
+        let (end, next) = getnum(buf, i + 1, lastbit)?;
+        region.end = end;
+        i = next;
+    }
+    if is_end_of_region(byte_at(buf, i)) {
+        region.off = region.end.wrapping_add(1);
+        region.group_len = region.end.wrapping_add(1);
+        return Ok((region, i));
+    }
+    if byte_at(buf, i) != b':' {
+        return Err(Errno::Inval);
+    }
+    let (off, next) = getnum(buf, i + 1, lastbit)?;
+    region.off = off;
+    i = next;
+    if byte_at(buf, i) != b'/' {
+        return Err(Errno::Inval);
+    }
+    let (group_len, next) = getnum(buf, i + 1, lastbit)?;
+    region.group_len = group_len;
+    i = next;
+    if !is_end_of_region(byte_at(buf, i)) {
+        return Err(Errno::Inval);
+    }
+    Ok((region, i))
+}
+
+fn check_region(region: &Region) -> Result<(), Errno> {
+    if region.start > region.end || region.group_len == 0 || region.off > region.group_len {
+        return Err(Errno::Inval);
+    }
+    if region.end >= region.nbits {
+        return Err(Errno::Range);
+    }
+    Ok(())
+}
+
+fn set_region(map: &mut BitmapMut<'_>, region: &Region) -> Result<(), Errno> {
+    let mut start = region.start;
+    loop {
+        let span = region.end - start + 1;
+        let len = core::cmp::min(span, region.off);
+        if len != 0 {
+            map.set(start as usize, len as usize)?;
+        }
+        match start.checked_add(region.group_len) {
+            Some(next) if next <= region.end => start = next,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+fn getnum(buf: &[u8], i: usize, lastbit: u32) -> Result<(u32, usize), Errno> {
+    if byte_at(buf, i) == b'N' {
+        return Ok((lastbit, i + 1));
+    }
+    let mut n = 0u64;
+    let mut digits = 0usize;
+    let mut pos = i;
+    while pos < buf.len() && buf[pos] != 0 {
+        let c = buf[pos];
+        if !c.is_ascii_digit() {
+            break;
+        }
+        n = n
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u64::from(c - b'0')))
+            .ok_or(Errno::Overflow)?;
+        pos += 1;
+        digits += 1;
+    }
+    if digits == 0 {
+        return Err(Errno::Inval);
+    }
+    if n > u64::from(u32::MAX) {
+        return Err(Errno::Overflow);
+    }
+    Ok((n as u32, pos))
+}
+
+fn starts_with_all(buf: &[u8], i: usize) -> bool {
+    let a = byte_at(buf, i);
+    let b = byte_at(buf, i + 1);
+    let c = byte_at(buf, i + 2);
+    a.eq_ignore_ascii_case(&b'a') && b.eq_ignore_ascii_case(&b'l') && c.eq_ignore_ascii_case(&b'l')
+}
+
+fn is_region_sep(c: u8) -> bool {
+    crate::string::isspace(c) || c == b','
+}
+
+fn is_end_of_region(c: u8) -> bool {
+    is_region_sep(c) || c == 0 || c == b'\n'
+}
+
+fn byte_at(buf: &[u8], i: usize) -> u8 {
+    buf.get(i).copied().unwrap_or(0)
+}
+
 fn require_words(len: usize, nbits: usize) -> Result<(), Errno> {
     if len < bits_to_longs(nbits) {
         Err(Errno::Inval)
@@ -237,6 +400,11 @@ impl<'a> BitmapMut<'a> {
     /// Linux `bitmap_clear`.
     pub fn clear(&mut self, start: usize, len: usize) -> Result<(), Errno> {
         apply_bit_range(self.words, self.nbits, start, len, false)
+    }
+
+    /// Linux `bitmap_parselist`.
+    pub fn parselist(&mut self, buf: &[u8]) -> Result<(), Errno> {
+        bitmap_parselist(buf, self.words, self.nbits)
     }
 
     /// Linux `bitmap_and`. Returns whether any bit remains set.
@@ -660,5 +828,47 @@ mod tests {
         // Don't-care high bits must not make a 7-bit map look non-full.
         words[0] |= !last_word_mask(7);
         assert!(Bitmap::new(&words, 7).unwrap().full());
+    }
+
+    #[test]
+    fn parselist_sets_ranges_and_patterns() {
+        let mut words = [0u64; 2];
+        {
+            let mut map = bits(&mut words, 32);
+            map.parselist(b"0-15\0").unwrap();
+            assert!(map.as_bitmap().test_bit(0));
+            assert!(map.as_bitmap().test_bit(15));
+            assert!(!map.as_bitmap().test_bit(16));
+        }
+        {
+            let mut map = bits(&mut words, 32);
+            map.parselist(b"0-31:1/2\0").unwrap();
+            assert!(map.as_bitmap().test_bit(0));
+            assert!(!map.as_bitmap().test_bit(1));
+            assert!(map.as_bitmap().test_bit(2));
+        }
+        {
+            let mut map = bits(&mut words, 32);
+            map.parselist(b"all\0").unwrap();
+            assert!(map.as_bitmap().full());
+        }
+        {
+            let mut map = bits(&mut words, 32);
+            map.parselist(b"N-N\0").unwrap();
+            assert!(map.as_bitmap().test_bit(31));
+            assert!(!map.as_bitmap().test_bit(30));
+        }
+        {
+            let mut map = bits(&mut words, 8);
+            map.parselist(b"\n").unwrap();
+            assert!(map.as_bitmap().empty());
+            assert_eq!(map.parselist(b"8-8\0").unwrap_err(), Errno::Range);
+            assert_eq!(map.parselist(b"10-1\0").unwrap_err(), Errno::Inval);
+            assert_eq!(map.parselist(b"alll\0").unwrap_err(), Errno::Inval);
+            assert_eq!(
+                map.parselist(b"0-98765432123456789:10/1\0").unwrap_err(),
+                Errno::Overflow
+            );
+        }
     }
 }
