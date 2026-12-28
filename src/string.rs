@@ -426,6 +426,29 @@ pub fn strstrip(s: &mut [u8]) -> usize {
     strim(s)
 }
 
+/// Linux `sysfs_streq`. Equal if the strings match, ignoring one trailing newline.
+#[must_use]
+pub fn sysfs_streq(s1: &[u8], s2: &[u8]) -> bool {
+    let mut i = 0;
+    loop {
+        let c1 = byte_at(s1, i);
+        let c2 = byte_at(s2, i);
+        if c1 == 0 || c1 != c2 {
+            if c1 == c2 {
+                return true;
+            }
+            if c1 == 0 && c2 == b'\n' && byte_at(s2, i + 1) == 0 {
+                return true;
+            }
+            if c1 == b'\n' && byte_at(s1, i + 1) == 0 && c2 == 0 {
+                return true;
+            }
+            return false;
+        }
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +544,19 @@ mod tests {
         let mut only_space = *b" \t\n\0";
         assert_eq!(strstrip(&mut only_space), 0);
         assert_eq!(only_space[0], 0);
+    }
+
+    #[test]
+    fn sysfs_streq_ignores_one_trailing_newline() {
+        assert!(sysfs_streq(b"foo\0", b"foo\0"));
+        assert!(sysfs_streq(b"foo\0", b"foo\n\0"));
+        assert!(sysfs_streq(b"foo\n\0", b"foo\0"));
+        assert!(sysfs_streq(b"\0", b"\n\0"));
+        assert!(sysfs_streq(b"\n\0", b"\0"));
+        assert!(sysfs_streq(b"foo\n\0", b"foo\n\0"));
+        assert!(!sysfs_streq(b"foo\0", b"bar\0"));
+        assert!(!sysfs_streq(b"foo\0", b"foo\nbar\0"));
+        assert!(!sysfs_streq(b"foo\n\n\0", b"foo\0"));
+        assert!(!sysfs_streq(b"foo\r\0", b"foo\0"));
     }
 }
