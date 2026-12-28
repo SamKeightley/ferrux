@@ -4,6 +4,21 @@
 //! `int_sqrt` returns `floor(sqrt(x))` with the shift-and-subtract algorithm
 //! from `lib/math/int_sqrt.c`. This port sets `BITS_PER_LONG = 64`, so
 //! `int_sqrt64` is the same computation narrowed to `u32`.
+//! `int_pow` raises a `u64` base to an unsigned exponent. Overflow wraps.
+
+/// Linux `int_pow`. Overflow wraps like unsigned 64-bit multiply.
+#[must_use]
+pub fn int_pow(mut base: u64, mut exp: u32) -> u64 {
+    let mut result = 1u64;
+    while exp != 0 {
+        if exp & 1 != 0 {
+            result = result.wrapping_mul(base);
+        }
+        exp >>= 1;
+        base = base.wrapping_mul(base);
+    }
+    result
+}
 
 /// Linux `int_sqrt`.
 #[must_use]
@@ -71,5 +86,20 @@ mod tests {
         }
         assert_eq!(int_sqrt(u64::MAX), 4294967295);
         assert_eq!(int_sqrt64(u64::MAX), 4294967295);
+    }
+
+    #[test]
+    fn int_pow_matches_linux_kunit_vectors() {
+        assert_eq!(int_pow(64, 0), 1);
+        assert_eq!(int_pow(64, 1), 64);
+        assert_eq!(int_pow(0, 5), 0);
+        assert_eq!(int_pow(1, 64), 1);
+        assert_eq!(int_pow(2, 2), 4);
+        assert_eq!(int_pow(2, 3), 8);
+        assert_eq!(int_pow(5, 5), 3125);
+        assert_eq!(int_pow(u64::MAX, 1), u64::MAX);
+        assert_eq!(int_pow(2, 63), 9223372036854775808);
+        assert_eq!(int_pow(0, 0), 1);
+        assert_eq!(int_pow(2, 64), 0);
     }
 }
