@@ -15,6 +15,7 @@
 //! `mul_u64_u64_div_u64` multiplies two `u64` values and divides the 128-bit product.
 //! `div64_u64` divides two `u64` values.
 //! `div64_s64` divides two `i64` values.
+//! `div_u64` divides a `u64` dividend by a `u32` divisor.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -307,6 +308,23 @@ pub fn div64_s64_rem(dividend: i64, divisor: i64) -> (i64, i64) {
             dividend.wrapping_rem(divisor),
         )
     }
+}
+
+/// Linux `div_u64`. Returns `dividend / divisor` for a `u32` divisor.
+///
+/// A zero divisor returns `u64::MAX`; Linux divides by zero on that path.
+#[must_use]
+pub fn div_u64(dividend: u64, divisor: u32) -> u64 {
+    div64_u64(dividend, u64::from(divisor))
+}
+
+/// Linux `div_u64_rem`. Returns `(quotient, remainder)`.
+///
+/// A zero divisor returns `(u64::MAX, dividend as u32)`.
+#[must_use]
+pub fn div_u64_rem(dividend: u64, divisor: u32) -> (u64, u32) {
+    let (quot, rem) = div64_u64_rem(dividend, u64::from(divisor));
+    (quot, rem as u32)
 }
 
 fn fls(x: u32) -> u32 {
@@ -901,5 +919,36 @@ mod tests {
         }
         assert_eq!(div64_s64(1, 0), i64::MAX);
         assert_eq!(div64_s64_rem(-7, 0), (i64::MAX, -7));
+    }
+
+    #[test]
+    fn div_u64_matches_linux_test_vectors() {
+        let dividends = [
+            0x0000_0000_ab27_5080,
+            0x0000_000f_e73c_1959,
+            0xf667_4541_1d8a_b063,
+            0xffff_ffff_ffff_ffff,
+        ];
+        let divisors = [
+            0x0000_0009_u32,
+            0x0000_007c,
+            0x0001_0000,
+            0x8000_0001,
+            0xffff_ffff,
+        ];
+        assert_eq!(div_u64(dividends[0], divisors[0]), 0x0000_0000_1304_5e47);
+        assert_eq!(div_u64_rem(dividends[0], divisors[0]), (0x1304_5e47, 1));
+        for dividend in dividends {
+            for divisor in divisors {
+                let d = u64::from(divisor);
+                assert_eq!(div_u64(dividend, divisor), dividend / d);
+                assert_eq!(
+                    div_u64_rem(dividend, divisor),
+                    (dividend / d, (dividend % d) as u32)
+                );
+            }
+        }
+        assert_eq!(div_u64(1, 0), u64::MAX);
+        assert_eq!(div_u64_rem(7, 0), (u64::MAX, 7));
     }
 }
