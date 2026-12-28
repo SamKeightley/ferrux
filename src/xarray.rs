@@ -42,6 +42,23 @@ impl<T> XaNode<T> {
     }
 }
 
+/// Inclusive ID range for `xa_alloc`, matching Linux `xa_limit`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct XaLimit {
+    /// Lowest ID to allocate.
+    pub min: u32,
+    /// Highest ID to allocate.
+    pub max: u32,
+}
+
+impl XaLimit {
+    /// Linux `xa_limit_32b`.
+    pub const LIMIT_32B: Self = Self {
+        min: 0,
+        max: u32::MAX,
+    };
+}
+
 /// Sparse array indexed by `u64`, matching Linux XArray lookup order.
 #[derive(Debug)]
 pub struct XArray<'a, T> {
@@ -146,6 +163,64 @@ impl<'a, T> XArray<'a, T> {
             return Ok(current);
         }
         self.store(index, new)
+    }
+
+    /// Linux `xa_alloc`: store `entry` at the first free index in `limit`.
+    ///
+    /// Returns `EBUSY` when the inclusive range has no free index.
+    pub fn alloc(&mut self, entry: T, limit: XaLimit) -> Result<u32, Errno> {
+        if limit.min > limit.max {
+            return Err(Errno::Busy);
+        }
+        let id = self.find_free(limit.min, limit.max).ok_or(Errno::Busy)?;
+        self.store_value(u64::from(id), entry)?;
+        Ok(id)
+    }
+
+    /// Linux `xa_alloc_cyclic`. Returns the allocated id and whether the search wrapped.
+    pub fn alloc_cyclic(
+        &mut self,
+        entry: T,
+        limit: XaLimit,
+        next: &mut u32,
+    ) -> Result<(u32, bool), Errno> {
+        if limit.min > limit.max {
+            return Err(Errno::Busy);
+        }
+        let start = if *next > limit.max {
+            limit.min
+        } else if *next > limit.min {
+            *next
+        } else {
+            limit.min
+        };
+        let (id, wrapped) = if let Some(id) = self.find_free(start, limit.max) {
+            (id, false)
+        } else if start > limit.min {
+            let id = self.find_free(limit.min, limit.max).ok_or(Errno::Busy)?;
+            (id, true)
+        } else {
+            return Err(Errno::Busy);
+        };
+        self.store_value(u64::from(id), entry)?;
+        *next = id.saturating_add(1);
+        Ok((id, wrapped))
+    }
+
+    fn find_free(&self, min: u32, max: u32) -> Option<u32> {
+        if min > max {
+            return None;
+        }
+        let mut id = min;
+        loop {
+            if self.load(u64::from(id)).is_none() {
+                return Some(id);
+            }
+            if id == max {
+                return None;
+            }
+            id = id.checked_add(1)?;
+        }
     }
 
     /// Linux `xa_find`: first present index `>= *index`, updating `*index`.
@@ -380,5 +455,21 @@ mod tests {
         let mut xa = XArray::new(&mut nodes);
         xa.store(0, Some(1)).unwrap();
         assert_eq!(xa.store(64, Some(2)).unwrap_err(), Errno::Nomem);
+    }
+
+    #[test]
+    fn alloc_and_cyclic_reuse_ids() {
+        let mut nodes = arena();
+        let mut xa = XArray::new(&mut nodes);
+        let limit = XaLimit { min: 1, max: 3 };
+        assert_eq!(xa.alloc(10, limit).unwrap(), 1);
+        assert_eq!(xa.alloc(20, limit).unwrap(), 2);
+        assert_eq!(xa.alloc(30, limit).unwrap(), 3);
+        assert_eq!(xa.alloc(40, limit).unwrap_err(), Errno::Busy);
+        xa.erase(2).unwrap();
+        let mut next = 3;
+        assert_eq!(xa.alloc_cyclic(22, limit, &mut next).unwrap(), (2, true));
+        assert_eq!(next, 3);
+        assert_eq!(xa.load(2), Some(&22));
     }
 }

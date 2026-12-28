@@ -3,7 +3,8 @@
 //!
 //! Slice 1 covers errno, bits, and bitmaps. Slice 2 adds list heads, rbtrees,
 //! and cpumasks. Slice 3 adds hash lists and XArray-style sparse maps.
-//! Slice 4 adds lockless-style lists and heapsort.
+//! Slice 4 adds lockless-style lists and heapsort. Slice 5 adds IDR allocation
+//! and `xa_alloc` on XArray. Maple-tree range maps are deferred.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -13,6 +14,7 @@ pub mod bits;
 pub mod cpumask;
 pub mod errno;
 pub mod hlist;
+pub mod idr;
 pub mod list;
 pub mod llist;
 pub mod rbtree;
@@ -24,7 +26,8 @@ pub use bits::{BITS_PER_BYTE, BITS_PER_LONG, Word};
 pub use cpumask::CpuMask;
 pub use errno::Errno;
 pub use hlist::HlistHead;
+pub use idr::Idr;
 pub use list::ListHead;
 pub use llist::LlistHead;
 pub use rbtree::RbTree;
-pub use xarray::XArray;
+pub use xarray::{XArray, XaLimit};
