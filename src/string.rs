@@ -34,7 +34,7 @@ fn ascii_toupper(c: u8) -> u8 {
 /// Linux `isspace`. Matches `lib/ctype.c`: tab through CR, space, and `0xA0`.
 #[must_use]
 pub fn isspace(c: u8) -> bool {
-    matches!(c, 0x09..=0x0d | b' ' | 0xa0)
+    crate::ctype::isspace(c)
 }
 
 /// Linux `strlen`. Stops at the first NUL or the slice end.
@@ -1050,11 +1050,11 @@ fn escape_hex_byte(dst: &mut [u8], di: &mut usize, c: u8) {
 }
 
 fn is_ascii(c: u8) -> bool {
-    c <= 0x7f
+    crate::ctype::isascii(c)
 }
 
 fn is_print(c: u8) -> bool {
-    (0x20..=0x7e).contains(&c)
+    crate::ctype::isprint(c)
 }
 
 /// Linux `memcpy_and_pad`. Copies `count` bytes, then pads the rest of `dest`.
