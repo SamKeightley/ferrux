@@ -74,6 +74,8 @@ Slice 33 adds `kstrtodec64`.
 
 Slice 34 adds `hex_to_bin`.
 
+Slice 35 adds `hex2bin`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
