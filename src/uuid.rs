@@ -5,13 +5,20 @@
 //! 36 characters are checked. Trailing bytes are ignored. A short or malformed
 //! string returns `EINVAL`. `guid_parse` uses the same string and stores the
 //! first three fields little-endian. `guid_equal` and `uuid_equal` compare all
-//! 16 bytes.
+//! 16 bytes. `guid_copy` and `uuid_copy` copy those 16 bytes. `guid_is_null`
+//! and `uuid_is_null` test against the all-zero value.
 
 use crate::errno::Errno;
 use crate::hex::hex_to_bin;
 
 /// Linux `UUID_STRING_LEN`.
 pub const UUID_STRING_LEN: usize = 36;
+
+/// Linux `guid_null`.
+pub const GUID_NULL: [u8; 16] = [0; 16];
+
+/// Linux `uuid_null`.
+pub const UUID_NULL: [u8; 16] = [0; 16];
 
 const SI: [usize; 16] = [0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34];
 const UUID_INDEX: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -57,6 +64,28 @@ pub fn guid_equal(u1: &[u8; 16], u2: &[u8; 16]) -> bool {
 #[must_use]
 pub fn uuid_equal(u1: &[u8; 16], u2: &[u8; 16]) -> bool {
     u1 == u2
+}
+
+/// Linux `guid_copy`.
+pub fn guid_copy(dst: &mut [u8; 16], src: &[u8; 16]) {
+    *dst = *src;
+}
+
+/// Linux `uuid_copy`.
+pub fn uuid_copy(dst: &mut [u8; 16], src: &[u8; 16]) {
+    *dst = *src;
+}
+
+/// Linux `guid_is_null`.
+#[must_use]
+pub fn guid_is_null(guid: &[u8; 16]) -> bool {
+    guid_equal(guid, &GUID_NULL)
+}
+
+/// Linux `uuid_is_null`.
+#[must_use]
+pub fn uuid_is_null(uuid: &[u8; 16]) -> bool {
+    uuid_equal(uuid, &UUID_NULL)
 }
 
 fn parse_uuid(uuid: &[u8], index: &[usize; 16]) -> Result<[u8; 16], Errno> {
@@ -137,5 +166,20 @@ mod tests {
         assert!(!guid_equal(&a, &b));
         assert!(!uuid_equal(&a, &b));
         assert!(guid_equal(&[0; 16], &[0; 16]));
+    }
+
+    #[test]
+    fn guid_and_uuid_copy_and_null_checks() {
+        let src = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let mut guid = [0u8; 16];
+        let mut uuid = [0xffu8; 16];
+        guid_copy(&mut guid, &src);
+        uuid_copy(&mut uuid, &src);
+        assert_eq!(guid, src);
+        assert_eq!(uuid, src);
+        assert!(guid_is_null(&GUID_NULL));
+        assert!(uuid_is_null(&UUID_NULL));
+        assert!(!guid_is_null(&src));
+        assert!(!uuid_is_null(&src));
     }
 }
