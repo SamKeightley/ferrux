@@ -166,6 +166,8 @@ Slice 79 adds `mul_u64_u32_shr`.
 
 Slice 80 adds `mul_s64_u64_shr`.
 
+Slice 81 adds `mul_u64_u32_add_u64_shr`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test

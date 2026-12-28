@@ -22,6 +22,7 @@
 //! `mul_u64_u64_shr` multiplies two `u64` values and shifts the 128-bit product.
 //! `mul_u64_u32_shr` multiplies a `u64` by a `u32` and shifts the product.
 //! `mul_s64_u64_shr` multiplies a signed `i64` by a `u64` and shifts the product.
+//! `mul_u64_u32_add_u64_shr` multiplies, adds, and shifts a 128-bit sum.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -413,6 +414,18 @@ pub fn mul_s64_u64_shr(a: i64, b: u64, shift: u32) -> u64 {
         (ret as i64).wrapping_neg() as u64
     } else {
         ret
+    }
+}
+
+/// Linux `mul_u64_u32_add_u64_shr`. Returns `(a * mul + b) >> shift` truncated to 64 bits.
+///
+/// A shift of 128 or more returns 0.
+#[must_use]
+pub fn mul_u64_u32_add_u64_shr(a: u64, mul: u32, b: u64, shift: u32) -> u64 {
+    if shift >= 128 {
+        0
+    } else {
+        ((u128::from(a) * u128::from(mul) + u128::from(b)) >> shift) as u64
     }
 }
 
@@ -1146,5 +1159,28 @@ mod tests {
         assert_eq!(mul_s64_u64_shr(-1, 5, 0), (-5i64) as u64);
         assert_eq!(mul_s64_u64_shr(-1, u64::MAX, 64), 0);
         assert_eq!(mul_s64_u64_shr(i64::MAX, 2, 1), i64::MAX as u64);
+    }
+
+    #[test]
+    fn mul_u64_u32_add_u64_shr_matches_128bit_sum() {
+        assert_eq!(mul_u64_u32_add_u64_shr(10, 3, 4, 0), 34);
+        assert_eq!(mul_u64_u32_add_u64_shr(10, 3, 4, 1), 17);
+        assert_eq!(
+            mul_u64_u32_add_u64_shr(u64::MAX, u32::MAX, u64::MAX, 0),
+            0xffff_ffff_0000_0000
+        );
+        assert_eq!(
+            mul_u64_u32_add_u64_shr(u64::MAX, u32::MAX, 1, 32),
+            0xffff_fffe_ffff_ffff
+        );
+        assert_eq!(mul_u64_u32_add_u64_shr(1 << 63, 2, 0, 64), 1);
+        assert_eq!(
+            mul_u64_u32_add_u64_shr(u64::MAX, u32::MAX, u64::MAX, 128),
+            0
+        );
+        assert_eq!(
+            mul_u64_u32_add_u64_shr(0x1234_5678_9abc_def0, 1000, 7, 16),
+            ((0x1234_5678_9abc_def0_u128 * 1000 + 7) >> 16) as u64
+        );
     }
 }
