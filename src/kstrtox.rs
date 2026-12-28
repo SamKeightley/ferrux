@@ -4,7 +4,8 @@
 //! `kstrtoull` accepts an optional leading `+`, an optional trailing newline,
 //! and base 0 autodetection. `kstrtoll` also accepts a leading `-`.
 //! Narrower `kstrto*` parsers reuse those 64-bit parsers, then reject values
-//! that do not fit in 32, 16, or 8 bits. Overflow returns `ERANGE`. Parse
+//! that do not fit in 32, 16, or 8 bits. `kstrtobool` matches a prefix:
+//! `e/y/t/1`, `d/n/f/0`, or `on`/`off`. Overflow returns `ERANGE`. Parse
 //! errors return `EINVAL`. The result is written only on success.
 
 use crate::errno::Errno;
@@ -88,6 +89,20 @@ pub fn kstrtos8(s: &[u8], base: u32) -> Result<i8, Errno> {
         return Err(Errno::Range);
     }
     Ok(tmp as i8)
+}
+
+/// Linux `kstrtobool`.
+pub fn kstrtobool(s: &[u8]) -> Result<bool, Errno> {
+    match byte_at(s, 0) {
+        b'e' | b'E' | b'y' | b'Y' | b't' | b'T' | b'1' => Ok(true),
+        b'd' | b'D' | b'n' | b'N' | b'f' | b'F' | b'0' => Ok(false),
+        b'o' | b'O' => match byte_at(s, 1) {
+            b'n' | b'N' => Ok(true),
+            b'f' | b'F' => Ok(false),
+            _ => Err(Errno::Inval),
+        },
+        _ => Err(Errno::Inval),
+    }
 }
 
 fn parse_u64(s: &[u8], mut base: u32) -> Result<u64, Errno> {
@@ -252,5 +267,25 @@ mod tests {
         assert_eq!(kstrtos8(b"128\0", 10).unwrap_err(), Errno::Range);
         assert_eq!(kstrtos8(b"-129\0", 10).unwrap_err(), Errno::Range);
         assert_eq!(kstrtos8(b"12x\0", 10).unwrap_err(), Errno::Inval);
+    }
+
+    #[test]
+    fn kstrtobool_matches_linux_prefixes() {
+        assert!(kstrtobool(b"yes\0").unwrap());
+        assert!(kstrtobool(b"TRUE\0").unwrap());
+        assert!(kstrtobool(b"enable\0").unwrap());
+        assert!(kstrtobool(b"1\0").unwrap());
+        assert!(kstrtobool(b"on\0").unwrap());
+        assert!(kstrtobool(b"ON\0").unwrap());
+        assert!(!kstrtobool(b"no\0").unwrap());
+        assert!(!kstrtobool(b"false\0").unwrap());
+        assert!(!kstrtobool(b"disable\0").unwrap());
+        assert!(!kstrtobool(b"0\0").unwrap());
+        assert!(!kstrtobool(b"off\0").unwrap());
+        assert!(!kstrtobool(b"OFF\0").unwrap());
+        assert_eq!(kstrtobool(b"o\0").unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtobool(b"maybe\0").unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtobool(b"\0").unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtobool(b" yes\0").unwrap_err(), Errno::Inval);
     }
 }
