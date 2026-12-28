@@ -449,6 +449,23 @@ pub fn sysfs_streq(s1: &[u8], s2: &[u8]) -> bool {
     }
 }
 
+/// Linux `match_string`. Returns the index of `string` in `array`.
+///
+/// Scans at most `n` entries and stops at the first `None`, matching a NULL
+/// terminator. A miss returns `EINVAL`.
+pub fn match_string(array: &[Option<&[u8]>], n: usize, string: &[u8]) -> Result<usize, Errno> {
+    let limit = n.min(array.len());
+    for (index, item) in array.iter().take(limit).enumerate() {
+        let Some(item) = item else {
+            break;
+        };
+        if strcmp(item, string) == 0 {
+            return Ok(index);
+        }
+    }
+    Err(Errno::Inval)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,5 +575,34 @@ mod tests {
         assert!(!sysfs_streq(b"foo\0", b"foo\nbar\0"));
         assert!(!sysfs_streq(b"foo\n\n\0", b"foo\0"));
         assert!(!sysfs_streq(b"foo\r\0", b"foo\0"));
+    }
+
+    #[test]
+    fn match_string_finds_index_or_einval() {
+        let table = [
+            Some(b"alpha\0".as_slice()),
+            Some(b"beta\0".as_slice()),
+            Some(b"gamma\0".as_slice()),
+            None,
+            Some(b"delta\0".as_slice()),
+        ];
+        assert_eq!(match_string(&table, 5, b"alpha\0").unwrap(), 0);
+        assert_eq!(match_string(&table, 5, b"gamma\0").unwrap(), 2);
+        assert_eq!(
+            match_string(&table, 5, b"delta\0").unwrap_err(),
+            Errno::Inval
+        );
+        assert_eq!(
+            match_string(&table, 2, b"gamma\0").unwrap_err(),
+            Errno::Inval
+        );
+        assert_eq!(
+            match_string(&table, 5, b"missing\0").unwrap_err(),
+            Errno::Inval
+        );
+        assert_eq!(
+            match_string(&table, 0, b"alpha\0").unwrap_err(),
+            Errno::Inval
+        );
     }
 }
