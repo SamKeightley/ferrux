@@ -50,6 +50,94 @@ struct Region {
     nbits: u32,
 }
 
+/// Linux `bitmap_parse`. Hex chunks are comma-separated and fill 32 bits each,
+/// least-significant chunk last.
+pub fn bitmap_parse(buf: &[u8], mask: &mut [Word], nbits: usize) -> Result<(), Errno> {
+    let mut map = BitmapMut::new(mask, nbits)?;
+    let end = parse_limit(buf);
+    let mut chunks = nbits.div_ceil(32);
+    let mut chunk = 0usize;
+    let mut pos = end;
+    while let Some(region_end) = find_region_reverse(buf, pos) {
+        if chunks == 0 {
+            return Err(Errno::Overflow);
+        }
+        chunks -= 1;
+        let (value, next) = get_x32_reverse(buf, region_end)?;
+        write_u32_chunk(map.words, chunk, value);
+        chunk += 1;
+        pos = next;
+    }
+    let unset_bit = (nbits.div_ceil(32) - chunks) * 32;
+    if unset_bit < nbits {
+        map.clear(unset_bit, nbits - unset_bit)?;
+        return Ok(());
+    }
+    if find_next_bit(map.words, unset_bit, nbits) != unset_bit {
+        return Err(Errno::Overflow);
+    }
+    Ok(())
+}
+
+fn parse_limit(buf: &[u8]) -> usize {
+    let mut i = 0usize;
+    while i < buf.len() && buf[i] != 0 && buf[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn find_region_reverse(buf: &[u8], end: usize) -> Option<usize> {
+    if end == 0 {
+        return None;
+    }
+    let mut i = end - 1;
+    loop {
+        if !is_region_sep(byte_at(buf, i)) && byte_at(buf, i) != 0 && byte_at(buf, i) != b'\n' {
+            return Some(i);
+        }
+        if i == 0 {
+            return None;
+        }
+        i -= 1;
+    }
+}
+
+fn get_x32_reverse(buf: &[u8], mut end: usize) -> Result<(u32, usize), Errno> {
+    let mut ret = 0u32;
+    let mut i = 0u32;
+    while i < 32 {
+        let digit = crate::hex::hex_to_bin(byte_at(buf, end)).map_err(|_| Errno::Inval)?;
+        ret |= u32::from(digit) << i;
+        if end == 0 {
+            return Ok((ret, 0));
+        }
+        end -= 1;
+        if is_region_sep(byte_at(buf, end)) {
+            return Ok((ret, end + 1));
+        }
+        i += 4;
+    }
+    if crate::hex::hex_to_bin(byte_at(buf, end)).is_ok() {
+        Err(Errno::Overflow)
+    } else {
+        Err(Errno::Inval)
+    }
+}
+
+fn write_u32_chunk(words: &mut [Word], chunk: usize, value: u32) {
+    let bit = chunk * 32;
+    let index = bit / 64;
+    if index >= words.len() {
+        return;
+    }
+    if bit.is_multiple_of(64) {
+        words[index] = (words[index] & !0xffff_ffff) | u64::from(value);
+    } else {
+        words[index] = (words[index] & 0xffff_ffff) | (u64::from(value) << 32);
+    }
+}
+
 fn find_region(buf: &[u8], mut i: usize) -> Option<usize> {
     while i < buf.len() && is_region_sep(buf[i]) {
         i += 1;
@@ -405,6 +493,11 @@ impl<'a> BitmapMut<'a> {
     /// Linux `bitmap_parselist`.
     pub fn parselist(&mut self, buf: &[u8]) -> Result<(), Errno> {
         bitmap_parselist(buf, self.words, self.nbits)
+    }
+
+    /// Linux `bitmap_parse`.
+    pub fn parse(&mut self, buf: &[u8]) -> Result<(), Errno> {
+        bitmap_parse(buf, self.words, self.nbits)
     }
 
     /// Linux `bitmap_and`. Returns whether any bit remains set.
@@ -869,6 +962,36 @@ mod tests {
                 map.parselist(b"0-98765432123456789:10/1\0").unwrap_err(),
                 Errno::Overflow
             );
+        }
+    }
+
+    #[test]
+    fn parse_reads_hex_chunks_from_the_right() {
+        let mut words = [0xffff_ffff_ffff_ffffu64; 2];
+        {
+            let mut map = bits(&mut words, 32);
+            map.parse(b"deadbeef\0").unwrap();
+            assert_eq!(words[0] & 0xffff_ffff, 0xdead_beef);
+        }
+        {
+            let mut map = bits(&mut words, 33);
+            map.parse(b"1,0\0").unwrap();
+            assert!(map.as_bitmap().test_bit(32));
+            assert!(!map.as_bitmap().test_bit(0));
+            assert_eq!(map.parse(b"3,0\0").unwrap_err(), Errno::Overflow);
+        }
+        {
+            let mut map = bits(&mut words, 96);
+            map.parse(b"deadbeef,1,0\0").unwrap();
+            assert_eq!(words[0], 0x0000_0001_0000_0000);
+            assert_eq!(words[1] & 0xffff_ffff, 0xdead_beef);
+        }
+        {
+            let mut map = bits(&mut words, 32);
+            map.parse(b"\0").unwrap();
+            assert!(map.as_bitmap().empty());
+            assert_eq!(map.parse(b"0x1\0").unwrap_err(), Errno::Inval);
+            assert_eq!(map.parse(b"123badf00d\0").unwrap_err(), Errno::Overflow);
         }
     }
 }
