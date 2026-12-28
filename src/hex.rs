@@ -230,7 +230,7 @@ fn is_power_of_two(n: i32) -> bool {
 }
 
 fn is_ascii_print(ch: u8) -> bool {
-    (0x20..=0x7e).contains(&ch)
+    crate::ctype::isascii(ch) && crate::ctype::isprint(ch)
 }
 
 const ETH_ALEN: usize = 6;
