@@ -59,7 +59,7 @@
 
 - **64-bit words:** This port sets `BITS_PER_LONG = 64` to match x86_64/arm64 Linux `unsigned long`. Do not silently switch to 32-bit words.
 - **Last-word don't-care bits:** Unused bits past `nbits` in the final word must not affect `weight`, `equal`, `empty`, `full`, `intersects`, or `subset`.
-- **Safe buffer checks:** C bitmap helpers assume the caller allocated `BITS_TO_LONGS(nbits)` words. Rust APIs return `Errno::EINVAL` when the slice is short. `bitmap_parselist` zeros first; a too-large bit is `ERANGE`.
+- **Safe buffer checks:** C bitmap helpers assume the caller allocated `BITS_TO_LONGS(nbits)` words. Rust APIs return `Errno::EINVAL` when the slice is short. `bitmap_parselist` zeros first; `bitmap_parse` reads 32-bit hex chunks.
 - **Reference tree:** Local oracle is `D:\-dev\_mega-bench-tmp\linux` (Linux 7.4.0). Do not vendor it into this repo.
 - **Index links:** `list_head`, `hlist`, and `rb_node` use arena indices instead of pointers so `forbid(unsafe_code)` holds. Do not reintroduce raw links.
 - **XArray nodes:** Default `XA_CHUNK_SHIFT` is 6 (64 slots). Exhausting the caller arena returns `ENOMEM`.
