@@ -759,6 +759,128 @@ fn is_odigit(c: u8) -> bool {
     (b'0'..=b'7').contains(&c)
 }
 
+/// Linux `STRING_UNITS_10`.
+pub const STRING_UNITS_10: u32 = 0;
+/// Linux `STRING_UNITS_2`.
+pub const STRING_UNITS_2: u32 = 1;
+/// Linux `STRING_UNITS_NO_SPACE`.
+pub const STRING_UNITS_NO_SPACE: u32 = 1 << 30;
+/// Linux `STRING_UNITS_NO_BYTES`.
+pub const STRING_UNITS_NO_BYTES: u32 = 1 << 31;
+
+/// Linux `string_get_size`.
+///
+/// Formats `size * blk_size` to three significant figures. The buffer is always
+/// NUL-terminated when it is non-empty. The return value is the length that
+/// would have been written, excluding the NUL.
+pub fn string_get_size(mut size: u64, mut blk_size: u64, units: u32, buf: &mut [u8]) -> usize {
+    let units_base = units & 1;
+    let divisor = if units_base == STRING_UNITS_2 {
+        1024u64
+    } else {
+        1000u64
+    };
+    let mut i = 0usize;
+    let mut remainder = 0u32;
+    let mut frac = [0u8; 4];
+    let mut frac_len = 0usize;
+
+    if blk_size == 0 {
+        size = 0;
+    }
+    if size != 0 {
+        while blk_size >> 32 != 0 {
+            blk_size /= divisor;
+            i += 1;
+        }
+        while size >> 32 != 0 {
+            size /= divisor;
+            i += 1;
+        }
+        size *= blk_size;
+        while size >= divisor {
+            remainder = (size % divisor) as u32;
+            size /= divisor;
+            i += 1;
+        }
+        let mut sf_cap = size as u32;
+        let mut j = 0usize;
+        while sf_cap * 10 < 1000 {
+            sf_cap *= 10;
+            j += 1;
+        }
+        if units_base == STRING_UNITS_2 {
+            remainder *= 1000;
+            remainder >>= 10;
+        }
+        let rounding = [500u32, 50, 5];
+        remainder += rounding[j];
+        if remainder >= 1000 {
+            remainder -= 1000;
+            size += 1;
+        }
+        if j != 0 {
+            frac[0] = b'.';
+            frac[1] = b'0' + ((remainder / 100) % 10) as u8;
+            frac[2] = b'0' + ((remainder / 10) % 10) as u8;
+            frac[3] = b'0' + (remainder % 10) as u8;
+            frac_len = j + 1;
+        }
+    }
+
+    const UNITS_2: [&[u8]; 9] = [b"", b"Ki", b"Mi", b"Gi", b"Ti", b"Pi", b"Ei", b"Zi", b"Yi"];
+    const UNITS_10: [&[u8]; 9] = [b"", b"k", b"M", b"G", b"T", b"P", b"E", b"Z", b"Y"];
+    let unit: &[u8] = if i >= 9 {
+        b"UNK"
+    } else if units_base == STRING_UNITS_2 {
+        UNITS_2[i]
+    } else {
+        UNITS_10[i]
+    };
+
+    let mut out = [0u8; 32];
+    let mut n = write_u32(&mut out, size as u32);
+    out[n..n + frac_len].copy_from_slice(&frac[..frac_len]);
+    n += frac_len;
+    if units & STRING_UNITS_NO_SPACE == 0 {
+        out[n] = b' ';
+        n += 1;
+    }
+    out[n..n + unit.len()].copy_from_slice(unit);
+    n += unit.len();
+    if units & STRING_UNITS_NO_BYTES == 0 {
+        out[n] = b'B';
+        n += 1;
+    }
+
+    if !buf.is_empty() {
+        let copy = core::cmp::min(n, buf.len() - 1);
+        buf[..copy].copy_from_slice(&out[..copy]);
+        buf[copy] = 0;
+    }
+    n
+}
+
+fn write_u32(out: &mut [u8], mut value: u32) -> usize {
+    if value == 0 {
+        out[0] = b'0';
+        return 1;
+    }
+    let mut tmp = [0u8; 10];
+    let mut n = 0usize;
+    while value != 0 {
+        tmp[n] = b'0' + (value % 10) as u8;
+        value /= 10;
+        n += 1;
+    }
+    let mut i = 0usize;
+    while i < n {
+        out[i] = tmp[n - 1 - i];
+        i += 1;
+    }
+    n
+}
+
 /// Linux `string_escape_mem`.
 ///
 /// The destination is not NUL-terminated. The return value is the length the
@@ -1149,5 +1271,50 @@ mod tests {
         let n = string_escape_mem(b"\n\t", &mut tiny, ESCAPE_SPACE, None);
         assert_eq!(n, 4);
         assert_eq!(&tiny, b"\\n");
+    }
+
+    #[test]
+    fn string_get_size_formats_three_digits() {
+        let mut buf = [0u8; 16];
+        let n = string_get_size(0, 1, STRING_UNITS_2, &mut buf);
+        assert_eq!(n, 3);
+        assert_eq!(&buf[..4], b"0 B\0");
+
+        let n = string_get_size(500, 1, STRING_UNITS_2, &mut buf);
+        assert_eq!(&buf[..n], b"500 B");
+
+        let n = string_get_size(1024, 1, STRING_UNITS_2, &mut buf);
+        assert_eq!(&buf[..n], b"1.00 KiB");
+
+        let n = string_get_size(1000, 1, STRING_UNITS_10, &mut buf);
+        assert_eq!(&buf[..n], b"1.00 kB");
+
+        let n = string_get_size(1100, 1, STRING_UNITS_10, &mut buf);
+        assert_eq!(&buf[..n], b"1.10 kB");
+        let n = string_get_size(1100, 1, STRING_UNITS_2, &mut buf);
+        assert_eq!(&buf[..n], b"1.07 KiB");
+
+        let n = string_get_size(16384, 512, STRING_UNITS_10, &mut buf);
+        assert_eq!(&buf[..n], b"8.39 MB");
+        let n = string_get_size(16384, 512, STRING_UNITS_2, &mut buf);
+        assert_eq!(&buf[..n], b"8.00 MiB");
+
+        let n = string_get_size(u64::MAX, 4096, STRING_UNITS_10, &mut buf);
+        assert_eq!(&buf[..n], b"75.6 ZB");
+        let n = string_get_size(u64::MAX, 4096, STRING_UNITS_2, &mut buf);
+        assert_eq!(&buf[..n], b"64.0 ZiB");
+
+        let n = string_get_size(
+            1024,
+            1,
+            STRING_UNITS_2 | STRING_UNITS_NO_SPACE | STRING_UNITS_NO_BYTES,
+            &mut buf,
+        );
+        assert_eq!(&buf[..n], b"1.00Ki");
+
+        let mut tiny = [0xffu8; 4];
+        let n = string_get_size(1024, 1, STRING_UNITS_2, &mut tiny);
+        assert_eq!(n, 8);
+        assert_eq!(&tiny, b"1.0\0");
     }
 }
