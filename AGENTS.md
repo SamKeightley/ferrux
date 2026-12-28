@@ -76,7 +76,7 @@
 - **Whitespace:** Linux `isspace` is tab–CR, space, and `0xA0`. `strim` writes a NUL over the first trailing space.
 - **sysfs_streq:** Strings match if they are equal, or if one has exactly one trailing newline.
 - **String match/copy:** `match_string` / `sysfs_match_string` stop at `None` and return `EINVAL` on a miss. `kbasename` is the index after the last `/`. `strreplace` stops at NUL. `memcpy_and_pad` pads leftover `dest` bytes.
-- **Cmdline parse:** `memparse` applies a size suffix. `get_option` returns 0/1/2/3. `get_options` stores the count in `ints[0]`. `parse_option_str` matches a whole token. `next_arg` splits `param[=value]`. Integer `kstrto*` rejects junk; `kstrtobool` matches a prefix.
+- **Cmdline parse:** `memparse` applies a size suffix. `get_option` returns 0/1/2/3. `get_options` stores the count in `ints[0]`. `parse_option_str` matches a whole token. `next_arg` splits `param[=value]`. Integer `kstrto*` rejects junk; `kstrtobool` matches a prefix; `kstrtoudec64` scales.
 
 ## On-Demand Context Hub
 
