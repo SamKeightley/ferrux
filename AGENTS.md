@@ -72,6 +72,7 @@
 - **Maple cyclic:** `alloc_cyclic` searches from `*next` for one free index, then wraps to `range_lo`. Success reports whether the search wrapped.
 - **Maple walk:** `find` returns the entry at or after `*index` and advances `*index` past that range. `next`/`prev` skip the range containing the start index.
 - **Maple destroy:** `destroy` drops every stored entry and leaves the arena reusable.
+- **Maple dup:** `dup` requires an empty destination. A short arena returns `ENOMEM` and leaves the destination empty.
 - **IDA ranges:** `ida_alloc_range` `min`/`max` are inclusive. `max > INT_MAX` clamps to `INT_MAX`. No free ID returns `ENOSPC`.
 - **C strings:** Slice helpers stop at the first NUL or the slice end. `sized_strscpy` returns `E2BIG` when truncated. Short copy buffers return `EINVAL`.
 - **Whitespace:** Linux `isspace` is tab–CR, space, and `0xA0`. `strim` writes a NUL over the first trailing space.

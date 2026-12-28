@@ -4,7 +4,8 @@
 //! This slice stores non-overlapping inclusive ranges in a caller-owned arena
 //! and allocates the lowest or highest fitting gap. Walk helpers match
 //! `mt_find`, `mt_next`, and `mt_prev`. `destroy` drops every stored entry.
-//! It does not implement RCU or the full C node-type matrix.
+//! `dup` copies every range into an empty destination arena. It does not
+//! implement RCU or the full C node-type matrix.
 
 use crate::errno::Errno;
 
@@ -229,6 +230,31 @@ impl<'a, T: Clone> MapleTree<'a, T> {
             .filter(|range| range.occupied() && range.last < before && range.last >= min)
             .max_by_key(|range| range.last)
             .and_then(|range| range.value.as_ref())
+    }
+
+    /// Linux `mtree_dup`: copy every range from `src` into this empty tree.
+    ///
+    /// Returns `EINVAL` when the destination is not empty. Returns `ENOMEM`
+    /// when the destination arena cannot hold every source range, and leaves
+    /// the destination empty.
+    pub fn dup(&mut self, src: &MapleTree<'_, T>) -> Result<(), Errno> {
+        if !self.is_empty() {
+            return Err(Errno::Inval);
+        }
+        let needed = src.ranges.iter().filter(|range| range.occupied()).count();
+        if needed > self.ranges.len() {
+            return Err(Errno::Nomem);
+        }
+        for range in src.ranges.iter() {
+            let Some(value) = range.value.as_ref() else {
+                continue;
+            };
+            if let Err(err) = self.insert_occupied(range.first, range.last, value.clone()) {
+                self.destroy();
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 
     /// Linux `mtree_destroy`: drop every stored entry and leave the tree empty.
@@ -497,5 +523,36 @@ mod tests {
         assert_eq!(tree.load(5), Some(&9));
         tree.destroy();
         assert!(tree.is_empty());
+    }
+
+    #[test]
+    fn dup_copies_ranges_into_empty_tree() {
+        let mut src_slots = arena();
+        let mut src = MapleTree::new(&mut src_slots);
+        src.store_range(10, 20, 1).unwrap();
+        src.store_range(30, 40, 2).unwrap();
+
+        let mut dst_slots = arena();
+        let mut dst = MapleTree::new(&mut dst_slots);
+        dst.dup(&src).unwrap();
+        assert_eq!(dst.load(10), Some(&1));
+        assert_eq!(dst.load(20), Some(&1));
+        assert_eq!(dst.load(30), Some(&2));
+        assert_eq!(dst.load(25), None);
+        dst.store(15, 9).unwrap();
+        assert_eq!(src.load(15), Some(&1));
+        assert_eq!(dst.dup(&src).unwrap_err(), Errno::Inval);
+
+        let mut empty_slots = arena();
+        let empty = MapleTree::<u32>::new(&mut empty_slots);
+        let mut copy_slots = arena();
+        let mut copy = MapleTree::new(&mut copy_slots);
+        copy.dup(&empty).unwrap();
+        assert!(copy.is_empty());
+
+        let mut tiny = [MapleRange::vacant()];
+        let mut small = MapleTree::new(&mut tiny);
+        assert_eq!(small.dup(&src).unwrap_err(), Errno::Nomem);
+        assert!(small.is_empty());
     }
 }
