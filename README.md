@@ -28,6 +28,8 @@ Slice 10 adds bounded `lib/string.c` helpers: compare, search, `sized_strscpy`, 
 
 Slice 11 adds maple `mt_find`, `mt_find_after`, `mt_next`, and `mt_prev` walk helpers.
 
+Slice 12 adds `skip_spaces`, `strim`, and `strstrip`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
