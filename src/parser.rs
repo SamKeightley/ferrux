@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Linux `lib/parser.c` option tokenizer.
+//!
+//! `match_token` walks a table of `token=arg` patterns. Conversions are `%s`,
+//! `%d`, `%u`, `%o`, and `%x`, with an optional width and `%%` for a literal
+//! percent. Captured arguments are index ranges into the input slice. The
+//! table ends with a `pattern` of `None`, which always matches.
+
+use crate::string::{strcmp, strlen, strncmp};
+
+/// Linux `MAX_OPT_ARGS`.
+pub const MAX_OPT_ARGS: usize = 3;
+
+/// Linux `substring_t` as a half-open index range into the matched string.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Substring {
+    /// Inclusive start index.
+    pub from: usize,
+    /// Exclusive end index.
+    pub to: usize,
+}
+
+/// Linux `struct match_token`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MatchToken<'a> {
+    /// Value returned when this pattern matches.
+    pub token: i32,
+    /// Pattern bytes, or `None` for the table terminator.
+    pub pattern: Option<&'a [u8]>,
+}
+
+/// Linux `match_token`.
+///
+/// Returns the token of the first matching pattern. The terminator pattern
+/// `None` always matches. A table with no terminator returns `0`.
+#[must_use]
+pub fn match_token(s: &[u8], table: &[MatchToken<'_>], args: &mut [Substring]) -> i32 {
+    for entry in table {
+        if match_one(s, entry.pattern, args) {
+            return entry.token;
+        }
+    }
+    0
+}
+
+fn match_one(s: &[u8], pattern: Option<&[u8]>, args: &mut [Substring]) -> bool {
+    let Some(p) = pattern else {
+        return true;
+    };
+    let mut si = 0usize;
+    let mut pi = 0usize;
+    let mut argc = 0usize;
+
+    loop {
+        let mut len: Option<usize> = None;
+        let Some(meta) = find_percent(p, pi) else {
+            return strcmp(&p[pi..], &s[si.min(s.len())..]) == 0;
+        };
+
+        if strncmp(&p[pi..], &s[si.min(s.len())..], meta - pi) != 0 {
+            return false;
+        }
+
+        si += meta - pi;
+        pi = meta + 1;
+
+        if isdigit(byte_at(p, pi)) {
+            let (width, next) = simple_strtoul(p, pi, 10);
+            len = Some(width as usize);
+            pi = next;
+        } else if byte_at(p, pi) == b'%' {
+            if byte_at(s, si) != b'%' {
+                return false;
+            }
+            si += 1;
+            pi += 1;
+            continue;
+        }
+
+        if argc >= MAX_OPT_ARGS || argc >= args.len() {
+            return false;
+        }
+
+        args[argc].from = si;
+        match byte_at(p, pi) {
+            b's' => {
+                pi += 1;
+                let str_len = strlen(&s[si.min(s.len())..]);
+                if str_len == 0 {
+                    return false;
+                }
+                let take = match len {
+                    Some(width) if width <= str_len => width,
+                    _ => str_len,
+                };
+                args[argc].to = si + take;
+            }
+            b'd' => {
+                pi += 1;
+                let mut num = si;
+                if byte_at(s, num) == b'-' {
+                    num += 1;
+                }
+                args[argc].to = simple_strtoul(s, num, 0).1;
+                if args[argc].to == args[argc].from {
+                    return false;
+                }
+            }
+            b'u' => {
+                pi += 1;
+                args[argc].to = simple_strtoul(s, si, 0).1;
+                if args[argc].to == args[argc].from {
+                    return false;
+                }
+            }
+            b'o' => {
+                pi += 1;
+                args[argc].to = simple_strtoul(s, si, 8).1;
+                if args[argc].to == args[argc].from {
+                    return false;
+                }
+            }
+            b'x' => {
+                pi += 1;
+                args[argc].to = simple_strtoul(s, si, 16).1;
+                if args[argc].to == args[argc].from {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        si = args[argc].to;
+        argc += 1;
+    }
+}
+
+fn find_percent(p: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < p.len() && p[i] != 0 {
+        if p[i] == b'%' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn simple_strtoul(s: &[u8], start: usize, mut base: u32) -> (u64, usize) {
+    let mut i = start;
+    if base == 0 {
+        if byte_at(s, i) == b'0' {
+            if ascii_tolower(byte_at(s, i + 1)) == b'x' && is_xdigit(byte_at(s, i + 2)) {
+                base = 16;
+            } else {
+                base = 8;
+            }
+        } else {
+            base = 10;
+        }
+    }
+    if base == 16 && byte_at(s, i) == b'0' && ascii_tolower(byte_at(s, i + 1)) == b'x' {
+        i += 2;
+    }
+    let mut result = 0u64;
+    loop {
+        let c = byte_at(s, i);
+        if c == 0 {
+            break;
+        }
+        let Some(val) = digit_value(c) else {
+            break;
+        };
+        if val >= base {
+            break;
+        }
+        result = result
+            .saturating_mul(u64::from(base))
+            .saturating_add(u64::from(val));
+        i += 1;
+    }
+    (result, i)
+}
+
+fn isdigit(c: u8) -> bool {
+    c.is_ascii_digit()
+}
+
+fn is_xdigit(c: u8) -> bool {
+    digit_value(c).is_some()
+}
+
+fn digit_value(c: u8) -> Option<u32> {
+    match c {
+        b'0'..=b'9' => Some(u32::from(c - b'0')),
+        b'a'..=b'f' => Some(u32::from(c - b'a' + 10)),
+        b'A'..=b'F' => Some(u32::from(c - b'A' + 10)),
+        _ => None,
+    }
+}
+
+fn ascii_tolower(c: u8) -> u8 {
+    if c.is_ascii_uppercase() {
+        c + (b'a' - b'A')
+    } else {
+        c
+    }
+}
+
+fn byte_at(s: &[u8], i: usize) -> u8 {
+    s.get(i).copied().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TABLE: &[MatchToken<'static>] = &[
+        MatchToken {
+            token: 1,
+            pattern: Some(b"ro"),
+        },
+        MatchToken {
+            token: 2,
+            pattern: Some(b"size=%u"),
+        },
+        MatchToken {
+            token: 3,
+            pattern: Some(b"%u.%u.%u"),
+        },
+        MatchToken {
+            token: 4,
+            pattern: Some(b"name=%3s"),
+        },
+        MatchToken {
+            token: 5,
+            pattern: Some(b"pct=%%"),
+        },
+        MatchToken {
+            token: 6,
+            pattern: Some(b"off=%d"),
+        },
+        MatchToken {
+            token: 7,
+            pattern: Some(b"hex=%x"),
+        },
+        MatchToken {
+            token: 0,
+            pattern: None,
+        },
+    ];
+
+    fn captured(s: &[u8], arg: Substring) -> &[u8] {
+        &s[arg.from..arg.to]
+    }
+
+    #[test]
+    fn match_token_finds_literals_and_conversions() {
+        let mut args = [Substring::default(); MAX_OPT_ARGS];
+
+        assert_eq!(match_token(b"ro", TABLE, &mut args), 1);
+        assert_eq!(match_token(b"rw", TABLE, &mut args), 0);
+
+        assert_eq!(match_token(b"size=10", TABLE, &mut args), 2);
+        assert_eq!(captured(b"size=10", args[0]), b"10");
+
+        assert_eq!(match_token(b"size=0x10", TABLE, &mut args), 2);
+        assert_eq!(captured(b"size=0x10", args[0]), b"0x10");
+
+        assert_eq!(match_token(b"1.2.3", TABLE, &mut args), 3);
+        assert_eq!(captured(b"1.2.3", args[0]), b"1");
+        assert_eq!(captured(b"1.2.3", args[1]), b"2");
+        assert_eq!(captured(b"1.2.3", args[2]), b"3");
+
+        assert_eq!(match_token(b"name=abc", TABLE, &mut args), 4);
+        assert_eq!(captured(b"name=abc", args[0]), b"abc");
+        assert_eq!(match_token(b"name=abcdef", TABLE, &mut args), 0);
+
+        assert_eq!(match_token(b"pct=%", TABLE, &mut args), 5);
+        assert_eq!(match_token(b"off=-12", TABLE, &mut args), 6);
+        assert_eq!(captured(b"off=-12", args[0]), b"-12");
+
+        assert_eq!(match_token(b"hex=0x2a", TABLE, &mut args), 7);
+        assert_eq!(captured(b"hex=0x2a", args[0]), b"0x2a");
+
+        assert_eq!(match_token(b"size=", TABLE, &mut args), 0);
+        assert_eq!(match_token(b"name=", TABLE, &mut args), 0);
+    }
+}
