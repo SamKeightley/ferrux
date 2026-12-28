@@ -1,0 +1,33 @@
+# Architecture Overview — rlinux-nrp
+
+> Keep this document concise and high-signal so any engineer or coding agent can understand the system in one read. Update it when boundaries or data flows change.
+
+## System Summary
+
+`rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
+
+Slice 1 ports host-testable primitives that later kernel subsystems depend on: errno, 64-bit bit helpers, and bitmaps.
+
+## Components & Boundaries
+
+| Component | Location | Responsibility |
+| :--- | :--- | :--- |
+| Errno table | [`src/errno.rs`](../src/errno.rs) | Generic uapi codes 1–134, aliases, and kernel-internal codes 512–531 |
+| Bit helpers | [`src/bits.rs`](../src/bits.rs) | `BITS_PER_LONG = 64`, `BIT`, `GENMASK`, first/last word masks |
+| Bitmap / find-bit | [`src/bitmap.rs`](../src/bitmap.rs) | Linux `lib/bitmap.c` and `lib/find_bit.c` core ops on `&[u64]` |
+
+## Key Invariants & Contracts
+
+1. Keep root AGENTS.md under 100 lines.
+2. Run Single -> Affected -> Full verification before completion.
+3. `unsafe_code` stays forbidden; no crates.io dependencies.
+4. Bitmap comparisons ignore unused bits past `nbits` in the last word.
+5. Short bitmap slices fail with `Errno::EINVAL` instead of reading past the buffer.
+
+## External Integrations & Data Stores
+
+- Semantic oracle: local Linux 7.4.0 tree at `D:\-dev\_mega-bench-tmp\linux`. Not vendored.
+
+## Decision History
+
+Significant architectural choices are recorded in [`docs/decisions/`](./decisions/0000-template.md).
