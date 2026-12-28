@@ -41,6 +41,9 @@
 | Linux errno table and aliases | [`src/errno.rs`](./src/errno.rs) |
 | 64-bit `BIT` / `GENMASK` / last-word masks | [`src/bits.rs`](./src/bits.rs) |
 | Bitmap ops with last-word don't-care bits | [`src/bitmap.rs`](./src/bitmap.rs) |
+| Index-linked `list_head` operations | [`src/list.rs`](./src/list.rs) |
+| Arena red-black tree insert/erase | [`src/rbtree.rs`](./src/rbtree.rs) |
+| Cpumask over the bitmap core | [`src/cpumask.rs`](./src/cpumask.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -50,6 +53,7 @@
 - **Last-word don't-care bits:** Unused bits past `nbits` in the final word must not affect `weight`, `equal`, `empty`, `full`, `intersects`, or `subset`.
 - **Safe buffer checks:** C bitmap helpers assume the caller allocated `BITS_TO_LONGS(nbits)` words. Rust APIs return `Errno::EINVAL` when the slice is short.
 - **Reference tree:** Local oracle is `D:\-dev\_mega-bench-tmp\linux` (Linux 7.4.0). Do not vendor it into this repo.
+- **Index links:** `list_head` and `rb_node` use arena indices instead of pointers so `forbid(unsafe_code)` holds. Do not reintroduce raw links.
 
 ## On-Demand Context Hub
 

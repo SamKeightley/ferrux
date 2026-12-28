@@ -8,6 +8,8 @@ This is a rewrite of kernel semantics in safe Rust. It is not a Rust-for-Linux b
 
 Slice 1 is in tree: Linux generic and kernel-internal `errno` values, 64-bit `bits` helpers, and a host-testable `bitmap` / `find_bit` core matching Linux `lib/bitmap.c` last-word don't-care rules.
 
+Slice 2 adds index-linked `list_head` operations, a keyed red-black tree with Linux insert/erase rebalancing, and `cpumask` wrappers over the bitmap core.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
