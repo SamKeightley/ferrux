@@ -172,6 +172,8 @@ Slice 82 adds `polynomial_calc`.
 
 Slice 83 adds `cordic_calc_iq`.
 
+Slice 84 adds `crc8`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
