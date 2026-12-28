@@ -411,6 +411,15 @@ pub fn memchr_inv(start: &[u8], c: u8, bytes: usize) -> Option<usize> {
     start.iter().take(bytes).position(|&b| b != c)
 }
 
+/// Linux `memweight`. Counts set bits in the first `bytes` bytes.
+#[must_use]
+pub fn memweight(ptr: &[u8], bytes: usize) -> usize {
+    ptr.iter()
+        .take(bytes)
+        .map(|b| b.count_ones() as usize)
+        .sum()
+}
+
 /// Linux `skip_spaces`. Index of the first non-whitespace byte.
 #[must_use]
 pub fn skip_spaces(s: &[u8]) -> usize {
@@ -1423,5 +1432,16 @@ mod tests {
         assert!(!string_is_terminated(b"abc\0", 0));
         assert!(string_is_terminated(b"\0abc", 1));
         assert!(string_is_terminated(b"ab\0c", 8));
+    }
+
+    #[test]
+    fn memweight_counts_set_bits() {
+        assert_eq!(memweight(b"", 0), 0);
+        assert_eq!(memweight(&[0], 1), 0);
+        assert_eq!(memweight(&[0xff], 1), 8);
+        assert_eq!(memweight(&[0x01, 0x80, 0xff], 3), 10);
+        assert_eq!(memweight(&[0x01, 0x80, 0xff], 2), 2);
+        assert_eq!(memweight(&[0xff], 8), 8);
+        assert_eq!(memweight(&[0xaa, 0x55], 2), 8);
     }
 }
