@@ -280,6 +280,8 @@ Slice 136 adds `aes`.
 
 Slice 137 adds `aes_cbc`.
 
+Slice 138 adds `aes_cbc_cts`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
