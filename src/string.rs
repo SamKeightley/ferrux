@@ -509,6 +509,233 @@ pub fn strreplace(s: &mut [u8], old: u8, new: u8) {
     }
 }
 
+/// Linux `UNESCAPE_SPACE`.
+pub const UNESCAPE_SPACE: u32 = 1;
+/// Linux `UNESCAPE_OCTAL`.
+pub const UNESCAPE_OCTAL: u32 = 2;
+/// Linux `UNESCAPE_HEX`.
+pub const UNESCAPE_HEX: u32 = 4;
+/// Linux `UNESCAPE_SPECIAL`.
+pub const UNESCAPE_SPECIAL: u32 = 8;
+/// Linux `UNESCAPE_ANY`.
+pub const UNESCAPE_ANY: u32 = UNESCAPE_SPACE | UNESCAPE_OCTAL | UNESCAPE_HEX | UNESCAPE_SPECIAL;
+
+/// Linux `string_unescape`.
+///
+/// `size == 0` means the destination length. The result is always NUL-terminated
+/// when `dst` is non-empty. Returns the unescaped length excluding the NUL.
+pub fn string_unescape(
+    src: &[u8],
+    dst: &mut [u8],
+    size: usize,
+    flags: u32,
+) -> Result<usize, Errno> {
+    if dst.is_empty() {
+        return Err(Errno::Inval);
+    }
+    let mut limit = if size == 0 {
+        dst.len()
+    } else {
+        size.min(dst.len())
+    };
+    let mut si = 0usize;
+    let mut di = 0usize;
+    while byte_at(src, si) != 0 && limit > 1 {
+        limit -= 1;
+        if src[si] == b'\\' && byte_at(src, si + 1) != 0 && limit > 1 {
+            si += 1;
+            limit -= 1;
+            if flags & UNESCAPE_SPACE != 0 && unescape_space(src, &mut si, dst, &mut di) {
+                continue;
+            }
+            if flags & UNESCAPE_OCTAL != 0 && unescape_octal(src, &mut si, dst, &mut di) {
+                continue;
+            }
+            if flags & UNESCAPE_HEX != 0 && unescape_hex(src, &mut si, dst, &mut di) {
+                continue;
+            }
+            if flags & UNESCAPE_SPECIAL != 0 && unescape_special(src, &mut si, dst, &mut di) {
+                continue;
+            }
+            dst[di] = b'\\';
+            di += 1;
+        }
+        dst[di] = byte_at(src, si);
+        di += 1;
+        si += 1;
+    }
+    dst[di] = 0;
+    Ok(di)
+}
+
+/// Linux `string_unescape_inplace`.
+pub fn string_unescape_inplace(buf: &mut [u8], flags: u32) -> Result<usize, Errno> {
+    if buf.is_empty() {
+        return Err(Errno::Inval);
+    }
+    let mut limit = buf.len();
+    let mut si = 0usize;
+    let mut di = 0usize;
+    while byte_at(buf, si) != 0 && limit > 1 {
+        limit -= 1;
+        if buf[si] == b'\\' && byte_at(buf, si + 1) != 0 && limit > 1 {
+            si += 1;
+            limit -= 1;
+            if flags & UNESCAPE_SPACE != 0 && unescape_space_inplace(buf, &mut si, &mut di) {
+                continue;
+            }
+            if flags & UNESCAPE_OCTAL != 0 && unescape_octal_inplace(buf, &mut si, &mut di) {
+                continue;
+            }
+            if flags & UNESCAPE_HEX != 0 && unescape_hex_inplace(buf, &mut si, &mut di) {
+                continue;
+            }
+            if flags & UNESCAPE_SPECIAL != 0 && unescape_special_inplace(buf, &mut si, &mut di) {
+                continue;
+            }
+            buf[di] = b'\\';
+            di += 1;
+        }
+        buf[di] = buf[si];
+        di += 1;
+        si += 1;
+    }
+    buf[di] = 0;
+    Ok(di)
+}
+
+fn unescape_space(src: &[u8], si: &mut usize, dst: &mut [u8], di: &mut usize) -> bool {
+    let mapped = match byte_at(src, *si) {
+        b'n' => b'\n',
+        b'r' => b'\r',
+        b't' => b'\t',
+        b'v' => 0x0b,
+        b'f' => 0x0c,
+        _ => return false,
+    };
+    dst[*di] = mapped;
+    *di += 1;
+    *si += 1;
+    true
+}
+
+fn unescape_octal(src: &[u8], si: &mut usize, dst: &mut [u8], di: &mut usize) -> bool {
+    let start = *si;
+    if !is_odigit(byte_at(src, *si)) {
+        return false;
+    }
+    let mut num = byte_at(src, *si) & 7;
+    *si += 1;
+    while num < 32 && is_odigit(byte_at(src, *si)) && *si - start < 3 {
+        num = (num << 3) + (byte_at(src, *si) & 7);
+        *si += 1;
+    }
+    dst[*di] = num;
+    *di += 1;
+    true
+}
+
+fn unescape_hex(src: &[u8], si: &mut usize, dst: &mut [u8], di: &mut usize) -> bool {
+    if byte_at(src, *si) != b'x' {
+        return false;
+    }
+    *si += 1;
+    let Ok(mut num) = crate::hex::hex_to_bin(byte_at(src, *si)) else {
+        *si -= 1;
+        return false;
+    };
+    *si += 1;
+    if let Ok(digit) = crate::hex::hex_to_bin(byte_at(src, *si)) {
+        num = (num << 4) | digit;
+        *si += 1;
+    }
+    dst[*di] = num;
+    *di += 1;
+    true
+}
+
+fn unescape_special(src: &[u8], si: &mut usize, dst: &mut [u8], di: &mut usize) -> bool {
+    let mapped = match byte_at(src, *si) {
+        b'"' => b'"',
+        b'\\' => b'\\',
+        b'a' => 0x07,
+        b'e' => 0x1b,
+        _ => return false,
+    };
+    dst[*di] = mapped;
+    *di += 1;
+    *si += 1;
+    true
+}
+
+fn unescape_space_inplace(buf: &mut [u8], si: &mut usize, di: &mut usize) -> bool {
+    let mapped = match byte_at(buf, *si) {
+        b'n' => b'\n',
+        b'r' => b'\r',
+        b't' => b'\t',
+        b'v' => 0x0b,
+        b'f' => 0x0c,
+        _ => return false,
+    };
+    buf[*di] = mapped;
+    *di += 1;
+    *si += 1;
+    true
+}
+
+fn unescape_octal_inplace(buf: &mut [u8], si: &mut usize, di: &mut usize) -> bool {
+    let start = *si;
+    if !is_odigit(byte_at(buf, *si)) {
+        return false;
+    }
+    let mut num = byte_at(buf, *si) & 7;
+    *si += 1;
+    while num < 32 && is_odigit(byte_at(buf, *si)) && *si - start < 3 {
+        num = (num << 3) + (byte_at(buf, *si) & 7);
+        *si += 1;
+    }
+    buf[*di] = num;
+    *di += 1;
+    true
+}
+
+fn unescape_hex_inplace(buf: &mut [u8], si: &mut usize, di: &mut usize) -> bool {
+    if byte_at(buf, *si) != b'x' {
+        return false;
+    }
+    *si += 1;
+    let Ok(mut num) = crate::hex::hex_to_bin(byte_at(buf, *si)) else {
+        *si -= 1;
+        return false;
+    };
+    *si += 1;
+    if let Ok(digit) = crate::hex::hex_to_bin(byte_at(buf, *si)) {
+        num = (num << 4) | digit;
+        *si += 1;
+    }
+    buf[*di] = num;
+    *di += 1;
+    true
+}
+
+fn unescape_special_inplace(buf: &mut [u8], si: &mut usize, di: &mut usize) -> bool {
+    let mapped = match byte_at(buf, *si) {
+        b'"' => b'"',
+        b'\\' => b'\\',
+        b'a' => 0x07,
+        b'e' => 0x1b,
+        _ => return false,
+    };
+    buf[*di] = mapped;
+    *di += 1;
+    *si += 1;
+    true
+}
+
+fn is_odigit(c: u8) -> bool {
+    (b'0'..=b'7').contains(&c)
+}
+
 /// Linux `memcpy_and_pad`. Copies `count` bytes, then pads the rest of `dest`.
 ///
 /// When `dest` is not longer than `count`, copies only `dest.len()` bytes.
@@ -736,5 +963,32 @@ mod tests {
             memcpy_and_pad(&mut short, b"ab", 3, 0).unwrap_err(),
             Errno::Inval
         );
+    }
+
+    #[test]
+    fn string_unescape_applies_selected_flags() {
+        let mut out = [0u8; 32];
+        let n = string_unescape(b"\\f\\ \\n\\r\\t\\v\0", &mut out, 32, UNESCAPE_SPACE).unwrap();
+        assert_eq!(&out[..n], b"\x0c\\ \n\r\t\x0b");
+
+        let n = string_unescape(
+            b"\\40\\1\\387\\0064\\05\\040\\8a\\110\\777\0",
+            &mut out,
+            32,
+            UNESCAPE_OCTAL,
+        )
+        .unwrap();
+        assert_eq!(&out[..n], b" \x01\x0387\x064\x05 \\8aH?7");
+
+        let n = string_unescape(b"\\xv\\xa\\x2c\\xD\\x6f2\0", &mut out, 32, UNESCAPE_HEX).unwrap();
+        assert_eq!(&out[..n], b"\\xv\n,\ro2");
+
+        let n = string_unescape(b"\\h\\\\\\\"\\a\\e\\\0", &mut out, 32, UNESCAPE_SPECIAL).unwrap();
+        assert_eq!(&out[..n], b"\\h\\\"\x07\x1b\\");
+
+        let mut inplace = *b"\\n\\t\0xxxx";
+        let n = string_unescape_inplace(&mut inplace, UNESCAPE_ANY).unwrap();
+        assert_eq!(&inplace[..n], b"\n\t");
+        assert_eq!(inplace[n], 0);
     }
 }
