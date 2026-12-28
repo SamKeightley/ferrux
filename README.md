@@ -124,6 +124,8 @@ Slice 58 adds `string_is_terminated`.
 
 Slice 59 adds `isdigit` and the other `lib/ctype.c` classifiers.
 
+Slice 60 adds `memweight`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
