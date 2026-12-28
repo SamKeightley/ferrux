@@ -6,9 +6,10 @@
 //! `get_option` parses one integer and reports a trailing comma or hyphen.
 //! `get_options` expands comma lists and positive hyphen ranges into `ints`.
 //! `parse_option_str` finds a whole comma-separated option name.
+//! `next_arg` splits one `param` or `param=value` token and mutates separators.
 
 use crate::errno::Errno;
-use crate::string::{strlen, strncmp};
+use crate::string::{isspace, skip_spaces, strlen, strncmp};
 
 /// Linux `memparse`. Returns the parsed value and the index after the parse.
 #[must_use]
@@ -138,6 +139,72 @@ pub fn parse_option_str(s: &[u8], option: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// Result of Linux `next_arg`. Indices are into the mutated argument buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NextArg {
+    /// Start of the parameter name.
+    pub param: usize,
+    /// Start of the value, if the token contained `=`.
+    pub val: Option<usize>,
+    /// Start of the remaining arguments after trailing spaces.
+    pub next: usize,
+}
+
+/// Linux `next_arg`. Splits one token and writes NULs over `=` and separators.
+pub fn next_arg(args: &mut [u8]) -> NextArg {
+    let mut base = 0usize;
+    let mut in_quote = false;
+    let mut quoted = false;
+    if byte_at(args, 0) == b'"' {
+        base = 1;
+        in_quote = true;
+        quoted = true;
+    }
+
+    let mut i = 0usize;
+    let mut equals = None;
+    while base + i < args.len() && args[base + i] != 0 {
+        let c = args[base + i];
+        if isspace(c) && !in_quote {
+            break;
+        }
+        if equals.is_none() && c == b'=' {
+            equals = Some(i);
+        }
+        if c == b'"' {
+            in_quote = !in_quote;
+        }
+        i += 1;
+    }
+
+    let param = base;
+    let val = if let Some(eq) = equals {
+        args[base + eq] = 0;
+        let mut value = base + eq + 1;
+        if byte_at(args, value) == b'"' {
+            value += 1;
+            if i > 0 && args[base + i - 1] == b'"' {
+                args[base + i - 1] = 0;
+            }
+        }
+        Some(value)
+    } else {
+        None
+    };
+
+    if quoted && i > 0 && args[base + i - 1] == b'"' {
+        args[base + i - 1] = 0;
+    }
+
+    let mut next = base + i;
+    if next < args.len() && args[next] != 0 {
+        args[next] = 0;
+        next += 1;
+    }
+    next += skip_spaces(&args[next.min(args.len())..]);
+    NextArg { param, val, next }
 }
 
 fn get_range(s: &[u8], index: &mut usize, lower: i32, n: usize, out: Option<&mut [i32]>) -> i32 {
@@ -367,5 +434,30 @@ mod tests {
         assert!(!parse_option_str(b"foo=bar\0", b"foo\0"));
         assert!(!parse_option_str(b"bar\0", b"foo\0"));
         assert!(!parse_option_str(b"\0", b"foo\0"));
+    }
+
+    #[test]
+    fn next_arg_splits_param_and_quoted_value() {
+        let mut plain = *b"foo=bar baz\0";
+        let got = next_arg(&mut plain);
+        assert_eq!(got.param, 0);
+        assert_eq!(got.val, Some(4));
+        assert_eq!(&plain[got.param..got.param + 3], b"foo");
+        assert_eq!(plain[3], 0);
+        assert_eq!(&plain[4..7], b"bar");
+        assert_eq!(&plain[got.next..got.next + 3], b"baz");
+
+        let mut quoted = *b"foo=\"bar baz\" next\0";
+        let got = next_arg(&mut quoted);
+        assert_eq!(got.val, Some(5));
+        assert_eq!(&quoted[5..12], b"bar baz");
+        assert_eq!(quoted[12], 0);
+        assert_eq!(&quoted[got.next..got.next + 4], b"next");
+
+        let mut flag = *b"debug quiet\0";
+        let got = next_arg(&mut flag);
+        assert_eq!(got.val, None);
+        assert_eq!(&flag[got.param..got.param + 5], b"debug");
+        assert_eq!(&flag[got.next..got.next + 5], b"quiet");
     }
 }
