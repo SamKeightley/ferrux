@@ -140,6 +140,8 @@ Slice 66 adds `intlog2`.
 
 Slice 67 adds `intlog10`.
 
+Slice 68 adds `reciprocal_value`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test

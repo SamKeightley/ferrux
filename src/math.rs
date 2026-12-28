@@ -9,6 +9,7 @@
 //! `lcm` returns the least common multiple. Overflow wraps.
 //! `intlog2` returns `log2(value) * 2^24` with the Linux lookup table.
 //! `intlog10` converts that result with `log10(2)`.
+//! `reciprocal_value` builds the multiplier used by `reciprocal_divide`.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -50,6 +51,45 @@ pub fn intlog2(value: u32) -> u32 {
     (msb << 24)
         .wrapping_add(u32::from(LOGTABLE[logentry]) << 8)
         .wrapping_add(interpolation)
+}
+
+/// Linux `struct reciprocal_value`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReciprocalValue {
+    /// Reciprocal multiplier.
+    pub m: u32,
+    /// First shift.
+    pub sh1: u8,
+    /// Second shift.
+    pub sh2: u8,
+}
+
+/// Linux `reciprocal_value`. `d == 0` returns a zeroed value.
+#[must_use]
+pub fn reciprocal_value(d: u32) -> ReciprocalValue {
+    if d == 0 {
+        return ReciprocalValue::default();
+    }
+    let l = fls(d - 1);
+    let mut m = (1u64 << 32).wrapping_mul((1u64 << l).wrapping_sub(u64::from(d)));
+    m /= u64::from(d);
+    m += 1;
+    ReciprocalValue {
+        m: m as u32,
+        sh1: l.min(1) as u8,
+        sh2: l.saturating_sub(1) as u8,
+    }
+}
+
+/// Linux `reciprocal_divide`.
+#[must_use]
+pub fn reciprocal_divide(a: u32, r: ReciprocalValue) -> u32 {
+    let t = ((u64::from(a) * u64::from(r.m)) >> 32) as u32;
+    (t + ((a - t) >> r.sh1)) >> r.sh2
+}
+
+fn fls(x: u32) -> u32 {
+    if x == 0 { 0 } else { 32 - x.leading_zeros() }
 }
 
 /// Linux `intlog10`. Returns `log10(value) * 2^24`. `value == 0` returns 0.
@@ -265,5 +305,30 @@ mod tests {
         assert_eq!(intlog10(1000), 50331675);
         assert_eq!(intlog10(10000), 67108862);
         assert_eq!(intlog10(u32::MAX), 161614247);
+    }
+
+    #[test]
+    fn reciprocal_divide_matches_plain_division() {
+        assert_eq!(reciprocal_value(0), ReciprocalValue::default());
+        let divisors = [
+            1u32,
+            2,
+            3,
+            7,
+            10,
+            255,
+            256,
+            1000,
+            0x7fff_ffff,
+            0x8000_0000,
+            u32::MAX,
+        ];
+        let dividends = [0u32, 1, 2, 3, 10, 255, 1000, 0x8000_0000, u32::MAX];
+        for d in divisors {
+            let r = reciprocal_value(d);
+            for a in dividends {
+                assert_eq!(reciprocal_divide(a, r), a / d);
+            }
+        }
     }
 }
