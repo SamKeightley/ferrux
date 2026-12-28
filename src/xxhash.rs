@@ -2,6 +2,8 @@
 //! xxHash matching Linux `lib/xxhash.c`.
 //!
 //! `xxh32` and `xxh64` hash a byte slice with a seed. Streaming uses [`Xxh64State`].
+//! `xxhash` returns a word-sized hash. This port sets `BITS_PER_LONG = 64`, so
+//! it calls [`xxh64`].
 
 const PRIME32_1: u32 = 2_654_435_761;
 const PRIME32_2: u32 = 2_246_822_519;
@@ -90,6 +92,13 @@ pub fn xxh32(input: &[u8], seed: u32) -> u32 {
     h32 = h32.wrapping_mul(PRIME32_3);
     h32 ^= h32 >> 16;
     h32
+}
+
+/// Calculate a word-sized xxHash of `input` with `seed`.
+///
+/// This port sets `BITS_PER_LONG = 64`, so the result matches [`xxh64`].
+pub fn xxhash(input: &[u8], seed: u64) -> crate::bits::Word {
+    xxh64(input, seed)
 }
 
 fn xxh64_round(acc: u64, input: u64) -> u64 {
@@ -295,6 +304,17 @@ mod tests {
             byte_gen = byte_gen.wrapping_mul(PRIME64_GEN);
         }
         buf
+    }
+
+    #[test]
+    fn xxhash_matches_xxh64_on_64_bit_words() {
+        let buf = test_buf();
+        assert_eq!(xxhash(&buf, 0), xxh64(&buf, 0));
+        assert_eq!(
+            xxhash(&buf[..100], 0x9E37_79B1),
+            xxh64(&buf[..100], 0x9E37_79B1)
+        );
+        assert_eq!(xxhash(b"", 0), 0xEF46_DB37_51D8_E999);
     }
 
     #[test]
