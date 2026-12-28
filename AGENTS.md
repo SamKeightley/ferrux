@@ -46,6 +46,8 @@
 | Cpumask over the bitmap core | [`src/cpumask.rs`](./src/cpumask.rs) |
 | Hash-list `hlist` operations | [`src/hlist.rs`](./src/hlist.rs) |
 | XArray 64-slot radix map | [`src/xarray.rs`](./src/xarray.rs) |
+| Newest-first `llist` operations | [`src/llist.rs`](./src/llist.rs) |
+| Linux heapsort `sort` / `sort_r` | [`src/sort.rs`](./src/sort.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -57,6 +59,8 @@
 - **Reference tree:** Local oracle is `D:\-dev\_mega-bench-tmp\linux` (Linux 7.4.0). Do not vendor it into this repo.
 - **Index links:** `list_head`, `hlist`, and `rb_node` use arena indices instead of pointers so `forbid(unsafe_code)` holds. Do not reintroduce raw links.
 - **XArray nodes:** Default `XA_CHUNK_SHIFT` is 6 (64 slots). Exhausting the caller arena returns `ENOMEM`.
+- **llist order:** `llist_add` pushes; deleted chains run newest to oldest. Reverse with `llist_reverse_order` when oldest-first is required.
+- **sort contract:** Comparators return negative/zero/positive like Linux `cmp_int`. The heapsort is not stable.
 
 ## On-Demand Context Hub
 

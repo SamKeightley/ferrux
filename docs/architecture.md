@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort.
 
 ## Components & Boundaries
 
@@ -20,6 +20,8 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | Cpumask | [`src/cpumask.rs`](../src/cpumask.rs) | Linux `cpumask_*` ops over the bitmap core |
 | Hash lists | [`src/hlist.rs`](../src/hlist.rs) | Linux `hlist_head` add/del/move on arena indices |
 | XArray | [`src/xarray.rs`](../src/xarray.rs) | Sparse `u64` map with 64-slot radix nodes |
+| Lockless lists | [`src/llist.rs`](../src/llist.rs) | Linux `llist` add/del/reverse on arena indices |
+| Heapsort | [`src/sort.rs`](../src/sort.rs) | Linux `lib/sort.c` in-place heapsort |
 
 ## Key Invariants & Contracts
 
@@ -30,6 +32,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 5. Short bitmap slices fail with `Errno::EINVAL` instead of reading past the buffer.
 6. List, hlist, and rbtree links are arena indices; nodes cannot be double-linked.
 7. XArray store grows the radix tree as needed and returns `ENOMEM` when the node arena is full.
+8. `llist` chains are newest-first; `sort` uses Linux `cmp_int` signs and is not stable.
 
 ## External Integrations & Data Stores
 

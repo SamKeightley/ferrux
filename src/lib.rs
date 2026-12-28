@@ -3,6 +3,7 @@
 //!
 //! Slice 1 covers errno, bits, and bitmaps. Slice 2 adds list heads, rbtrees,
 //! and cpumasks. Slice 3 adds hash lists and XArray-style sparse maps.
+//! Slice 4 adds lockless-style lists and heapsort.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -13,7 +14,9 @@ pub mod cpumask;
 pub mod errno;
 pub mod hlist;
 pub mod list;
+pub mod llist;
 pub mod rbtree;
+pub mod sort;
 pub mod xarray;
 
 pub use bitmap::Bitmap;
@@ -22,5 +25,6 @@ pub use cpumask::CpuMask;
 pub use errno::Errno;
 pub use hlist::HlistHead;
 pub use list::ListHead;
+pub use llist::LlistHead;
 pub use rbtree::RbTree;
 pub use xarray::XArray;
