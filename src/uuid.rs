@@ -6,7 +6,9 @@
 //! string returns `EINVAL`. `guid_parse` uses the same string and stores the
 //! first three fields little-endian. `guid_equal` and `uuid_equal` compare all
 //! 16 bytes. `guid_copy` and `uuid_copy` copy those 16 bytes. `guid_is_null`
-//! and `uuid_is_null` test against the all-zero value.
+//! and `uuid_is_null` test against the all-zero value. `import_*` and
+//! `export_*` copy 16 bytes to or from a raw buffer. A short buffer returns
+//! `EINVAL`.
 
 use crate::errno::Errno;
 use crate::hex::hex_to_bin;
@@ -86,6 +88,42 @@ pub fn guid_is_null(guid: &[u8; 16]) -> bool {
 #[must_use]
 pub fn uuid_is_null(uuid: &[u8; 16]) -> bool {
     uuid_equal(uuid, &UUID_NULL)
+}
+
+/// Linux `import_guid`.
+pub fn import_guid(dst: &mut [u8; 16], src: &[u8]) -> Result<(), Errno> {
+    import_bytes(dst, src)
+}
+
+/// Linux `export_guid`.
+pub fn export_guid(dst: &mut [u8], src: &[u8; 16]) -> Result<(), Errno> {
+    export_bytes(dst, src)
+}
+
+/// Linux `import_uuid`.
+pub fn import_uuid(dst: &mut [u8; 16], src: &[u8]) -> Result<(), Errno> {
+    import_bytes(dst, src)
+}
+
+/// Linux `export_uuid`.
+pub fn export_uuid(dst: &mut [u8], src: &[u8; 16]) -> Result<(), Errno> {
+    export_bytes(dst, src)
+}
+
+fn import_bytes(dst: &mut [u8; 16], src: &[u8]) -> Result<(), Errno> {
+    if src.len() < 16 {
+        return Err(Errno::Inval);
+    }
+    dst.copy_from_slice(&src[..16]);
+    Ok(())
+}
+
+fn export_bytes(dst: &mut [u8], src: &[u8; 16]) -> Result<(), Errno> {
+    if dst.len() < 16 {
+        return Err(Errno::Inval);
+    }
+    dst[..16].copy_from_slice(src);
+    Ok(())
 }
 
 fn parse_uuid(uuid: &[u8], index: &[usize; 16]) -> Result<[u8; 16], Errno> {
@@ -181,5 +219,33 @@ mod tests {
         assert!(uuid_is_null(&UUID_NULL));
         assert!(!guid_is_null(&src));
         assert!(!uuid_is_null(&src));
+    }
+
+    #[test]
+    fn guid_and_uuid_import_export_copy_sixteen_bytes() {
+        let src = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 99];
+        let mut guid = [0u8; 16];
+        let mut uuid = [0u8; 16];
+        import_guid(&mut guid, &src).unwrap();
+        import_uuid(&mut uuid, &src).unwrap();
+        assert_eq!(guid[0], 1);
+        assert_eq!(guid[15], 16);
+        assert_eq!(uuid, guid);
+
+        let mut out = [0u8; 17];
+        export_guid(&mut out, &guid).unwrap();
+        export_uuid(&mut out, &uuid).unwrap();
+        assert_eq!(&out[..16], &src[..16]);
+        assert_eq!(out[16], 0);
+
+        let mut short_dst = [0u8; 8];
+        assert_eq!(
+            export_guid(&mut short_dst, &guid).unwrap_err(),
+            Errno::Inval
+        );
+        assert_eq!(
+            import_uuid(&mut uuid, &[1, 2, 3]).unwrap_err(),
+            Errno::Inval
+        );
     }
 }
