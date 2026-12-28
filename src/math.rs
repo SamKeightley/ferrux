@@ -14,6 +14,7 @@
 //! `rational_best_approximation` finds a bounded continued-fraction convergent.
 //! `mul_u64_u64_div_u64` multiplies two `u64` values and divides the 128-bit product.
 //! `div64_u64` divides two `u64` values.
+//! `div64_s64` divides two `i64` values.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -276,6 +277,35 @@ pub fn div64_u64_rem(dividend: u64, divisor: u64) -> (u64, u64) {
     match dividend.checked_div(divisor) {
         Some(quot) => (quot, dividend % divisor),
         None => (u64::MAX, dividend),
+    }
+}
+
+/// Linux `div64_s64`. Returns `dividend / divisor`, truncated toward zero.
+///
+/// A zero divisor returns `i64::MAX`; Linux divides by zero on that path.
+/// `i64::MIN / -1` wraps to `i64::MIN`.
+#[must_use]
+pub fn div64_s64(dividend: i64, divisor: i64) -> i64 {
+    if divisor == 0 {
+        i64::MAX
+    } else {
+        dividend.wrapping_div(divisor)
+    }
+}
+
+/// Linux `div64_s64_rem`. Returns `(quotient, remainder)`.
+///
+/// The remainder has the sign of the dividend. A zero divisor returns
+/// `(i64::MAX, dividend)`. `i64::MIN % -1` is 0.
+#[must_use]
+pub fn div64_s64_rem(dividend: i64, divisor: i64) -> (i64, i64) {
+    if divisor == 0 {
+        (i64::MAX, dividend)
+    } else {
+        (
+            dividend.wrapping_div(divisor),
+            dividend.wrapping_rem(divisor),
+        )
     }
 }
 
@@ -849,5 +879,27 @@ mod tests {
         );
         assert_eq!(div64_u64(1, 0), u64::MAX);
         assert_eq!(div64_u64_rem(7, 0), (u64::MAX, 7));
+    }
+
+    #[test]
+    fn div64_s64_matches_truncating_division() {
+        let cases = [
+            (7, 3, 2, 1),
+            (-7, 3, -2, -1),
+            (7, -3, -2, 1),
+            (-7, -3, 2, -1),
+            (0, 5, 0, 0),
+            (i64::MAX, 2, i64::MAX / 2, 1),
+            (i64::MIN, 1, i64::MIN, 0),
+            (i64::MIN, 2, i64::MIN / 2, 0),
+            (i64::MIN, -1, i64::MIN, 0),
+            (-1, i64::MIN, 0, -1),
+        ];
+        for (dividend, divisor, quot, rem) in cases {
+            assert_eq!(div64_s64(dividend, divisor), quot);
+            assert_eq!(div64_s64_rem(dividend, divisor), (quot, rem));
+        }
+        assert_eq!(div64_s64(1, 0), i64::MAX);
+        assert_eq!(div64_s64_rem(-7, 0), (i64::MAX, -7));
     }
 }
