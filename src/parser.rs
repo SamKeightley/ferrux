@@ -10,6 +10,7 @@
 //! `match_u64` parses a captured substring with `kstrtoull` base 0.
 //! `match_octal` parses a captured substring with `simple_strtol` base 8.
 //! `match_hex` parses a captured substring with `simple_strtol` base 16.
+//! `match_wildcard` matches `*` and `?` wildcards.
 
 use crate::errno::Errno;
 use crate::kstrtox::{kstrtouint, kstrtoull};
@@ -76,6 +77,54 @@ pub fn match_octal(s: &[u8], arg: Substring) -> Result<i32, Errno> {
 /// more bytes returns `ERANGE`.
 pub fn match_hex(s: &[u8], arg: Substring) -> Result<i32, Errno> {
     match_number(s, arg, 16)
+}
+
+/// Linux `match_wildcard`.
+///
+/// `*` matches zero or more bytes. `?` matches one byte. The comparison stops
+/// at the first NUL or the slice end.
+#[must_use]
+pub fn match_wildcard(pattern: &[u8], s: &[u8]) -> bool {
+    let mut si = 0usize;
+    let mut pi = 0usize;
+    let mut star = false;
+    let mut star_s = 0usize;
+    let mut star_p = 0usize;
+
+    while byte_at(s, si) != 0 {
+        match byte_at(pattern, pi) {
+            b'?' => {
+                si += 1;
+                pi += 1;
+            }
+            b'*' => {
+                star = true;
+                star_s = si;
+                pi += 1;
+                if byte_at(pattern, pi) == 0 {
+                    return true;
+                }
+                star_p = pi;
+            }
+            c => {
+                if byte_at(s, si) == c {
+                    si += 1;
+                    pi += 1;
+                } else if !star {
+                    return false;
+                } else {
+                    star_s += 1;
+                    si = star_s;
+                    pi = star_p;
+                }
+            }
+        }
+    }
+
+    while byte_at(pattern, pi) == b'*' {
+        pi += 1;
+    }
+    byte_at(pattern, pi) == 0
 }
 
 /// Linux `match_uint`.
@@ -596,5 +645,26 @@ mod tests {
             match_hex(&long, Substring { from: 0, to: 24 }),
             Err(Errno::Range)
         );
+    }
+
+    #[test]
+    fn match_wildcard_handles_star_and_question() {
+        assert!(match_wildcard(b"abc", b"abc"));
+        assert!(!match_wildcard(b"abc", b"abd"));
+        assert!(match_wildcard(b"*", b""));
+        assert!(match_wildcard(b"*", b"abc"));
+        assert!(match_wildcard(b"a*", b"a"));
+        assert!(match_wildcard(b"a*", b"abc"));
+        assert!(match_wildcard(b"*c", b"abc"));
+        assert!(match_wildcard(b"a*c", b"abc"));
+        assert!(match_wildcard(b"a?c", b"abc"));
+        assert!(!match_wildcard(b"a?c", b"ac"));
+        assert!(!match_wildcard(b"?", b""));
+        assert!(match_wildcard(b"", b""));
+        assert!(!match_wildcard(b"", b"a"));
+        assert!(match_wildcard(b"**", b"xyz"));
+        assert!(match_wildcard(b"*a", b"ba"));
+        assert!(!match_wildcard(b"*a", b"bb"));
+        assert!(match_wildcard(b"mod*", b"module"));
     }
 }
