@@ -194,6 +194,8 @@ Slice 93 adds `crc32c`.
 
 Slice 94 adds `crc64_be`.
 
+Slice 95 adds `crc64_nvme`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
