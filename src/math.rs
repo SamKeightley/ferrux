@@ -8,6 +8,7 @@
 //! `gcd` returns the greatest common divisor with the Linux binary algorithm.
 //! `lcm` returns the least common multiple. Overflow wraps.
 //! `intlog2` returns `log2(value) * 2^24` with the Linux lookup table.
+//! `intlog10` converts that result with `log10(2)`.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -49,6 +50,16 @@ pub fn intlog2(value: u32) -> u32 {
     (msb << 24)
         .wrapping_add(u32::from(LOGTABLE[logentry]) << 8)
         .wrapping_add(interpolation)
+}
+
+/// Linux `intlog10`. Returns `log10(value) * 2^24`. `value == 0` returns 0.
+#[must_use]
+pub fn intlog10(value: u32) -> u32 {
+    if value == 0 {
+        return 0;
+    }
+    let log = u64::from(intlog2(value));
+    ((log * 646456993) >> 31) as u32
 }
 
 /// Linux `lcm`.
@@ -242,5 +253,17 @@ mod tests {
         assert_eq!(intlog2(16), 67108864);
         assert_eq!(intlog2(32), 83886080);
         assert_eq!(intlog2(u32::MAX), 536870911);
+    }
+
+    #[test]
+    fn intlog10_matches_linux_kunit_vectors() {
+        assert_eq!(intlog10(0), 0);
+        assert_eq!(intlog10(1), 0);
+        assert_eq!(intlog10(6), 13055203);
+        assert_eq!(intlog10(10), 16777225);
+        assert_eq!(intlog10(100), 33554450);
+        assert_eq!(intlog10(1000), 50331675);
+        assert_eq!(intlog10(10000), 67108862);
+        assert_eq!(intlog10(u32::MAX), 161614247);
     }
 }
