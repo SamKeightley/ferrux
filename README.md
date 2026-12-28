@@ -98,6 +98,8 @@ Slice 45 adds `bitmap_parse`.
 
 Slice 46 adds `string_unescape`.
 
+Slice 47 adds `string_escape_mem`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test

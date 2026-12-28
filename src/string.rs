@@ -520,6 +520,29 @@ pub const UNESCAPE_SPECIAL: u32 = 8;
 /// Linux `UNESCAPE_ANY`.
 pub const UNESCAPE_ANY: u32 = UNESCAPE_SPACE | UNESCAPE_OCTAL | UNESCAPE_HEX | UNESCAPE_SPECIAL;
 
+/// Linux `ESCAPE_SPACE`.
+pub const ESCAPE_SPACE: u32 = 1;
+/// Linux `ESCAPE_SPECIAL`.
+pub const ESCAPE_SPECIAL: u32 = 2;
+/// Linux `ESCAPE_NULL`.
+pub const ESCAPE_NULL: u32 = 4;
+/// Linux `ESCAPE_OCTAL`.
+pub const ESCAPE_OCTAL: u32 = 8;
+/// Linux `ESCAPE_ANY`.
+pub const ESCAPE_ANY: u32 = ESCAPE_SPACE | ESCAPE_OCTAL | ESCAPE_SPECIAL | ESCAPE_NULL;
+/// Linux `ESCAPE_NP`.
+pub const ESCAPE_NP: u32 = 16;
+/// Linux `ESCAPE_ANY_NP`.
+pub const ESCAPE_ANY_NP: u32 = ESCAPE_ANY | ESCAPE_NP;
+/// Linux `ESCAPE_HEX`.
+pub const ESCAPE_HEX: u32 = 32;
+/// Linux `ESCAPE_NA`.
+pub const ESCAPE_NA: u32 = 64;
+/// Linux `ESCAPE_NAP`.
+pub const ESCAPE_NAP: u32 = 128;
+/// Linux `ESCAPE_APPEND`.
+pub const ESCAPE_APPEND: u32 = 256;
+
 /// Linux `string_unescape`.
 ///
 /// `size == 0` means the destination length. The result is always NUL-terminated
@@ -734,6 +757,116 @@ fn unescape_special_inplace(buf: &mut [u8], si: &mut usize, di: &mut usize) -> b
 
 fn is_odigit(c: u8) -> bool {
     (b'0'..=b'7').contains(&c)
+}
+
+/// Linux `string_escape_mem`.
+///
+/// The destination is not NUL-terminated. The return value is the length the
+/// escaped output would have. Truncation happened when that length exceeds
+/// `dst.len()`.
+pub fn string_escape_mem(src: &[u8], dst: &mut [u8], flags: u32, only: Option<&[u8]>) -> usize {
+    let is_dict = only.is_some_and(|s| byte_at(s, 0) != 0);
+    let is_append = flags & ESCAPE_APPEND != 0;
+    let mut di = 0usize;
+    for &c in src {
+        let in_dict = is_dict && only.is_some_and(|s| strchr(s, c).is_some());
+        if !(is_append || in_dict) && is_dict {
+            escape_byte(dst, &mut di, c);
+            continue;
+        }
+        if !(is_append && in_dict) && is_ascii(c) && is_print(c) && flags & ESCAPE_NAP != 0 {
+            escape_byte(dst, &mut di, c);
+            continue;
+        }
+        if !(is_append && in_dict) && is_print(c) && flags & ESCAPE_NP != 0 {
+            escape_byte(dst, &mut di, c);
+            continue;
+        }
+        if !(is_append && in_dict) && is_ascii(c) && flags & ESCAPE_NA != 0 {
+            escape_byte(dst, &mut di, c);
+            continue;
+        }
+        if flags & ESCAPE_SPACE != 0 && escape_space(dst, &mut di, c) {
+            continue;
+        }
+        if flags & ESCAPE_SPECIAL != 0 && escape_special(dst, &mut di, c) {
+            continue;
+        }
+        if flags & ESCAPE_NULL != 0 && c == 0 {
+            escape_pair(dst, &mut di, b'0');
+            continue;
+        }
+        if flags & ESCAPE_OCTAL != 0 {
+            escape_octal(dst, &mut di, c);
+            continue;
+        }
+        if flags & ESCAPE_HEX != 0 {
+            escape_hex_byte(dst, &mut di, c);
+            continue;
+        }
+        escape_byte(dst, &mut di, c);
+    }
+    di
+}
+
+fn escape_byte(dst: &mut [u8], di: &mut usize, c: u8) {
+    if *di < dst.len() {
+        dst[*di] = c;
+    }
+    *di += 1;
+}
+
+fn escape_pair(dst: &mut [u8], di: &mut usize, c: u8) {
+    escape_byte(dst, di, b'\\');
+    escape_byte(dst, di, c);
+}
+
+fn escape_space(dst: &mut [u8], di: &mut usize, c: u8) -> bool {
+    let to = match c {
+        b'\n' => b'n',
+        b'\r' => b'r',
+        b'\t' => b't',
+        0x0b => b'v',
+        0x0c => b'f',
+        _ => return false,
+    };
+    escape_pair(dst, di, to);
+    true
+}
+
+fn escape_special(dst: &mut [u8], di: &mut usize, c: u8) -> bool {
+    let to = match c {
+        b'\\' => b'\\',
+        0x07 => b'a',
+        0x1b => b'e',
+        b'"' => b'"',
+        _ => return false,
+    };
+    escape_pair(dst, di, to);
+    true
+}
+
+fn escape_octal(dst: &mut [u8], di: &mut usize, c: u8) {
+    escape_byte(dst, di, b'\\');
+    escape_byte(dst, di, b'0' + ((c >> 6) & 0x07));
+    escape_byte(dst, di, b'0' + ((c >> 3) & 0x07));
+    escape_byte(dst, di, b'0' + (c & 0x07));
+}
+
+fn escape_hex_byte(dst: &mut [u8], di: &mut usize, c: u8) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    escape_byte(dst, di, b'\\');
+    escape_byte(dst, di, b'x');
+    escape_byte(dst, di, HEX[(c >> 4) as usize]);
+    escape_byte(dst, di, HEX[(c & 0x0f) as usize]);
+}
+
+fn is_ascii(c: u8) -> bool {
+    c <= 0x7f
+}
+
+fn is_print(c: u8) -> bool {
+    (0x20..=0x7e).contains(&c)
 }
 
 /// Linux `memcpy_and_pad`. Copies `count` bytes, then pads the rest of `dest`.
@@ -990,5 +1123,31 @@ mod tests {
         let n = string_unescape_inplace(&mut inplace, UNESCAPE_ANY).unwrap();
         assert_eq!(&inplace[..n], b"\n\t");
         assert_eq!(inplace[n], 0);
+    }
+
+    #[test]
+    fn string_escape_mem_quotes_selected_classes() {
+        let mut out = [0u8; 64];
+        let n = string_escape_mem(b"\x0c\\ \n\r\t\x0b", &mut out, ESCAPE_SPACE, None);
+        assert_eq!(&out[..n], b"\\f\\ \\n\\r\\t\\v");
+
+        let n = string_escape_mem(
+            b"\x0c\\ \n\r\t\x0b",
+            &mut out,
+            ESCAPE_SPACE | ESCAPE_OCTAL,
+            None,
+        );
+        assert_eq!(&out[..n], b"\\f\\134\\040\\n\\r\\t\\v");
+
+        let n = string_escape_mem(b"\\h\\\"\x07\x1b\\", &mut out, ESCAPE_SPECIAL, None);
+        assert_eq!(&out[..n], b"\\\\h\\\\\\\"\\a\\e\\\\");
+
+        let mut tiny = [0u8; 2];
+        let n = string_escape_mem(b"\n", &mut tiny, ESCAPE_SPACE, None);
+        assert_eq!(n, 2);
+        assert_eq!(&tiny, b"\\n");
+        let n = string_escape_mem(b"\n\t", &mut tiny, ESCAPE_SPACE, None);
+        assert_eq!(n, 4);
+        assert_eq!(&tiny, b"\\n");
     }
 }
