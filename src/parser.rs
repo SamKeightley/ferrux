@@ -9,6 +9,7 @@
 //! `match_uint` parses a captured substring with `kstrtouint` base 10.
 //! `match_u64` parses a captured substring with `kstrtoull` base 0.
 //! `match_octal` parses a captured substring with `simple_strtol` base 8.
+//! `match_hex` parses a captured substring with `simple_strtol` base 16.
 
 use crate::errno::Errno;
 use crate::kstrtox::{kstrtouint, kstrtoull};
@@ -66,6 +67,15 @@ pub fn match_int(s: &[u8], arg: Substring) -> Result<i32, Errno> {
 /// number are ignored. A substring of 24 or more bytes returns `ERANGE`.
 pub fn match_octal(s: &[u8], arg: Substring) -> Result<i32, Errno> {
     match_number(s, arg, 8)
+}
+
+/// Linux `match_hex`.
+///
+/// Parses `arg` from `s` with `simple_strtol` base 16. A leading `0x` is
+/// skipped. Trailing bytes after the number are ignored. A substring of 24 or
+/// more bytes returns `ERANGE`.
+pub fn match_hex(s: &[u8], arg: Substring) -> Result<i32, Errno> {
+    match_number(s, arg, 16)
 }
 
 /// Linux `match_uint`.
@@ -545,6 +555,45 @@ mod tests {
         let long = [b'1'; 24];
         assert_eq!(
             match_octal(&long, Substring { from: 0, to: 24 }),
+            Err(Errno::Range)
+        );
+    }
+
+    #[test]
+    fn match_hex_parses_base16_and_rejects_range() {
+        assert_eq!(match_hex(b"ff", Substring { from: 0, to: 2 }), Ok(255));
+        assert_eq!(match_hex(b"FF", Substring { from: 0, to: 2 }), Ok(255));
+        assert_eq!(match_hex(b"0x10", Substring { from: 0, to: 4 }), Ok(16));
+        assert_eq!(match_hex(b"-0x10", Substring { from: 0, to: 5 }), Ok(-16));
+        assert_eq!(match_hex(b"10xyz", Substring { from: 0, to: 5 }), Ok(16));
+        assert_eq!(match_hex(b"0x", Substring { from: 0, to: 2 }), Ok(0));
+        assert_eq!(
+            match_hex(b"g", Substring { from: 0, to: 1 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_hex(b"", Substring { from: 0, to: 0 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_hex(b"7fffffff", Substring { from: 0, to: 8 }),
+            Ok(i32::MAX)
+        );
+        assert_eq!(
+            match_hex(b"80000000", Substring { from: 0, to: 8 }),
+            Err(Errno::Range)
+        );
+        assert_eq!(
+            match_hex(b"-80000000", Substring { from: 0, to: 9 }),
+            Ok(i32::MIN)
+        );
+        assert_eq!(
+            match_hex(b"-80000001", Substring { from: 0, to: 9 }),
+            Err(Errno::Range)
+        );
+        let long = [b'1'; 24];
+        assert_eq!(
+            match_hex(&long, Substring { from: 0, to: 24 }),
             Err(Errno::Range)
         );
     }
