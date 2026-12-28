@@ -23,6 +23,12 @@ fn ascii_tolower(c: u8) -> u8 {
     }
 }
 
+/// Linux `isspace`. Matches `lib/ctype.c`: tab through CR, space, and `0xA0`.
+#[must_use]
+pub fn isspace(c: u8) -> bool {
+    matches!(c, 0x09..=0x0d | b' ' | 0xa0)
+}
+
 /// Linux `strlen`. Stops at the first NUL or the slice end.
 #[must_use]
 pub fn strlen(s: &[u8]) -> usize {
@@ -388,6 +394,38 @@ pub fn memchr_inv(start: &[u8], c: u8, bytes: usize) -> Option<usize> {
     start.iter().take(bytes).position(|&b| b != c)
 }
 
+/// Linux `skip_spaces`. Index of the first non-whitespace byte.
+#[must_use]
+pub fn skip_spaces(s: &[u8]) -> usize {
+    let mut i = 0;
+    let len = strlen(s);
+    while i < len && isspace(s[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// Linux `strim`. Trims trailing whitespace in place and returns `skip_spaces`.
+pub fn strim(s: &mut [u8]) -> usize {
+    let size = strlen(s);
+    if size == 0 {
+        return 0;
+    }
+    let mut end = size;
+    while end > 0 && isspace(s[end - 1]) {
+        end -= 1;
+    }
+    if end < s.len() {
+        s[end] = 0;
+    }
+    skip_spaces(s)
+}
+
+/// Linux `strstrip`. Alias of [`strim`].
+pub fn strstrip(s: &mut [u8]) -> usize {
+    strim(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,5 +499,27 @@ mod tests {
         let mut w64 = [0u64; 2];
         memset64(&mut w64, 9, 2).unwrap();
         assert_eq!(w64, [9, 9]);
+    }
+
+    #[test]
+    fn skip_spaces_and_strim_match_linux() {
+        assert_eq!(skip_spaces(b"  \thi\0"), 3);
+        assert_eq!(skip_spaces(b"hi\0"), 0);
+        assert_eq!(skip_spaces(b"   \0"), 3);
+        assert_eq!(skip_spaces(&[0xa0, b'x', 0]), 1);
+        assert!(!isspace(0));
+        assert!(isspace(b'\n'));
+
+        let mut empty = *b"\0xxxx";
+        assert_eq!(strim(&mut empty), 0);
+        assert_eq!(empty[0], 0);
+
+        let mut padded = *b"  hi  \0xx";
+        assert_eq!(strim(&mut padded), 2);
+        assert_eq!(&padded[..5], b"  hi\0");
+
+        let mut only_space = *b" \t\n\0";
+        assert_eq!(strstrip(&mut only_space), 0);
+        assert_eq!(only_space[0], 0);
     }
 }
