@@ -7,9 +7,10 @@
 //! table ends with a `pattern` of `None`, which always matches.
 //! `match_int` parses a captured substring with `simple_strtol` base 0.
 //! `match_uint` parses a captured substring with `kstrtouint` base 10.
+//! `match_u64` parses a captured substring with `kstrtoull` base 0.
 
 use crate::errno::Errno;
-use crate::kstrtox::kstrtouint;
+use crate::kstrtox::{kstrtouint, kstrtoull};
 use crate::string::{strcmp, strlen, strncmp};
 
 /// Linux `MAX_OPT_ARGS`.
@@ -68,6 +69,22 @@ pub fn match_uint(s: &[u8], arg: Substring) -> Result<u32, Errno> {
         return Err(Errno::Range);
     }
     kstrtouint(&buf, 10)
+}
+
+/// Linux `match_u64`.
+///
+/// Parses `arg` from `s` with `kstrtoull` base 0. The whole substring must
+/// be an integer. A substring of 24 or more bytes returns `ERANGE`.
+pub fn match_u64(s: &[u8], arg: Substring) -> Result<u64, Errno> {
+    match_u64int(s, arg, 0)
+}
+
+fn match_u64int(s: &[u8], arg: Substring, base: u32) -> Result<u64, Errno> {
+    let mut buf = [0u8; NUMBER_BUF_LEN];
+    if match_strlcpy(&mut buf, s, arg, NUMBER_BUF_LEN) >= NUMBER_BUF_LEN {
+        return Err(Errno::Range);
+    }
+    kstrtoull(&buf, base)
 }
 
 fn match_number(s: &[u8], arg: Substring, base: u32) -> Result<i32, Errno> {
@@ -448,6 +465,39 @@ mod tests {
         let long = [b'1'; 24];
         assert_eq!(
             match_uint(&long, Substring { from: 0, to: 24 }),
+            Err(Errno::Range)
+        );
+    }
+
+    #[test]
+    fn match_u64_parses_base0_and_rejects_junk() {
+        assert_eq!(match_u64(b"42", Substring { from: 0, to: 2 }), Ok(42));
+        assert_eq!(match_u64(b"+42", Substring { from: 0, to: 3 }), Ok(42));
+        assert_eq!(match_u64(b"010", Substring { from: 0, to: 3 }), Ok(8));
+        assert_eq!(match_u64(b"0x10", Substring { from: 0, to: 4 }), Ok(16));
+        assert_eq!(
+            match_u64(b"18446744073709551615", Substring { from: 0, to: 20 }),
+            Ok(u64::MAX)
+        );
+        assert_eq!(
+            match_u64(b"18446744073709551616", Substring { from: 0, to: 20 }),
+            Err(Errno::Range)
+        );
+        assert_eq!(
+            match_u64(b"12abc", Substring { from: 0, to: 5 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_u64(b"-1", Substring { from: 0, to: 2 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_u64(b"", Substring { from: 0, to: 0 }),
+            Err(Errno::Inval)
+        );
+        let long = [b'1'; 24];
+        assert_eq!(
+            match_u64(&long, Substring { from: 0, to: 24 }),
             Err(Errno::Range)
         );
     }
