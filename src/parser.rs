@@ -11,6 +11,7 @@
 //! `match_octal` parses a captured substring with `simple_strtol` base 8.
 //! `match_hex` parses a captured substring with `simple_strtol` base 16.
 //! `match_wildcard` matches `*` and `?` wildcards.
+//! `match_strlcpy` copies a captured substring into a sized buffer.
 
 use crate::errno::Errno;
 use crate::kstrtox::{kstrtouint, kstrtoull};
@@ -170,7 +171,12 @@ fn match_number(s: &[u8], arg: Substring, base: u32) -> Result<i32, Errno> {
     Ok(val as i32)
 }
 
-fn match_strlcpy(dest: &mut [u8], s: &[u8], arg: Substring, size: usize) -> usize {
+/// Linux `match_strlcpy`.
+///
+/// Copies `arg` from `s` into `dest`, writing at most `size - 1` bytes plus a
+/// trailing NUL. Returns the source substring length. `size == 0` writes
+/// nothing. Writes are also bounded by `dest.len()`.
+pub fn match_strlcpy(dest: &mut [u8], s: &[u8], arg: Substring, size: usize) -> usize {
     let ret = arg.to.saturating_sub(arg.from);
     if size == 0 || dest.is_empty() {
         return ret;
@@ -666,5 +672,42 @@ mod tests {
         assert!(match_wildcard(b"*a", b"ba"));
         assert!(!match_wildcard(b"*a", b"bb"));
         assert!(match_wildcard(b"mod*", b"module"));
+    }
+
+    #[test]
+    fn match_strlcpy_copies_and_truncates() {
+        let mut args = [Substring::default(); MAX_OPT_ARGS];
+        let input = b"name=abcdef";
+        let table = [
+            MatchToken {
+                token: 1,
+                pattern: Some(b"name=%s"),
+            },
+            MatchToken {
+                token: 0,
+                pattern: None,
+            },
+        ];
+        assert_eq!(match_token(input, &table, &mut args), 1);
+
+        let mut dest = [0xffu8; 8];
+        let n = match_strlcpy(&mut dest, input, args[0], 8);
+        assert_eq!(n, 6);
+        assert_eq!(&dest[..7], b"abcdef\0");
+
+        let mut tiny = [0xffu8; 4];
+        let n = match_strlcpy(&mut tiny, input, args[0], 4);
+        assert_eq!(n, 6);
+        assert_eq!(&tiny, b"abc\0");
+
+        let mut untouched = [0xaau8; 4];
+        let n = match_strlcpy(&mut untouched, input, args[0], 0);
+        assert_eq!(n, 6);
+        assert_eq!(&untouched, &[0xaa; 4]);
+
+        let mut empty = [0xffu8; 2];
+        let n = match_strlcpy(&mut empty, b"", Substring { from: 0, to: 0 }, 2);
+        assert_eq!(n, 0);
+        assert_eq!(&empty, b"\0\xff");
     }
 }
