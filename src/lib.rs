@@ -2,7 +2,7 @@
 //! Native no-unsafe, zero-dependency Rust port of Linux kernel primitives.
 //!
 //! Slice 1 covers errno, bits, and bitmaps. Slice 2 adds list heads, rbtrees,
-//! and cpumasks on top of those primitives.
+//! and cpumasks. Slice 3 adds hash lists and XArray-style sparse maps.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -11,12 +11,16 @@ pub mod bitmap;
 pub mod bits;
 pub mod cpumask;
 pub mod errno;
+pub mod hlist;
 pub mod list;
 pub mod rbtree;
+pub mod xarray;
 
 pub use bitmap::Bitmap;
 pub use bits::{BITS_PER_BYTE, BITS_PER_LONG, Word};
 pub use cpumask::CpuMask;
 pub use errno::Errno;
+pub use hlist::HlistHead;
 pub use list::ListHead;
 pub use rbtree::RbTree;
+pub use xarray::XArray;

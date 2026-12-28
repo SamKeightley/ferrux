@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps.
 
 ## Components & Boundaries
 
@@ -18,6 +18,8 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | List heads | [`src/list.rs`](../src/list.rs) | Linux `list_head` add/del/splice/rotate on arena indices |
 | Red-black tree | [`src/rbtree.rs`](../src/rbtree.rs) | Linux `lib/rbtree.c` insert/erase with keyed lookup |
 | Cpumask | [`src/cpumask.rs`](../src/cpumask.rs) | Linux `cpumask_*` ops over the bitmap core |
+| Hash lists | [`src/hlist.rs`](../src/hlist.rs) | Linux `hlist_head` add/del/move on arena indices |
+| XArray | [`src/xarray.rs`](../src/xarray.rs) | Sparse `u64` map with 64-slot radix nodes |
 
 ## Key Invariants & Contracts
 
@@ -26,7 +28,8 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 3. `unsafe_code` stays forbidden; no crates.io dependencies.
 4. Bitmap comparisons ignore unused bits past `nbits` in the last word.
 5. Short bitmap slices fail with `Errno::EINVAL` instead of reading past the buffer.
-6. List and rbtree links are arena indices; nodes cannot be double-linked.
+6. List, hlist, and rbtree links are arena indices; nodes cannot be double-linked.
+7. XArray store grows the radix tree as needed and returns `ENOMEM` when the node arena is full.
 
 ## External Integrations & Data Stores
 
