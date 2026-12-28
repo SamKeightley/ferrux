@@ -5,6 +5,35 @@
 //! from `lib/math/int_sqrt.c`. This port sets `BITS_PER_LONG = 64`, so
 //! `int_sqrt64` is the same computation narrowed to `u32`.
 //! `int_pow` raises a `u64` base to an unsigned exponent. Overflow wraps.
+//! `gcd` returns the greatest common divisor with the Linux binary algorithm.
+
+/// Linux `gcd`.
+#[must_use]
+pub fn gcd(mut a: u64, mut b: u64) -> u64 {
+    let r = a | b;
+    if a == 0 || b == 0 {
+        return r;
+    }
+
+    b >>= b.trailing_zeros();
+    if b == 1 {
+        return r.isolate_lowest_one();
+    }
+
+    loop {
+        a >>= a.trailing_zeros();
+        if a == 1 {
+            return r.isolate_lowest_one();
+        }
+        if a == b {
+            return a << r.trailing_zeros();
+        }
+        if a < b {
+            core::mem::swap(&mut a, &mut b);
+        }
+        a -= b;
+    }
+}
 
 /// Linux `int_pow`. Overflow wraps like unsigned 64-bit multiply.
 #[must_use]
@@ -101,5 +130,22 @@ mod tests {
         assert_eq!(int_pow(2, 63), 9223372036854775808);
         assert_eq!(int_pow(0, 0), 1);
         assert_eq!(int_pow(2, 64), 0);
+    }
+
+    #[test]
+    fn gcd_matches_linux_kunit_vectors() {
+        assert_eq!(gcd(48, 18), 6);
+        assert_eq!(gcd(18, 48), 6);
+        assert_eq!(gcd(56, 98), 14);
+        assert_eq!(gcd(17, 13), 1);
+        assert_eq!(gcd(101, 103), 1);
+        assert_eq!(gcd(270, 192), 6);
+        assert_eq!(gcd(0, 5), 5);
+        assert_eq!(gcd(7, 0), 7);
+        assert_eq!(gcd(0, 0), 0);
+        assert_eq!(gcd(36, 36), 36);
+        assert_eq!(gcd(u64::MAX, 1), 1);
+        assert_eq!(gcd(u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(gcd(1 << 20, 1 << 12), 1 << 12);
     }
 }
