@@ -6,6 +6,30 @@
 //! `int_sqrt64` is the same computation narrowed to `u32`.
 //! `int_pow` raises a `u64` base to an unsigned exponent. Overflow wraps.
 //! `gcd` returns the greatest common divisor with the Linux binary algorithm.
+//! `lcm` returns the least common multiple. Overflow wraps.
+
+/// Linux `lcm`.
+#[must_use]
+pub fn lcm(a: u64, b: u64) -> u64 {
+    if a != 0 && b != 0 {
+        (a / gcd(a, b)).wrapping_mul(b)
+    } else {
+        0
+    }
+}
+
+/// Linux `lcm_not_zero`.
+#[must_use]
+pub fn lcm_not_zero(a: u64, b: u64) -> u64 {
+    let l = lcm(a, b);
+    if l != 0 {
+        l
+    } else if b != 0 {
+        b
+    } else {
+        a
+    }
+}
 
 /// Linux `gcd`.
 #[must_use]
@@ -147,5 +171,20 @@ mod tests {
         assert_eq!(gcd(u64::MAX, 1), 1);
         assert_eq!(gcd(u64::MAX, u64::MAX), u64::MAX);
         assert_eq!(gcd(1 << 20, 1 << 12), 1 << 12);
+    }
+
+    #[test]
+    fn lcm_matches_linux_formula() {
+        assert_eq!(lcm(4, 6), 12);
+        assert_eq!(lcm(21, 6), 42);
+        assert_eq!(lcm(7, 1), 7);
+        assert_eq!(lcm(0, 5), 0);
+        assert_eq!(lcm(7, 0), 0);
+        assert_eq!(lcm(0, 0), 0);
+        assert_eq!(lcm_not_zero(4, 6), 12);
+        assert_eq!(lcm_not_zero(0, 5), 5);
+        assert_eq!(lcm_not_zero(7, 0), 7);
+        assert_eq!(lcm_not_zero(0, 0), 0);
+        assert_eq!(lcm(u64::MAX, 1), u64::MAX);
     }
 }
