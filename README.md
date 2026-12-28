@@ -156,6 +156,8 @@ Slice 74 adds `div_u64`.
 
 Slice 75 adds `div_s64`.
 
+Slice 76 adds `iter_div_u64_rem`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test

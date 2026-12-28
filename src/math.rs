@@ -17,6 +17,7 @@
 //! `div64_s64` divides two `i64` values.
 //! `div_u64` divides a `u64` dividend by a `u32` divisor.
 //! `div_s64` divides an `i64` dividend by an `i32` divisor.
+//! `iter_div_u64_rem` divides a `u64` by a `u32` and returns a `u32` quotient.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -345,6 +346,20 @@ pub fn div_s64(dividend: i64, divisor: i32) -> i64 {
 pub fn div_s64_rem(dividend: i64, divisor: i32) -> (i64, i32) {
     let (quot, rem) = div64_s64_rem(dividend, i64::from(divisor));
     (quot, rem as i32)
+}
+
+/// Linux `iter_div_u64_rem`. Returns `(quotient, remainder)`.
+///
+/// The quotient is a `u32`, matching Linux. Values above `u32::MAX` wrap.
+/// A zero divisor returns `(u32::MAX, dividend)`.
+#[must_use]
+pub fn iter_div_u64_rem(dividend: u64, divisor: u32) -> (u32, u64) {
+    let (quot, rem) = div64_u64_rem(dividend, u64::from(divisor));
+    if divisor == 0 {
+        (u32::MAX, rem)
+    } else {
+        (quot as u32, rem)
+    }
 }
 
 fn fls(x: u32) -> u32 {
@@ -991,5 +1006,22 @@ mod tests {
         }
         assert_eq!(div_s64(1, 0), i64::MAX);
         assert_eq!(div_s64_rem(-7, 0), (i64::MAX, -7));
+    }
+
+    #[test]
+    fn iter_div_u64_rem_matches_div_u64() {
+        let cases = [
+            (0, 1, 0, 0),
+            (5, 3, 1, 2),
+            (1_000_000_007, 1_000_000_000, 1, 7),
+            (0xffff_ffff, 1, u32::MAX, 0),
+            (0x1_0000_0000, 1, 0, 0),
+            (0xffff_ffff_ffff_ffff, 0xffff_ffff, 1, 0),
+        ];
+        for (dividend, divisor, quot, rem) in cases {
+            assert_eq!(iter_div_u64_rem(dividend, divisor), (quot, rem));
+        }
+        assert_eq!(iter_div_u64_rem(0x0000_0000_ab27_5080, 9), (0x1304_5e47, 1));
+        assert_eq!(iter_div_u64_rem(7, 0), (u32::MAX, 7));
     }
 }
