@@ -328,6 +328,8 @@ Slice 160 adds `lzo1x_1_compress`.
 
 Slice 161 adds `zlib_inflate`.
 
+Slice 162 adds `zlib_deflate`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
