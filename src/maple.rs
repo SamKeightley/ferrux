@@ -3,8 +3,8 @@
 //!
 //! This slice stores non-overlapping inclusive ranges in a caller-owned arena
 //! and allocates the lowest or highest fitting gap. Walk helpers match
-//! `mt_find`, `mt_next`, and `mt_prev`. It does not implement RCU or the full
-//! C node-type matrix.
+//! `mt_find`, `mt_next`, and `mt_prev`. `destroy` drops every stored entry.
+//! It does not implement RCU or the full C node-type matrix.
 
 use crate::errno::Errno;
 
@@ -229,6 +229,16 @@ impl<'a, T: Clone> MapleTree<'a, T> {
             .filter(|range| range.occupied() && range.last < before && range.last >= min)
             .max_by_key(|range| range.last)
             .and_then(|range| range.value.as_ref())
+    }
+
+    /// Linux `mtree_destroy`: drop every stored entry and leave the tree empty.
+    ///
+    /// Linux frees maple nodes and leaves entry lifetime to the caller. This
+    /// arena tree drops the stored values and marks every slot vacant.
+    pub fn destroy(&mut self) {
+        for range in self.ranges.iter_mut() {
+            *range = MapleRange::vacant();
+        }
     }
 
     /// Linux `mtree_erase`: remove the whole range containing `index`.
@@ -469,5 +479,23 @@ mod tests {
         assert_eq!(tree.prev(10, 0), None);
         assert_eq!(tree.prev(50, 50), None);
         assert_eq!(tree.prev(25, 21), None);
+    }
+
+    #[test]
+    fn destroy_clears_entries_and_allows_reuse() {
+        let mut slots = arena();
+        let mut tree = MapleTree::new(&mut slots);
+        tree.store_range(10, 20, 1).unwrap();
+        tree.store_range(30, 40, 2).unwrap();
+        tree.destroy();
+        assert!(tree.is_empty());
+        assert_eq!(tree.load(10), None);
+        assert_eq!(tree.load(30), None);
+        assert_eq!(tree.next(0, 100), None);
+        tree.destroy();
+        tree.store(5, 9).unwrap();
+        assert_eq!(tree.load(5), Some(&9));
+        tree.destroy();
+        assert!(tree.is_empty());
     }
 }

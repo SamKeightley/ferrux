@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy.
 
 ## Components & Boundaries
 
@@ -23,7 +23,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | Lockless lists | [`src/llist.rs`](../src/llist.rs) | Linux `llist` add/del/reverse on arena indices |
 | Heapsort | [`src/sort.rs`](../src/sort.rs) | Linux `lib/sort.c` in-place heapsort |
 | IDR | [`src/idr.rs`](../src/idr.rs) | Linux `idr_alloc` / find / remove on XArray |
-| Maple tree | [`src/maple.rs`](../src/maple.rs) | Inclusive range store, load, insert, erase, gap allocation, and walk |
+| Maple tree | [`src/maple.rs`](../src/maple.rs) | Inclusive range store, load, insert, erase, gap allocation, walk, and destroy |
 | IDA | [`src/ida.rs`](../src/ida.rs) | Linux `ida_alloc_range` / `ida_free` on a bitmap |
 | String helpers | [`src/string.rs`](../src/string.rs) | Linux `lib/string.c` ops plus `skip_spaces` / `strim` on slices |
 
@@ -45,6 +45,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 14. IDA allocation returns the lowest free ID in an inclusive range.
 15. C-string helpers stop at the first NUL or the slice end; truncated `sized_strscpy` returns `E2BIG`.
 16. `strim` trims trailing Linux whitespace in place and returns the `skip_spaces` index.
+17. Maple `destroy` drops every stored entry and leaves the tree empty.
 
 ## External Integrations & Data Stores
 
