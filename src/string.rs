@@ -489,6 +489,15 @@ pub fn sysfs_match_string(array: &[Option<&[u8]>], string: &[u8]) -> Result<usiz
     sysfs_match_string_n(array, array.len(), string)
 }
 
+/// Linux `kbasename`. Index of the filename after the last `/`.
+#[must_use]
+pub fn kbasename(path: &[u8]) -> usize {
+    match strrchr(path, b'/') {
+        Some(index) => index.saturating_add(1),
+        None => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,5 +660,15 @@ mod tests {
             sysfs_match_string_n(&table, 1, b"beta\n\0").unwrap_err(),
             Errno::Inval
         );
+    }
+
+    #[test]
+    fn kbasename_returns_tail_after_last_slash() {
+        assert_eq!(kbasename(b"usr/bin/ls\0"), 8);
+        assert_eq!(&b"usr/bin/ls\0"[kbasename(b"usr/bin/ls\0")..], b"ls\0");
+        assert_eq!(kbasename(b"ls\0"), 0);
+        assert_eq!(kbasename(b"/ls/\0"), 4);
+        assert_eq!(kbasename(b"/\0"), 1);
+        assert_eq!(kbasename(b"a/b\0/c"), 2);
     }
 }
