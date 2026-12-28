@@ -69,6 +69,7 @@
 - **Maple ranges:** `last` is inclusive. `mtree_erase` removes the whole range containing the index. Overlapping `store_range` splits remainders. Insert into an occupied range returns `EEXIST`.
 - **Maple gaps:** `alloc_range` takes the lowest fitting gap; `alloc_rrange` takes the highest. No gap returns `EBUSY`. `size == 0` or `min > max` returns `EINVAL`.
 - **Maple cyclic:** `alloc_cyclic` searches from `*next` for one free index, then wraps to `range_lo`. Success reports whether the search wrapped.
+- **Maple walk:** `find` returns the entry at or after `*index` and advances `*index` past that range. `next`/`prev` skip the range containing the start index.
 - **IDA ranges:** `ida_alloc_range` `min`/`max` are inclusive. `max > INT_MAX` clamps to `INT_MAX`. No free ID returns `ENOSPC`.
 - **C strings:** Slice helpers stop at the first NUL or the slice end. `sized_strscpy` returns `E2BIG` when truncated. Short copy buffers return `EINVAL`.
 

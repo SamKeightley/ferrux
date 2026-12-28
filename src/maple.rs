@@ -2,8 +2,9 @@
 //! Bounded maple-tree range map matching Linux `mtree_store` / `load` / `erase`.
 //!
 //! This slice stores non-overlapping inclusive ranges in a caller-owned arena
-//! and allocates the lowest or highest fitting gap. It does not implement RCU
-//! or the full C node-type matrix.
+//! and allocates the lowest or highest fitting gap. Walk helpers match
+//! `mt_find`, `mt_next`, and `mt_prev`. It does not implement RCU or the full
+//! C node-type matrix.
 
 use crate::errno::Errno;
 
@@ -179,6 +180,57 @@ impl<'a, T: Clone> MapleTree<'a, T> {
         Ok((index, wrapped))
     }
 
+    /// Linux `mt_find`: entry at or after `*index`, not past `max`.
+    ///
+    /// On success, `*index` becomes one past the found range's last index.
+    #[must_use]
+    pub fn find(&self, index: &mut u64, max: u64) -> Option<&T> {
+        if *index > max {
+            return None;
+        }
+        let range = self.lowest_from(*index, max)?;
+        let value = range.value.as_ref()?;
+        *index = range.last.wrapping_add(1);
+        Some(value)
+    }
+
+    /// Linux `mt_find_after`: like [`Self::find`], but `*index == 0` stops a wrap.
+    #[must_use]
+    pub fn find_after(&self, index: &mut u64, max: u64) -> Option<&T> {
+        if *index == 0 {
+            return None;
+        }
+        self.find(index, max)
+    }
+
+    /// Linux `mt_next`: first entry strictly after `index`, not past `max`.
+    #[must_use]
+    pub fn next(&self, index: u64, max: u64) -> Option<&T> {
+        if index >= max {
+            return None;
+        }
+        let after = self.containing(index).map_or(index, |range| range.last);
+        self.ranges
+            .iter()
+            .filter(|range| range.occupied() && range.first > after && range.first <= max)
+            .min_by_key(|range| range.first)
+            .and_then(|range| range.value.as_ref())
+    }
+
+    /// Linux `mt_prev`: first entry strictly before `index`, not below `min`.
+    #[must_use]
+    pub fn prev(&self, index: u64, min: u64) -> Option<&T> {
+        if index <= min {
+            return None;
+        }
+        let before = self.containing(index).map_or(index, |range| range.first);
+        self.ranges
+            .iter()
+            .filter(|range| range.occupied() && range.last < before && range.last >= min)
+            .max_by_key(|range| range.last)
+            .and_then(|range| range.value.as_ref())
+    }
+
     /// Linux `mtree_erase`: remove the whole range containing `index`.
     pub fn erase(&mut self, index: u64) -> Option<T> {
         for range in self.ranges.iter_mut() {
@@ -215,6 +267,19 @@ impl<'a, T: Clone> MapleTree<'a, T> {
                 acc
             }
         })
+    }
+
+    fn containing(&self, index: u64) -> Option<&MapleRange<T>> {
+        self.ranges
+            .iter()
+            .find(|range| range.occupied() && range.first <= index && index <= range.last)
+    }
+
+    fn lowest_from(&self, index: u64, max: u64) -> Option<&MapleRange<T>> {
+        self.ranges
+            .iter()
+            .filter(|range| range.occupied() && range.last >= index && range.first <= max)
+            .min_by_key(|range| range.first)
     }
 
     fn overlaps(&self, first: u64, last: u64) -> bool {
@@ -366,5 +431,43 @@ mod tests {
             tree.alloc_cyclic(7, 5, 4, &mut next).unwrap_err(),
             Errno::Inval
         );
+    }
+
+    #[test]
+    fn find_next_prev_walk_ranges() {
+        let mut slots = arena();
+        let mut tree = MapleTree::new(&mut slots);
+        tree.store_range(10, 20, 1).unwrap();
+        tree.store_range(30, 40, 2).unwrap();
+
+        let mut index = 0;
+        assert_eq!(tree.find(&mut index, 100), Some(&1));
+        assert_eq!(index, 21);
+        assert_eq!(tree.find_after(&mut index, 100), Some(&2));
+        assert_eq!(index, 41);
+        assert_eq!(tree.find_after(&mut index, 100), None);
+
+        index = 0;
+        assert_eq!(tree.find_after(&mut index, 100), None);
+        index = 15;
+        assert_eq!(tree.find(&mut index, 25), Some(&1));
+        assert_eq!(index, 21);
+        assert_eq!(tree.find(&mut index, 25), None);
+        index = 50;
+        assert_eq!(tree.find(&mut index, 40), None);
+
+        assert_eq!(tree.next(0, 100), Some(&1));
+        assert_eq!(tree.next(15, 100), Some(&2));
+        assert_eq!(tree.next(20, 100), Some(&2));
+        assert_eq!(tree.next(35, 100), None);
+        assert_eq!(tree.next(0, 0), None);
+        assert_eq!(tree.next(25, 29), None);
+
+        assert_eq!(tree.prev(50, 0), Some(&2));
+        assert_eq!(tree.prev(35, 0), Some(&1));
+        assert_eq!(tree.prev(30, 0), Some(&1));
+        assert_eq!(tree.prev(10, 0), None);
+        assert_eq!(tree.prev(50, 50), None);
+        assert_eq!(tree.prev(25, 21), None);
     }
 }

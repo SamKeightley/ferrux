@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk.
 
 ## Components & Boundaries
 
@@ -23,7 +23,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | Lockless lists | [`src/llist.rs`](../src/llist.rs) | Linux `llist` add/del/reverse on arena indices |
 | Heapsort | [`src/sort.rs`](../src/sort.rs) | Linux `lib/sort.c` in-place heapsort |
 | IDR | [`src/idr.rs`](../src/idr.rs) | Linux `idr_alloc` / find / remove on XArray |
-| Maple tree | [`src/maple.rs`](../src/maple.rs) | Inclusive range store, load, insert, erase, and gap allocation |
+| Maple tree | [`src/maple.rs`](../src/maple.rs) | Inclusive range store, load, insert, erase, gap allocation, and walk |
 | IDA | [`src/ida.rs`](../src/ida.rs) | Linux `ida_alloc_range` / `ida_free` on a bitmap |
 | String helpers | [`src/string.rs`](../src/string.rs) | Linux `lib/string.c` compare, search, copy, and memory ops on slices |
 
@@ -41,8 +41,9 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 10. Maple ranges are inclusive and non-overlapping after every store or erase.
 11. Gap allocation searches `[min, max]` for a free window of `size` indices.
 12. Cyclic allocation searches from `*next`, then wraps to `range_lo`.
-13. IDA allocation returns the lowest free ID in an inclusive range.
-14. C-string helpers stop at the first NUL or the slice end; truncated `sized_strscpy` returns `E2BIG`.
+13. Maple `find` advances past the found range; `next`/`prev` skip the current range.
+14. IDA allocation returns the lowest free ID in an inclusive range.
+15. C-string helpers stop at the first NUL or the slice end; truncated `sized_strscpy` returns `E2BIG`.
 
 ## External Integrations & Data Stores
 
