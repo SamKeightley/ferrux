@@ -466,6 +466,29 @@ pub fn match_string(array: &[Option<&[u8]>], n: usize, string: &[u8]) -> Result<
     Err(Errno::Inval)
 }
 
+/// Linux `__sysfs_match_string`. Like [`match_string`], but uses [`sysfs_streq`].
+pub fn sysfs_match_string_n(
+    array: &[Option<&[u8]>],
+    n: usize,
+    string: &[u8],
+) -> Result<usize, Errno> {
+    let limit = n.min(array.len());
+    for (index, item) in array.iter().take(limit).enumerate() {
+        let Some(item) = item else {
+            break;
+        };
+        if sysfs_streq(item, string) {
+            return Ok(index);
+        }
+    }
+    Err(Errno::Inval)
+}
+
+/// Linux `sysfs_match_string`. Scans the whole `array`.
+pub fn sysfs_match_string(array: &[Option<&[u8]>], string: &[u8]) -> Result<usize, Errno> {
+    sysfs_match_string_n(array, array.len(), string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +625,30 @@ mod tests {
         );
         assert_eq!(
             match_string(&table, 0, b"alpha\0").unwrap_err(),
+            Errno::Inval
+        );
+    }
+
+    #[test]
+    fn sysfs_match_string_accepts_trailing_newline() {
+        let table = [
+            Some(b"alpha\0".as_slice()),
+            Some(b"beta\0".as_slice()),
+            None,
+            Some(b"gamma\0".as_slice()),
+        ];
+        assert_eq!(sysfs_match_string(&table, b"beta\n\0").unwrap(), 1);
+        assert_eq!(sysfs_match_string_n(&table, 4, b"alpha\0").unwrap(), 0);
+        assert_eq!(
+            match_string(&table, 4, b"beta\n\0").unwrap_err(),
+            Errno::Inval
+        );
+        assert_eq!(
+            sysfs_match_string(&table, b"gamma\n\0").unwrap_err(),
+            Errno::Inval
+        );
+        assert_eq!(
+            sysfs_match_string_n(&table, 1, b"beta\n\0").unwrap_err(),
             Errno::Inval
         );
     }
