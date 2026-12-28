@@ -43,6 +43,15 @@ pub fn strlen(s: &[u8]) -> usize {
     c_len(s)
 }
 
+/// Linux `string_is_terminated`.
+///
+/// True when a NUL appears in the first `len` bytes. The search is also
+/// bounded by the slice length.
+#[must_use]
+pub fn string_is_terminated(s: &[u8], len: usize) -> bool {
+    memchr(s, 0, len).is_some()
+}
+
 /// Linux `strnlen`.
 #[must_use]
 pub fn strnlen(s: &[u8], count: usize) -> usize {
@@ -1404,5 +1413,15 @@ mod tests {
         let mut tiny = [0u8; 2];
         assert_eq!(string_upper(&mut tiny, b"ab"), Err(Errno::Inval));
         assert_eq!(string_lower(&mut tiny, b"AB"), Err(Errno::Inval));
+    }
+
+    #[test]
+    fn string_is_terminated_finds_nul_in_len() {
+        assert!(string_is_terminated(b"abc\0", 4));
+        assert!(!string_is_terminated(b"abc", 3));
+        assert!(!string_is_terminated(b"abc\0", 3));
+        assert!(!string_is_terminated(b"abc\0", 0));
+        assert!(string_is_terminated(b"\0abc", 1));
+        assert!(string_is_terminated(b"ab\0c", 8));
     }
 }
