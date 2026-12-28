@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! SHA-3 and SHAKE matching Linux `lib/crypto/sha3.c`.
+//!
+//! Digests use Keccak-f[1600]. `sha3_final` zeroizes the context. SHAKE can
+//! squeeze more than once.
+
+/// Linux `SHA3_224_DIGEST_SIZE`.
+pub const SHA3_224_DIGEST_SIZE: usize = 28;
+/// Linux `SHA3_224_BLOCK_SIZE`.
+pub const SHA3_224_BLOCK_SIZE: usize = 144;
+/// Linux `SHA3_256_DIGEST_SIZE`.
+pub const SHA3_256_DIGEST_SIZE: usize = 32;
+/// Linux `SHA3_256_BLOCK_SIZE`.
+pub const SHA3_256_BLOCK_SIZE: usize = 136;
+/// Linux `SHA3_384_DIGEST_SIZE`.
+pub const SHA3_384_DIGEST_SIZE: usize = 48;
+/// Linux `SHA3_384_BLOCK_SIZE`.
+pub const SHA3_384_BLOCK_SIZE: usize = 104;
+/// Linux `SHA3_512_DIGEST_SIZE`.
+pub const SHA3_512_DIGEST_SIZE: usize = 64;
+/// Linux `SHA3_512_BLOCK_SIZE`.
+pub const SHA3_512_BLOCK_SIZE: usize = 72;
+/// Linux `SHAKE128_BLOCK_SIZE`.
+pub const SHAKE128_BLOCK_SIZE: usize = 168;
+/// Linux `SHAKE256_BLOCK_SIZE`.
+pub const SHAKE256_BLOCK_SIZE: usize = 136;
+/// Linux `SHA3_STATE_SIZE`.
+pub const SHA3_STATE_SIZE: usize = 200;
+
+const SHA3_KECCAK_ROUNDS: usize = 24;
+const SHA3_KECCAKF_RNDC: [u64; SHA3_KECCAK_ROUNDS] = [
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_8082,
+    0x8000_0000_0000_808a,
+    0x8000_0000_8000_8000,
+    0x0000_0000_0000_808b,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8009,
+    0x0000_0000_0000_008a,
+    0x0000_0000_0000_0088,
+    0x0000_0000_8000_8009,
+    0x0000_0000_8000_000a,
+    0x0000_0000_8000_808b,
+    0x8000_0000_0000_008b,
+    0x8000_0000_0000_8089,
+    0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002,
+    0x8000_0000_0000_0080,
+    0x0000_0000_0000_800a,
+    0x8000_0000_8000_000a,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8080,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8008,
+];
+
+/// Shared SHA-3 / SHAKE context.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Sha3Ctx {
+    state: [u8; SHA3_STATE_SIZE],
+    digest_size: u8,
+    block_size: u8,
+    absorb_offset: u8,
+    squeeze_offset: u8,
+}
+
+/// Linux `shake_ctx`.
+pub type ShakeCtx = Sha3Ctx;
+
+impl Sha3Ctx {
+    fn new(digest_size: usize, block_size: usize) -> Self {
+        Self {
+            state: [0; SHA3_STATE_SIZE],
+            digest_size: digest_size as u8,
+            block_size: block_size as u8,
+            absorb_offset: 0,
+            squeeze_offset: 0,
+        }
+    }
+
+    fn zeroize(&mut self) {
+        *self = Self::new(0, 0);
+    }
+}
+
+fn keccakf_one_round(st: &mut [u64; 25], round: usize) {
+    let mut t = [0u64; 5];
+    let mut bc = [0u64; 5];
+
+    bc[0] = st[0] ^ st[5] ^ st[10] ^ st[15] ^ st[20];
+    bc[1] = st[1] ^ st[6] ^ st[11] ^ st[16] ^ st[21];
+    bc[2] = st[2] ^ st[7] ^ st[12] ^ st[17] ^ st[22];
+    bc[3] = st[3] ^ st[8] ^ st[13] ^ st[18] ^ st[23];
+    bc[4] = st[4] ^ st[9] ^ st[14] ^ st[19] ^ st[24];
+
+    t[0] = bc[4] ^ bc[1].rotate_left(1);
+    t[1] = bc[0] ^ bc[2].rotate_left(1);
+    t[2] = bc[1] ^ bc[3].rotate_left(1);
+    t[3] = bc[2] ^ bc[4].rotate_left(1);
+    t[4] = bc[3] ^ bc[0].rotate_left(1);
+
+    st[0] ^= t[0];
+
+    let tt = st[1];
+    st[1] = (st[6] ^ t[1]).rotate_left(44);
+    st[6] = (st[9] ^ t[4]).rotate_left(20);
+    st[9] = (st[22] ^ t[2]).rotate_left(61);
+    st[22] = (st[14] ^ t[4]).rotate_left(39);
+    st[14] = (st[20] ^ t[0]).rotate_left(18);
+    st[20] = (st[2] ^ t[2]).rotate_left(62);
+    st[2] = (st[12] ^ t[2]).rotate_left(43);
+    st[12] = (st[13] ^ t[3]).rotate_left(25);
+    st[13] = (st[19] ^ t[4]).rotate_left(8);
+    st[19] = (st[23] ^ t[3]).rotate_left(56);
+    st[23] = (st[15] ^ t[0]).rotate_left(41);
+    st[15] = (st[4] ^ t[4]).rotate_left(27);
+    st[4] = (st[24] ^ t[4]).rotate_left(14);
+    st[24] = (st[21] ^ t[1]).rotate_left(2);
+    st[21] = (st[8] ^ t[3]).rotate_left(55);
+    st[8] = (st[16] ^ t[1]).rotate_left(45);
+    st[16] = (st[5] ^ t[0]).rotate_left(36);
+    st[5] = (st[3] ^ t[3]).rotate_left(28);
+    st[3] = (st[18] ^ t[3]).rotate_left(21);
+    st[18] = (st[17] ^ t[2]).rotate_left(15);
+    st[17] = (st[11] ^ t[1]).rotate_left(10);
+    st[11] = (st[7] ^ t[2]).rotate_left(6);
+    st[7] = (st[10] ^ t[0]).rotate_left(3);
+    st[10] = (tt ^ t[1]).rotate_left(1);
+
+    for row in 0..5 {
+        let base = row * 5;
+        bc[0] = !st[base + 1] & st[base + 2];
+        bc[1] = !st[base + 2] & st[base + 3];
+        bc[2] = !st[base + 3] & st[base + 4];
+        bc[3] = !st[base + 4] & st[base];
+        bc[4] = !st[base] & st[base + 1];
+        st[base] ^= bc[0];
+        st[base + 1] ^= bc[1];
+        st[base + 2] ^= bc[2];
+        st[base + 3] ^= bc[3];
+        st[base + 4] ^= bc[4];
+    }
+
+    st[0] ^= SHA3_KECCAKF_RNDC[round];
+}
+
+fn keccakf(state: &mut [u8; SHA3_STATE_SIZE]) {
+    let mut words = [0u64; 25];
+    for (i, word) in words.iter_mut().enumerate() {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&state[i * 8..i * 8 + 8]);
+        *word = u64::from_le_bytes(bytes);
+    }
+    for round in 0..SHA3_KECCAK_ROUNDS {
+        keccakf_one_round(&mut words, round);
+    }
+    for (i, word) in words.iter().enumerate() {
+        state[i * 8..i * 8 + 8].copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+fn xor_bytes(dst: &mut [u8], src: &[u8]) {
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        *d ^= *s;
+    }
+}
+
+/// Linux `__sha3_update`.
+pub fn sha3_update(ctx: &mut Sha3Ctx, mut input: &[u8]) {
+    let block_size = ctx.block_size as usize;
+    let mut absorb_offset = ctx.absorb_offset as usize;
+
+    if absorb_offset != 0 && absorb_offset + input.len() >= block_size {
+        let take = block_size - absorb_offset;
+        xor_bytes(&mut ctx.state[absorb_offset..block_size], &input[..take]);
+        input = &input[take..];
+        keccakf(&mut ctx.state);
+        absorb_offset = 0;
+    }
+
+    if input.len() >= block_size {
+        let nblocks = input.len() / block_size;
+        for block in 0..nblocks {
+            let start = block * block_size;
+            xor_bytes(
+                &mut ctx.state[..block_size],
+                &input[start..start + block_size],
+            );
+            keccakf(&mut ctx.state);
+        }
+        input = &input[nblocks * block_size..];
+    }
+
+    if !input.is_empty() {
+        xor_bytes(
+            &mut ctx.state[absorb_offset..absorb_offset + input.len()],
+            input,
+        );
+        absorb_offset += input.len();
+    }
+    ctx.absorb_offset = absorb_offset as u8;
+}
+
+/// Linux `shake_update`.
+pub fn shake_update(ctx: &mut ShakeCtx, input: &[u8]) {
+    sha3_update(ctx, input);
+}
+
+/// Linux `sha3_final`. Zeroizes `ctx`.
+pub fn sha3_final(ctx: &mut Sha3Ctx, out: &mut [u8]) {
+    let absorb_offset = ctx.absorb_offset as usize;
+    let block_size = ctx.block_size as usize;
+    let digest_size = ctx.digest_size as usize;
+    ctx.state[absorb_offset] ^= 0x06;
+    ctx.state[block_size - 1] ^= 0x80;
+    keccakf(&mut ctx.state);
+    out[..digest_size].copy_from_slice(&ctx.state[..digest_size]);
+    ctx.zeroize();
+}
+
+/// Linux `shake_squeeze`.
+pub fn shake_squeeze(ctx: &mut ShakeCtx, mut out: &mut [u8]) {
+    let block_size = ctx.block_size as usize;
+    let mut squeeze_offset = ctx.squeeze_offset as usize;
+
+    if (ctx.absorb_offset as usize) < block_size {
+        ctx.state[ctx.absorb_offset as usize] ^= 0x1f;
+        ctx.state[block_size - 1] ^= 0x80;
+        ctx.absorb_offset = block_size as u8;
+        squeeze_offset = block_size;
+    }
+    while !out.is_empty() {
+        if squeeze_offset == block_size {
+            keccakf(&mut ctx.state);
+            squeeze_offset = 0;
+        }
+        let copy = out.len().min(block_size - squeeze_offset);
+        out[..copy].copy_from_slice(&ctx.state[squeeze_offset..squeeze_offset + copy]);
+        out = &mut out[copy..];
+        squeeze_offset += copy;
+    }
+    ctx.squeeze_offset = squeeze_offset as u8;
+}
+
+/// Linux `sha3_224_init`.
+#[must_use]
+pub fn sha3_224_init() -> Sha3Ctx {
+    Sha3Ctx::new(SHA3_224_DIGEST_SIZE, SHA3_224_BLOCK_SIZE)
+}
+
+/// Linux `sha3_256_init`.
+#[must_use]
+pub fn sha3_256_init() -> Sha3Ctx {
+    Sha3Ctx::new(SHA3_256_DIGEST_SIZE, SHA3_256_BLOCK_SIZE)
+}
+
+/// Linux `sha3_384_init`.
+#[must_use]
+pub fn sha3_384_init() -> Sha3Ctx {
+    Sha3Ctx::new(SHA3_384_DIGEST_SIZE, SHA3_384_BLOCK_SIZE)
+}
+
+/// Linux `sha3_512_init`.
+#[must_use]
+pub fn sha3_512_init() -> Sha3Ctx {
+    Sha3Ctx::new(SHA3_512_DIGEST_SIZE, SHA3_512_BLOCK_SIZE)
+}
+
+/// Linux `shake128_init`.
+#[must_use]
+pub fn shake128_init() -> ShakeCtx {
+    Sha3Ctx::new(0, SHAKE128_BLOCK_SIZE)
+}
+
+/// Linux `shake256_init`.
+#[must_use]
+pub fn shake256_init() -> ShakeCtx {
+    Sha3Ctx::new(0, SHAKE256_BLOCK_SIZE)
+}
+
+/// Linux `sha3_224`.
+pub fn sha3_224(input: &[u8], out: &mut [u8; SHA3_224_DIGEST_SIZE]) {
+    let mut ctx = sha3_224_init();
+    sha3_update(&mut ctx, input);
+    sha3_final(&mut ctx, out);
+}
+
+/// Linux `sha3_256`.
+pub fn sha3_256(input: &[u8], out: &mut [u8; SHA3_256_DIGEST_SIZE]) {
+    let mut ctx = sha3_256_init();
+    sha3_update(&mut ctx, input);
+    sha3_final(&mut ctx, out);
+}
+
+/// Linux `sha3_384`.
+pub fn sha3_384(input: &[u8], out: &mut [u8; SHA3_384_DIGEST_SIZE]) {
+    let mut ctx = sha3_384_init();
+    sha3_update(&mut ctx, input);
+    sha3_final(&mut ctx, out);
+}
+
+/// Linux `sha3_512`.
+pub fn sha3_512(input: &[u8], out: &mut [u8; SHA3_512_DIGEST_SIZE]) {
+    let mut ctx = sha3_512_init();
+    sha3_update(&mut ctx, input);
+    sha3_final(&mut ctx, out);
+}
+
+/// Linux `shake128`.
+pub fn shake128(input: &[u8], out: &mut [u8]) {
+    let mut ctx = shake128_init();
+    shake_update(&mut ctx, input);
+    shake_squeeze(&mut ctx, out);
+    ctx.zeroize();
+}
+
+/// Linux `shake256`.
+pub fn shake256(input: &[u8], out: &mut [u8]) {
+    let mut ctx = shake256_init();
+    shake_update(&mut ctx, input);
+    shake_squeeze(&mut ctx, out);
+    ctx.zeroize();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rand_bytes_seeded_from_len(out: &mut [u8]) {
+        let mut seed = out.len() as u64;
+        for byte in out.iter_mut() {
+            seed = seed.wrapping_mul(25_214_903_917).wrapping_add(11) & ((1u64 << 48) - 1);
+            *byte = (seed >> 16) as u8;
+        }
+    }
+
+    const SAMPLE: &[u8] = b"The quick red fox jumped over the lazy brown dog!\n\
+The quick red fox jumped over the lazy brown dog!\n\
+The quick red fox jumped over the lazy brown dog!\n\
+The quick red fox jumped over the lazy brown dog!\n";
+
+    const KUNIT_LENS: [usize; 24] = [
+        0, 1, 2, 3, 16, 32, 48, 49, 63, 64, 65, 127, 128, 129, 256, 511, 513, 1000, 3333, 4096,
+        4128, 4160, 4224, 16384,
+    ];
+
+    const KUNIT_DIGESTS: [[u8; SHA3_256_DIGEST_SIZE]; 24] = [
+        [
+            0xa7, 0xff, 0xc6, 0xf8, 0xbf, 0x1e, 0xd7, 0x66, 0x51, 0xc1, 0x47, 0x56, 0xa0, 0x61,
+            0xd6, 0x62, 0xf5, 0x80, 0xff, 0x4d, 0xe4, 0x3b, 0x49, 0xfa, 0x82, 0xd8, 0x0a, 0x4b,
+            0x80, 0xf8, 0x43, 0x4a,
+        ],
+        [
+            0x11, 0x03, 0xe7, 0x84, 0x51, 0x50, 0x86, 0x35, 0x71, 0x8a, 0x70, 0xe3, 0xc4, 0x26,
+            0x7b, 0x21, 0x02, 0x13, 0xa0, 0x81, 0xe8, 0xe6, 0x14, 0x25, 0x07, 0x34, 0xe5, 0xc5,
+            0x40, 0x06, 0xf2, 0x8b,
+        ],
+        [
+            0x2f, 0x6f, 0x6d, 0x47, 0x48, 0x52, 0x11, 0xb9, 0xe4, 0x3d, 0xc8, 0x71, 0xcf, 0xb2,
+            0xee, 0xae, 0x5b, 0xf4, 0x12, 0x84, 0x5b, 0x1c, 0xec, 0x6c, 0xc1, 0x66, 0x88, 0xaa,
+            0xc3, 0x40, 0xbd, 0x7e,
+        ],
+        [
+            0xec, 0x02, 0xe8, 0x81, 0x4f, 0x84, 0x41, 0x69, 0x06, 0xd8, 0xdc, 0x1d, 0x01, 0x78,
+            0xd7, 0xcb, 0x39, 0xdf, 0xd3, 0x12, 0x1c, 0x99, 0xfd, 0xf3, 0x5c, 0x83, 0xc9, 0xc2,
+            0x7a, 0x7b, 0x6a, 0x05,
+        ],
+        [
+            0xff, 0x6f, 0xc3, 0x41, 0xc3, 0x5f, 0x34, 0x6d, 0xa7, 0xdf, 0x3e, 0xc2, 0x8b, 0x29,
+            0xb6, 0xf1, 0xf8, 0x67, 0xfd, 0xcd, 0xb1, 0x9f, 0x38, 0x08, 0x1d, 0x8d, 0xd9, 0xc2,
+            0x43, 0x66, 0x18, 0x6c,
+        ],
+        [
+            0xe4, 0xb1, 0x06, 0x17, 0xf8, 0x8b, 0x91, 0x95, 0xe7, 0x57, 0x66, 0xac, 0x08, 0xb2,
+            0x03, 0x3e, 0xf7, 0x84, 0x1f, 0xe3, 0x25, 0xa3, 0x11, 0xd2, 0x11, 0xa4, 0x78, 0x74,
+            0x2a, 0x43, 0x20, 0xa5,
+        ],
+        [
+            0xeb, 0x57, 0x5f, 0x20, 0xa3, 0x6b, 0xc7, 0xb4, 0x66, 0x2a, 0xa0, 0x30, 0x3b, 0x52,
+            0x00, 0xc9, 0xce, 0x6a, 0xd8, 0x1e, 0xbe, 0xed, 0xa1, 0xd1, 0xbe, 0x63, 0xc7, 0xe1,
+            0xe2, 0x66, 0x67, 0x0c,
+        ],
+        [
+            0xf0, 0x67, 0xad, 0x66, 0xbe, 0xec, 0x5a, 0xfd, 0x29, 0xd2, 0x4f, 0x1d, 0xb2, 0x24,
+            0xb8, 0x90, 0x05, 0x28, 0x0e, 0x66, 0x67, 0x74, 0x2d, 0xee, 0x66, 0x25, 0x11, 0xd1,
+            0x76, 0xa2, 0xfc, 0x3a,
+        ],
+        [
+            0x57, 0x56, 0x21, 0xb3, 0x2d, 0x2d, 0xe1, 0x9d, 0xbf, 0x2c, 0x82, 0xa8, 0xad, 0x7e,
+            0x6c, 0x46, 0xfb, 0x30, 0xeb, 0xce, 0xcf, 0xed, 0x2d, 0x65, 0xe7, 0xe4, 0x96, 0x69,
+            0xe0, 0x48, 0xd2, 0xb6,
+        ],
+        [
+            0x7b, 0xba, 0x67, 0x15, 0xe5, 0x21, 0xc4, 0x69, 0xd3, 0xef, 0x5c, 0x97, 0x9f, 0x5b,
+            0xba, 0x9c, 0xfa, 0x55, 0x64, 0xec, 0xb5, 0x37, 0x53, 0x1b, 0x3f, 0x4c, 0x0a, 0xed,
+            0x51, 0x98, 0x2b, 0x52,
+        ],
+        [
+            0x44, 0xb6, 0x6b, 0x83, 0x09, 0x83, 0x55, 0x83, 0xde, 0x1f, 0xcc, 0x33, 0xef, 0xdc,
+            0x05, 0xbb, 0x3b, 0x63, 0x76, 0x45, 0xe4, 0x8e, 0x14, 0x7a, 0x2d, 0xae, 0x90, 0xce,
+            0x68, 0xc3, 0xa4, 0xf2,
+        ],
+        [
+            0x50, 0x3e, 0x99, 0x4e, 0x28, 0x2b, 0xc9, 0xf4, 0xf5, 0xeb, 0x2b, 0x16, 0x04, 0x2d,
+            0xf5, 0xbe, 0xc0, 0x91, 0x41, 0x2a, 0x8e, 0x69, 0x5e, 0x39, 0x53, 0x2c, 0xc1, 0x18,
+            0xa5, 0xeb, 0xd8, 0xda,
+        ],
+        [
+            0x90, 0x0b, 0xa6, 0x92, 0x84, 0x30, 0xaf, 0xee, 0x38, 0x59, 0x83, 0x83, 0xe9, 0xfe,
+            0xab, 0x86, 0x79, 0x1b, 0xcd, 0xe7, 0x0a, 0x0f, 0x58, 0x53, 0x36, 0xab, 0x12, 0xe1,
+            0x5c, 0x97, 0xc1, 0xfb,
+        ],
+        [
+            0x2b, 0x52, 0x1e, 0x54, 0xbe, 0x38, 0x4c, 0x3e, 0x73, 0x37, 0x18, 0xf5, 0x25, 0x2c,
+            0xc8, 0xc7, 0xda, 0x7e, 0xb6, 0x47, 0x9d, 0xf4, 0x46, 0xce, 0xfa, 0x80, 0x20, 0x6b,
+            0xbd, 0xfd, 0x2a, 0xd8,
+        ],
+        [
+            0x45, 0xf0, 0xf5, 0x9b, 0xd9, 0x91, 0x26, 0xd5, 0x91, 0x3b, 0xf8, 0x87, 0x8b, 0x34,
+            0x02, 0x31, 0x64, 0xab, 0xf4, 0x1c, 0x6e, 0x34, 0x72, 0xdf, 0x32, 0x6d, 0xe5, 0xd2,
+            0x67, 0x5e, 0x86, 0x93,
+        ],
+        [
+            0xb3, 0xaf, 0x71, 0x64, 0xfa, 0xd4, 0xf1, 0x07, 0x38, 0xef, 0x04, 0x8e, 0x89, 0xf4,
+            0x02, 0xd2, 0xa5, 0xaf, 0x3b, 0xf5, 0x67, 0x56, 0xcf, 0xa9, 0x8e, 0x43, 0xf5, 0xb5,
+            0xe3, 0x91, 0x8e, 0xe7,
+        ],
+        [
+            0x51, 0xac, 0x0a, 0x65, 0xb7, 0x96, 0x20, 0xcf, 0x88, 0xf6, 0x97, 0x35, 0x89, 0x0d,
+            0x31, 0x0f, 0xbe, 0x17, 0xbe, 0x62, 0x03, 0x67, 0xc0, 0xee, 0x4f, 0xc1, 0xe3, 0x7f,
+            0x6f, 0xab, 0xac, 0xb4,
+        ],
+        [
+            0x7e, 0xea, 0xa8, 0xd7, 0xde, 0x20, 0x1b, 0x58, 0x24, 0xd8, 0x26, 0x40, 0x36, 0x5f,
+            0x3f, 0xaa, 0xe5, 0x5a, 0xea, 0x98, 0x58, 0xd4, 0xd6, 0xfc, 0x20, 0x4c, 0x5c, 0x4f,
+            0xaf, 0x56, 0xc7, 0xc3,
+        ],
+        [
+            0x61, 0xb1, 0xb1, 0x3e, 0x0e, 0x7e, 0x90, 0x3d, 0x31, 0x54, 0xbd, 0xc9, 0x0d, 0x53,
+            0x62, 0xf1, 0xcd, 0x18, 0x80, 0xf9, 0x91, 0x75, 0x41, 0xb3, 0x51, 0x39, 0x57, 0xa7,
+            0xa8, 0x1e, 0xfb, 0xc9,
+        ],
+        [
+            0xab, 0x29, 0xda, 0x10, 0xc4, 0x11, 0x2d, 0x5c, 0xd1, 0xce, 0x1c, 0x95, 0xfa, 0xc6,
+            0xc7, 0xb0, 0x1b, 0xd1, 0xdc, 0x6f, 0xa0, 0x9d, 0x1b, 0x23, 0xfb, 0x6e, 0x90, 0x97,
+            0xd0, 0x75, 0x44, 0x7a,
+        ],
+        [
+            0x02, 0x45, 0x95, 0xf4, 0x19, 0xb5, 0x93, 0x29, 0x90, 0xf2, 0x63, 0x3f, 0x89, 0xe8,
+            0xa5, 0x31, 0x76, 0xf2, 0x89, 0x79, 0x66, 0xd3, 0x96, 0xdf, 0x33, 0xd1, 0xa6, 0x17,
+            0x73, 0xb1, 0xd0, 0x45,
+        ],
+        [
+            0xd1, 0x8e, 0x22, 0xea, 0x44, 0x87, 0x6e, 0x9d, 0xfb, 0x36, 0x02, 0x20, 0x63, 0xb7,
+            0x69, 0x45, 0x25, 0x41, 0x69, 0xe0, 0x9b, 0x87, 0xcf, 0xa3, 0x51, 0xbb, 0xfc, 0x8d,
+            0xf7, 0x29, 0xa7, 0xea,
+        ],
+        [
+            0x11, 0x86, 0x7d, 0x84, 0xf9, 0x8c, 0x6e, 0xc4, 0x64, 0x36, 0xc6, 0xf3, 0x42, 0x92,
+            0x31, 0x2b, 0x1e, 0x12, 0xe6, 0x4d, 0xbe, 0xfa, 0x77, 0x3f, 0x89, 0x41, 0x33, 0x58,
+            0x1c, 0x98, 0x16, 0x0a,
+        ],
+        [
+            0xb2, 0xba, 0x0c, 0x8c, 0x9d, 0xbb, 0x1e, 0xb0, 0x03, 0xb5, 0xdf, 0x4f, 0xf5, 0x35,
+            0xdb, 0xec, 0x60, 0xf2, 0x5b, 0xb6, 0xd0, 0x49, 0xd3, 0xed, 0x55, 0xc0, 0x7a, 0xd7,
+            0xaf, 0xa1, 0xea, 0x53,
+        ],
+    ];
+
+    #[test]
+    fn sha3_256_matches_linux_kunit_vectors() {
+        let mut data = [0u8; 16384];
+        let mut digest = [0u8; SHA3_256_DIGEST_SIZE];
+        for (i, &len) in KUNIT_LENS.iter().enumerate() {
+            rand_bytes_seeded_from_len(&mut data[..len]);
+            sha3_256(&data[..len], &mut digest);
+            assert_eq!(digest, KUNIT_DIGESTS[i]);
+        }
+    }
+
+    #[test]
+    fn sha3_sample_matches_linux_kunit() {
+        let mut d224 = [0u8; SHA3_224_DIGEST_SIZE];
+        sha3_224(SAMPLE, &mut d224);
+        assert_eq!(
+            d224,
+            [
+                0xd6, 0xe8, 0xd8, 0x80, 0xfa, 0x42, 0x80, 0x70, 0x7e, 0x7f, 0xd7, 0xd2, 0xd7, 0x7a,
+                0x35, 0x65, 0xf0, 0x0b, 0x4f, 0x9f, 0x2a, 0x33, 0xca, 0x0a, 0xef, 0xa6, 0x4c, 0xb8,
+            ]
+        );
+        let mut d256 = [0u8; SHA3_256_DIGEST_SIZE];
+        sha3_256(SAMPLE, &mut d256);
+        assert_eq!(
+            d256,
+            [
+                0xdb, 0x3b, 0xb0, 0xb8, 0x8d, 0x15, 0x78, 0xe5, 0x78, 0x76, 0x8e, 0x39, 0x7e, 0x89,
+                0x86, 0xb9, 0x14, 0x3a, 0x1e, 0xe7, 0x96, 0x7c, 0xf3, 0x25, 0x70, 0xbd, 0xc3, 0xa9,
+                0xae, 0x63, 0x71, 0x1d,
+            ]
+        );
+        let mut d384 = [0u8; SHA3_384_DIGEST_SIZE];
+        sha3_384(SAMPLE, &mut d384);
+        assert_eq!(
+            d384,
+            [
+                0x2d, 0x4b, 0x29, 0x85, 0x19, 0x94, 0xaa, 0x31, 0x9b, 0x04, 0x9d, 0x6e, 0x79, 0x66,
+                0xc7, 0x56, 0x8a, 0x2e, 0x99, 0x84, 0x06, 0xcf, 0x10, 0x2d, 0xec, 0xf0, 0x03, 0x04,
+                0x1f, 0xd5, 0x99, 0x63, 0x2f, 0xc3, 0x2b, 0x0d, 0xd9, 0x45, 0xf7, 0xbb, 0x0a, 0xc3,
+                0x46, 0xab, 0xfe, 0x4d, 0x94, 0xc2,
+            ]
+        );
+        let mut d512 = [0u8; SHA3_512_DIGEST_SIZE];
+        sha3_512(SAMPLE, &mut d512);
+        assert_eq!(
+            d512,
+            [
+                0xdd, 0x71, 0x3b, 0x44, 0xb6, 0x6c, 0xd7, 0x78, 0xe7, 0x93, 0xa1, 0x4c, 0xd7, 0x24,
+                0x16, 0xf1, 0xfd, 0xa2, 0x82, 0x4e, 0xed, 0x59, 0xe9, 0x83, 0x15, 0x38, 0x89, 0x7d,
+                0x39, 0x17, 0x0c, 0xb2, 0xcf, 0x12, 0x80, 0x78, 0xa1, 0x78, 0x41, 0xeb, 0xed, 0x21,
+                0x4c, 0xa4, 0x4a, 0x5f, 0x30, 0x1a, 0x70, 0x98, 0x4f, 0x14, 0xa2, 0xd1, 0x64, 0x1b,
+                0xc2, 0x0a, 0xff, 0x3b, 0xe8, 0x26, 0x41, 0x8f,
+            ]
+        );
+
+        let fips = b"fips test data\0\0";
+        sha3_256(fips, &mut d256);
+        assert_eq!(
+            d256,
+            [
+                0x77, 0xc4, 0x8b, 0x69, 0x70, 0x5f, 0x0a, 0xb1, 0xb1, 0xa5, 0x82, 0x0a, 0x22, 0x2b,
+                0x49, 0x31, 0xba, 0x9b, 0xb6, 0xaa, 0x32, 0xa7, 0x97, 0x00, 0x98, 0xdb, 0xff, 0xe7,
+                0xc6, 0xde, 0xb5, 0x82,
+            ]
+        );
+    }
+
+    #[test]
+    fn shake_matches_linux_kunit_and_nist() {
+        let mut s128 = [0u8; 16];
+        shake128(SAMPLE, &mut s128);
+        assert_eq!(
+            s128,
+            [
+                0x41, 0xd6, 0xb8, 0x9c, 0xf8, 0xe8, 0x54, 0xf2, 0x5c, 0xde, 0x51, 0x12, 0xaf, 0x9e,
+                0x0d, 0x91,
+            ]
+        );
+        let mut s256 = [0u8; 32];
+        shake256(SAMPLE, &mut s256);
+        assert_eq!(
+            s256,
+            [
+                0xab, 0x06, 0xd4, 0xf9, 0x8b, 0xfd, 0xb2, 0xc4, 0xfe, 0xf1, 0xcc, 0xe2, 0x40, 0x45,
+                0xdd, 0x15, 0xcb, 0xdd, 0x02, 0x8d, 0xb7, 0x9f, 0x1e, 0x67, 0xd6, 0x7f, 0x98, 0x5e,
+                0x1b, 0x19, 0xf8, 0x01,
+            ]
+        );
+        shake128(&[], &mut s128);
+        assert_eq!(
+            s128,
+            [
+                0x7f, 0x9c, 0x2b, 0xa4, 0xe8, 0x8f, 0x82, 0x7d, 0x61, 0x60, 0x45, 0x50, 0x76, 0x05,
+                0x85, 0x3e,
+            ]
+        );
+        shake256(&[], &mut s256);
+        assert_eq!(
+            s256,
+            [
+                0x46, 0xb9, 0xdd, 0x2b, 0x0b, 0xa8, 0x8d, 0x13, 0x23, 0x3b, 0x3f, 0xeb, 0x74, 0x3e,
+                0xeb, 0x24, 0x3f, 0xcd, 0x52, 0xea, 0x62, 0xb8, 0x1b, 0x82, 0xb5, 0x0c, 0x27, 0x64,
+                0x6e, 0xd5, 0x76, 0x2f,
+            ]
+        );
+
+        let mut ctx = shake128_init();
+        shake_update(&mut ctx, SAMPLE);
+        let mut first = [0u8; 8];
+        let mut second = [0u8; 8];
+        shake_squeeze(&mut ctx, &mut first);
+        shake_squeeze(&mut ctx, &mut second);
+        let mut joined = [0u8; 16];
+        joined[..8].copy_from_slice(&first);
+        joined[8..].copy_from_slice(&second);
+        shake128(SAMPLE, &mut s128);
+        assert_eq!(joined, s128);
+    }
+
+    #[test]
+    fn sha3_incremental_matches_oneshot() {
+        let mut data = [0u8; 200];
+        rand_bytes_seeded_from_len(&mut data);
+        let mut oneshot = [0u8; SHA3_256_DIGEST_SIZE];
+        sha3_256(&data, &mut oneshot);
+        let mut ctx = sha3_256_init();
+        sha3_update(&mut ctx, &data[..17]);
+        sha3_update(&mut ctx, &data[17..140]);
+        sha3_update(&mut ctx, &data[140..]);
+        let mut streamed = [0u8; SHA3_256_DIGEST_SIZE];
+        sha3_final(&mut ctx, &mut streamed);
+        assert_eq!(streamed, oneshot);
+    }
+}
