@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`.
 
 ## Components & Boundaries
 
@@ -26,7 +26,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | Maple tree | [`src/maple.rs`](../src/maple.rs) | Inclusive range store, load, insert, erase, gap allocation, walk, destroy, and dup |
 | IDA | [`src/ida.rs`](../src/ida.rs) | Linux `ida_alloc_range` / `ida_free` on a bitmap |
 | String helpers | [`src/string.rs`](../src/string.rs) | Linux string ops plus helpers through `memcpy_and_pad` |
-| Cmdline parse | [`src/cmdline.rs`](../src/cmdline.rs) | Linux `memparse` with size suffixes |
+| Cmdline parse | [`src/cmdline.rs`](../src/cmdline.rs) | Linux `memparse` and `get_option` |
 
 ## Key Invariants & Contracts
 
@@ -55,6 +55,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 23. `strreplace` rewrites matching bytes until the first NUL.
 24. `memcpy_and_pad` copies `count` bytes and pads any remaining `dest` bytes.
 25. `memparse` applies a size suffix after a base-0 integer and saturates on overflow.
+26. `get_option` returns 0, 1, 2, or 3 for no integer, integer, comma, or hyphen.
 
 ## External Integrations & Data Stores
 

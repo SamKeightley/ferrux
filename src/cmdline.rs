@@ -3,6 +3,7 @@
 //!
 //! `memparse` uses `simple_strtoull` with base 0, then applies a K/M/G/T/P/E
 //! suffix. Overflow saturates to `u64::MAX` and still consumes a valid suffix.
+//! `get_option` parses one integer and reports a trailing comma or hyphen.
 
 /// Linux `memparse`. Returns the parsed value and the index after the parse.
 #[must_use]
@@ -17,6 +18,46 @@ pub fn memparse(s: &[u8]) -> (u64, usize) {
         end += 1;
     }
     (ret, end)
+}
+
+/// Linux `get_option`.
+///
+/// Returns `0` when no integer is present, `1` for an integer, `2` when a
+/// comma follows and is consumed, and `3` when a hyphen follows.
+pub fn get_option(s: &[u8], index: &mut usize, pint: Option<&mut i32>) -> i32 {
+    if *index >= s.len() || s[*index] == 0 {
+        return 0;
+    }
+    let mut cur = *index;
+    let negative = s[cur] == b'-';
+    if negative {
+        cur += 1;
+    }
+    let (parsed, consumed) = if cur < s.len() {
+        simple_strtoull(&s[cur..])
+    } else {
+        (0, 0)
+    };
+    *index = cur + consumed;
+    let value = if negative {
+        (parsed as i32).wrapping_neg()
+    } else {
+        parsed as i32
+    };
+    if let Some(out) = pint {
+        *out = value;
+    }
+    if consumed == 0 {
+        return 0;
+    }
+    match byte_at(s, *index) {
+        b',' => {
+            *index += 1;
+            2
+        }
+        b'-' => 3,
+        _ => 1,
+    }
 }
 
 fn suffix_shift(c: u8) -> u32 {
@@ -121,5 +162,41 @@ mod tests {
         assert_eq!(memparse(b"1KB\0"), (1024, 2));
         assert_eq!(memparse(b"16E\0"), (u64::MAX, 3));
         assert_eq!(memparse(b"0x\0"), (0, 1));
+    }
+
+    #[test]
+    fn get_option_reports_comma_and_range() {
+        let mut index = 0;
+        let mut value = 0;
+        assert_eq!(get_option(b"42\0", &mut index, Some(&mut value)), 1);
+        assert_eq!(value, 42);
+        assert_eq!(index, 2);
+
+        index = 0;
+        assert_eq!(get_option(b"42,7\0", &mut index, Some(&mut value)), 2);
+        assert_eq!(value, 42);
+        assert_eq!(index, 3);
+
+        index = 0;
+        assert_eq!(get_option(b"1-5\0", &mut index, Some(&mut value)), 3);
+        assert_eq!(value, 1);
+        assert_eq!(index, 1);
+
+        index = 0;
+        assert_eq!(get_option(b"-8\0", &mut index, Some(&mut value)), 1);
+        assert_eq!(value, -8);
+
+        index = 0;
+        assert_eq!(get_option(b"\0", &mut index, Some(&mut value)), 0);
+        index = 0;
+        assert_eq!(get_option(b"abc\0", &mut index, Some(&mut value)), 0);
+        index = 0;
+        assert_eq!(get_option(b"-\0", &mut index, Some(&mut value)), 0);
+        assert_eq!(index, 1);
+
+        index = 0;
+        assert_eq!(get_option(b"0x10,\0", &mut index, Some(&mut value)), 2);
+        assert_eq!(value, 16);
+        assert_eq!(get_option(b"9\0", &mut 0, None), 1);
     }
 }

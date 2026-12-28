@@ -4,7 +4,7 @@
 //! Slice 1 covers errno, bits, and bitmaps. Slice 2 adds list heads, rbtrees,
 //! and cpumasks. Slice 3 adds hash lists and XArray-style sparse maps.
 //! Slice 4 adds lockless-style lists and heapsort. Slice 5 adds IDR allocation
-//! and `xa_alloc` on XArray. Slice 6 adds a bounded maple-tree range map. Slice 7 adds maple gap allocation. Slice 8 adds maple cyclic allocation. Slice 9 adds IDA bitmaps. Slice 10 adds `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`.
+//! and `xa_alloc` on XArray. Slice 6 adds a bounded maple-tree range map. Slice 7 adds maple gap allocation. Slice 8 adds maple cyclic allocation. Slice 9 adds IDA bitmaps. Slice 10 adds `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`.
 
 #![no_std]
 #![forbid(unsafe_code)]
