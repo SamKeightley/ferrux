@@ -1,5 +1,5 @@
 # Thin interlinked repository manifest (< 5 KB; zero vendored scripts)
-version = "21.2.0"
+version = "21.3.0"
 packs = ["rust"]
 domains = ["systems-and-hardware","concurrency-and-resilience","testing-architecture","architecture-health"]
 

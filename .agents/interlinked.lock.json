@@ -6,11 +6,16 @@
     "architecture-health"
   ],
   "engine": "native",
-  "interlinkedVersion": "21.2.0",
+  "interlinkedCommit": "85ffc604f598b60c2d766646404b55ddcefa04cc",
+  "interlinkedVersion": "21.3.0",
   "managedFiles": {
     ".agents/INDEX.md": {
       "sha256": "a00c3a46bbc520218361e4b942873c6846a5ec20ac15c46d6f40ebf8aa7edd2d",
       "source": "templates/core/.agents/INDEX.md"
+    },
+    ".agents/fitness.json": {
+      "sha256": "bd8485018d096c68f3a37caa1147d738c749597aaa5114e9e981e13b18aa291d",
+      "source": "templates/core/.agents/fitness.json"
     },
     ".agents/hooks.json": {
       "sha256": "014e199de9c71cb7c2711d701f8801ee4fca08d88755d38334db73a23c95a049",
@@ -187,6 +192,5 @@
   ],
   "posture": "standard",
   "preset": null,
-  "schemaVersion": "1.0.0",
-  "interlinkedCommit": "34b362a9d12e27473a78c195017022db93d55227"
+  "schemaVersion": "1.0.0"
 }
