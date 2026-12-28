@@ -51,7 +51,7 @@
 | IDR allocator on XArray | [`src/idr.rs`](./src/idr.rs) |
 | Maple-tree range store/load/erase/alloc | [`src/maple.rs`](./src/maple.rs) |
 | IDA bitmap allocator | [`src/ida.rs`](./src/ida.rs) |
-| String helpers, cmdline, kstrtox, hex | [`src/string.rs`](./src/string.rs) · [`src/cmdline.rs`](./src/cmdline.rs) · [`src/kstrtox.rs`](./src/kstrtox.rs) · [`src/hex.rs`](./src/hex.rs) |
+| String, cmdline, kstrtox, hex, UUID | [`src/string.rs`](./src/string.rs) · [`src/cmdline.rs`](./src/cmdline.rs) · [`src/kstrtox.rs`](./src/kstrtox.rs) · [`src/hex.rs`](./src/hex.rs) · [`src/uuid.rs`](./src/uuid.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
