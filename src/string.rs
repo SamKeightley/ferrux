@@ -23,6 +23,14 @@ fn ascii_tolower(c: u8) -> u8 {
     }
 }
 
+fn ascii_toupper(c: u8) -> u8 {
+    if c.is_ascii_lowercase() {
+        c - (b'a' - b'A')
+    } else {
+        c
+    }
+}
+
 /// Linux `isspace`. Matches `lib/ctype.c`: tab through CR, space, and `0xA0`.
 #[must_use]
 pub fn isspace(c: u8) -> bool {
@@ -768,6 +776,55 @@ pub const STRING_UNITS_NO_SPACE: u32 = 1 << 30;
 /// Linux `STRING_UNITS_NO_BYTES`.
 pub const STRING_UNITS_NO_BYTES: u32 = 1 << 31;
 
+/// Linux `string_upper`.
+///
+/// Copies `src` into `dst`, converting ASCII lowercase to uppercase, including
+/// the terminating NUL. A short destination returns `EINVAL`.
+pub fn string_upper(dst: &mut [u8], src: &[u8]) -> Result<usize, Errno> {
+    string_case(dst, src, ascii_toupper)
+}
+
+/// Linux `string_lower`.
+///
+/// Copies `src` into `dst`, converting ASCII uppercase to lowercase, including
+/// the terminating NUL. A short destination returns `EINVAL`.
+pub fn string_lower(dst: &mut [u8], src: &[u8]) -> Result<usize, Errno> {
+    string_case(dst, src, ascii_tolower)
+}
+
+/// In-place Linux `string_upper`.
+pub fn string_upper_inplace(s: &mut [u8]) {
+    string_case_inplace(s, ascii_toupper);
+}
+
+/// In-place Linux `string_lower`.
+pub fn string_lower_inplace(s: &mut [u8]) {
+    string_case_inplace(s, ascii_tolower);
+}
+
+fn string_case(dst: &mut [u8], src: &[u8], map: fn(u8) -> u8) -> Result<usize, Errno> {
+    let n = c_len(src);
+    if dst.len() < n + 1 {
+        return Err(Errno::Inval);
+    }
+    let mut i = 0usize;
+    while i < n {
+        dst[i] = map(src[i]);
+        i += 1;
+    }
+    dst[n] = 0;
+    Ok(n)
+}
+
+fn string_case_inplace(s: &mut [u8], map: fn(u8) -> u8) {
+    let n = c_len(s);
+    let mut i = 0usize;
+    while i < n {
+        s[i] = map(s[i]);
+        i += 1;
+    }
+}
+
 /// Linux `string_get_size`.
 ///
 /// Formats `size * blk_size` to three significant figures. The buffer is always
@@ -1316,5 +1373,36 @@ mod tests {
         let n = string_get_size(1024, 1, STRING_UNITS_2, &mut tiny);
         assert_eq!(n, 8);
         assert_eq!(&tiny, b"1.0\0");
+    }
+
+    #[test]
+    fn string_upper_and_lower_match_linux() {
+        let mut dst = [0u8; 32];
+        let n = string_upper(&mut dst, b"abcdefgh1234567890test").unwrap();
+        assert_eq!(n, 22);
+        assert_eq!(&dst[..n + 1], b"ABCDEFGH1234567890TEST\0");
+
+        let n = string_upper(&mut dst, b"abCdeFgH1234567890TesT").unwrap();
+        assert_eq!(&dst[..n + 1], b"ABCDEFGH1234567890TEST\0");
+
+        let n = string_lower(&mut dst, b"ABCDEFGH1234567890TEST").unwrap();
+        assert_eq!(&dst[..n + 1], b"abcdefgh1234567890test\0");
+
+        let n = string_lower(&mut dst, b"abCdeFgH1234567890TesT").unwrap();
+        assert_eq!(&dst[..n + 1], b"abcdefgh1234567890test\0");
+
+        let mut mixed = *b"AbC\0zz";
+        string_upper_inplace(&mut mixed);
+        assert_eq!(&mixed, b"ABC\0zz");
+        string_lower_inplace(&mut mixed);
+        assert_eq!(&mixed, b"abc\0zz");
+
+        let mut high = [0x80, b'a', 0];
+        string_upper_inplace(&mut high);
+        assert_eq!(&high, &[0x80, b'A', 0]);
+
+        let mut tiny = [0u8; 2];
+        assert_eq!(string_upper(&mut tiny, b"ab"), Err(Errno::Inval));
+        assert_eq!(string_lower(&mut tiny, b"AB"), Err(Errno::Inval));
     }
 }
