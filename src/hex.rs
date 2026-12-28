@@ -5,6 +5,8 @@
 //! returns `EINVAL`. Linux returns `-1` for the same case.
 //! `hex2bin` writes `count` bytes from `2 * count` hex digits. Extra source
 //! bytes are ignored. A short buffer or a bad digit returns `EINVAL`.
+//! `bin2hex` writes lowercase hex and does not add a trailing NUL. It returns
+//! the index after the last written digit.
 
 use crate::errno::Errno;
 
@@ -35,6 +37,27 @@ pub fn hex2bin(dst: &mut [u8], src: &[u8], count: usize) -> Result<(), Errno> {
         i += 1;
     }
     Ok(())
+}
+
+const HEX_ASC: &[u8; 16] = b"0123456789abcdef";
+
+/// Linux `bin2hex`. Returns the index after the last written hex digit.
+pub fn bin2hex(dst: &mut [u8], src: &[u8], count: usize) -> Result<usize, Errno> {
+    if src.len() < count {
+        return Err(Errno::Inval);
+    }
+    let need = count.checked_mul(2).ok_or(Errno::Inval)?;
+    if dst.len() < need {
+        return Err(Errno::Inval);
+    }
+    let mut i = 0usize;
+    while i < count {
+        let byte = src[i];
+        dst[i * 2] = HEX_ASC[(byte >> 4) as usize];
+        dst[i * 2 + 1] = HEX_ASC[(byte & 0x0f) as usize];
+        i += 1;
+    }
+    Ok(need)
 }
 
 #[cfg(test)]
@@ -84,6 +107,31 @@ mod tests {
         let mut short_dst = [0u8; 1];
         assert_eq!(
             hex2bin(&mut short_dst, b"aabb", 2).unwrap_err(),
+            Errno::Inval
+        );
+    }
+
+    #[test]
+    fn bin2hex_writes_lowercase_without_nul() {
+        let mut out = [0xffu8; 7];
+        let end = bin2hex(&mut out, &[0x00, 0xab, 0xff], 3).unwrap();
+        assert_eq!(end, 6);
+        assert_eq!(&out[..6], b"00abff");
+        assert_eq!(out[6], 0xff);
+
+        let mut empty = [0xaau8; 1];
+        assert_eq!(bin2hex(&mut empty, &[], 0).unwrap(), 0);
+        assert_eq!(empty[0], 0xaa);
+
+        let mut short_dst = [0u8; 3];
+        assert_eq!(
+            bin2hex(&mut short_dst, &[0x11, 0x22], 2).unwrap_err(),
+            Errno::Inval
+        );
+
+        let mut short_src = [0u8; 4];
+        assert_eq!(
+            bin2hex(&mut short_src, &[0x11], 2).unwrap_err(),
             Errno::Inval
         );
     }
