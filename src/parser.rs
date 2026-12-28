@@ -6,8 +6,10 @@
 //! percent. Captured arguments are index ranges into the input slice. The
 //! table ends with a `pattern` of `None`, which always matches.
 //! `match_int` parses a captured substring with `simple_strtol` base 0.
+//! `match_uint` parses a captured substring with `kstrtouint` base 10.
 
 use crate::errno::Errno;
+use crate::kstrtox::kstrtouint;
 use crate::string::{strcmp, strlen, strncmp};
 
 /// Linux `MAX_OPT_ARGS`.
@@ -54,6 +56,18 @@ pub fn match_token(s: &[u8], table: &[MatchToken<'_>], args: &mut [Substring]) -
 /// number are ignored. A substring of 24 or more bytes returns `ERANGE`.
 pub fn match_int(s: &[u8], arg: Substring) -> Result<i32, Errno> {
     match_number(s, arg, 0)
+}
+
+/// Linux `match_uint`.
+///
+/// Parses `arg` from `s` with `kstrtouint` base 10. The whole substring must
+/// be a decimal integer. A substring of 24 or more bytes returns `ERANGE`.
+pub fn match_uint(s: &[u8], arg: Substring) -> Result<u32, Errno> {
+    let mut buf = [0u8; NUMBER_BUF_LEN];
+    if match_strlcpy(&mut buf, s, arg, NUMBER_BUF_LEN) >= NUMBER_BUF_LEN {
+        return Err(Errno::Range);
+    }
+    kstrtouint(&buf, 10)
 }
 
 fn match_number(s: &[u8], arg: Substring, base: u32) -> Result<i32, Errno> {
@@ -381,6 +395,59 @@ mod tests {
         let long = [b'1'; 24];
         assert_eq!(
             match_int(&long, Substring { from: 0, to: 24 }),
+            Err(Errno::Range)
+        );
+    }
+
+    #[test]
+    fn match_uint_parses_decimal_and_rejects_junk() {
+        let table = [
+            MatchToken {
+                token: 1,
+                pattern: Some(b"%u.%u.%u"),
+            },
+            MatchToken {
+                token: 0,
+                pattern: None,
+            },
+        ];
+        let mut args = [Substring::default(); MAX_OPT_ARGS];
+        let input = b"1.2.3";
+        assert_eq!(match_token(input, &table, &mut args), 1);
+        assert_eq!(match_uint(input, args[0]), Ok(1));
+        assert_eq!(match_uint(input, args[1]), Ok(2));
+        assert_eq!(match_uint(input, args[2]), Ok(3));
+
+        assert_eq!(match_uint(b"42", Substring { from: 0, to: 2 }), Ok(42));
+        assert_eq!(match_uint(b"+42", Substring { from: 0, to: 3 }), Ok(42));
+        assert_eq!(match_uint(b"010", Substring { from: 0, to: 3 }), Ok(10));
+        assert_eq!(
+            match_uint(b"0x10", Substring { from: 0, to: 4 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_uint(b"12abc", Substring { from: 0, to: 5 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_uint(b"-1", Substring { from: 0, to: 2 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_uint(b"", Substring { from: 0, to: 0 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_uint(b"4294967295", Substring { from: 0, to: 10 }),
+            Ok(u32::MAX)
+        );
+        assert_eq!(
+            match_uint(b"4294967296", Substring { from: 0, to: 10 }),
+            Err(Errno::Range)
+        );
+        let long = [b'1'; 24];
+        assert_eq!(
+            match_uint(&long, Substring { from: 0, to: 24 }),
             Err(Errno::Range)
         );
     }
