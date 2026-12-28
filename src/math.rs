@@ -10,6 +10,7 @@
 //! `intlog2` returns `log2(value) * 2^24` with the Linux lookup table.
 //! `intlog10` converts that result with `log10(2)`.
 //! `reciprocal_value` builds the multiplier used by `reciprocal_divide`.
+//! `reciprocal_value_adv` builds the advanced multiplier used by JIT divide.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -86,6 +87,91 @@ pub fn reciprocal_value(d: u32) -> ReciprocalValue {
 pub fn reciprocal_divide(a: u32, r: ReciprocalValue) -> u32 {
     let t = ((u64::from(a) * u64::from(r.m)) >> 32) as u32;
     (t + ((a - t) >> r.sh1)) >> r.sh2
+}
+
+/// Linux `struct reciprocal_value_adv`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReciprocalValueAdv {
+    /// Reciprocal multiplier.
+    pub m: u32,
+    /// Post shift.
+    pub sh: u8,
+    /// `ceil(log2(d))`.
+    pub exp: u8,
+    /// True when the untruncated multiplier does not fit in `u32`.
+    pub is_wide_m: bool,
+}
+
+/// Linux `reciprocal_value_adv`. `d == 0` returns a zeroed value.
+///
+/// Intermediate products use 128-bit arithmetic so `ceil(log2(d)) == 32`
+/// stays defined. Linux callers still special-case `d > 1 << 31`.
+#[must_use]
+pub fn reciprocal_value_adv(d: u32, prec: u8) -> ReciprocalValueAdv {
+    if d == 0 {
+        return ReciprocalValueAdv::default();
+    }
+    let l = fls(d - 1);
+    let mut post_shift = l;
+    let width = 32 + l;
+    let base = 1u128 << width;
+    let mut mlow = base / u128::from(d);
+    let extra = width.saturating_sub(u32::from(prec));
+    let mut mhigh = (base + (1u128 << extra)) / u128::from(d);
+
+    while post_shift > 0 {
+        let lo = mlow >> 1;
+        let hi = mhigh >> 1;
+        if lo >= hi {
+            break;
+        }
+        mlow = lo;
+        mhigh = hi;
+        post_shift -= 1;
+    }
+
+    ReciprocalValueAdv {
+        m: mhigh as u32,
+        sh: post_shift as u8,
+        exp: l as u8,
+        is_wide_m: mhigh > u128::from(u32::MAX),
+    }
+}
+
+/// Divide `n` by `d` with the Linux `reciprocal_value_adv` sequence.
+/// `d == 0` returns 0.
+#[must_use]
+pub fn reciprocal_divide_adv(n: u32, d: u32) -> u32 {
+    if d == 0 {
+        return 0;
+    }
+    if d >= (1 << 31) {
+        return u32::from(n >= d);
+    }
+
+    let mut rvalue = reciprocal_value_adv(d, 32);
+    let exp = rvalue.exp;
+    let pre_shift = if rvalue.is_wide_m && d & 1 == 0 {
+        let shift = fls(d.isolate_lowest_one()) - 1;
+        rvalue = reciprocal_value_adv(d >> shift, 32 - shift as u8);
+        shift
+    } else {
+        0
+    };
+
+    if d == 1u32 << exp {
+        n >> exp
+    } else if rvalue.is_wide_m {
+        let t = ((u64::from(n) * u64::from(rvalue.m)) >> 32) as u32;
+        let mut result = n.wrapping_sub(t);
+        result >>= 1;
+        result = result.wrapping_add(t);
+        result >> rvalue.sh.saturating_sub(1)
+    } else {
+        let mut result = if pre_shift != 0 { n >> pre_shift } else { n };
+        result = ((u64::from(result) * u64::from(rvalue.m)) >> 32) as u32;
+        result >> rvalue.sh
+    }
 }
 
 fn fls(x: u32) -> u32 {
@@ -328,6 +414,96 @@ mod tests {
             let r = reciprocal_value(d);
             for a in dividends {
                 assert_eq!(reciprocal_divide(a, r), a / d);
+            }
+        }
+    }
+
+    #[test]
+    fn reciprocal_value_adv_matches_linux_vectors() {
+        assert_eq!(reciprocal_value_adv(0, 32), ReciprocalValueAdv::default());
+        assert_eq!(
+            reciprocal_value_adv(1, 32),
+            ReciprocalValueAdv {
+                m: 1,
+                sh: 0,
+                exp: 0,
+                is_wide_m: true,
+            }
+        );
+        assert_eq!(
+            reciprocal_value_adv(3, 32),
+            ReciprocalValueAdv {
+                m: 2_863_311_531,
+                sh: 1,
+                exp: 2,
+                is_wide_m: false,
+            }
+        );
+        assert_eq!(
+            reciprocal_value_adv(7, 32),
+            ReciprocalValueAdv {
+                m: 613_566_757,
+                sh: 3,
+                exp: 3,
+                is_wide_m: true,
+            }
+        );
+        assert_eq!(
+            reciprocal_value_adv(10, 32),
+            ReciprocalValueAdv {
+                m: 3_435_973_837,
+                sh: 3,
+                exp: 4,
+                is_wide_m: false,
+            }
+        );
+        assert_eq!(
+            reciprocal_value_adv(0x8000_0000, 32),
+            ReciprocalValueAdv {
+                m: 1,
+                sh: 31,
+                exp: 31,
+                is_wide_m: true,
+            }
+        );
+        assert_eq!(
+            reciprocal_value_adv(0x8000_0001, 32),
+            ReciprocalValueAdv {
+                m: u32::MAX,
+                sh: 31,
+                exp: 32,
+                is_wide_m: false,
+            }
+        );
+    }
+
+    #[test]
+    fn reciprocal_divide_adv_matches_plain_division() {
+        assert_eq!(reciprocal_divide_adv(10, 0), 0);
+        let divisors = [
+            1u32,
+            2,
+            3,
+            5,
+            7,
+            10,
+            255,
+            256,
+            1000,
+            0x7fff_ffff,
+            0x8000_0000,
+            0x8000_0001,
+            u32::MAX,
+        ];
+        let dividends = [0u32, 1, 2, 3, 10, 255, 1000, 0x8000_0000, u32::MAX];
+        for d in divisors {
+            for n in dividends {
+                assert_eq!(reciprocal_divide_adv(n, d), n / d);
+            }
+        }
+        for d in 1u32..300 {
+            for n in [0u32, 1, 7, 255, 1000, u32::MAX] {
+                assert_eq!(reciprocal_divide_adv(n, d), n / d);
             }
         }
     }
