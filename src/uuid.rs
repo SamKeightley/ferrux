@@ -4,7 +4,8 @@
 //! `uuid_parse` accepts `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`. Only the first
 //! 36 characters are checked. Trailing bytes are ignored. A short or malformed
 //! string returns `EINVAL`. `guid_parse` uses the same string and stores the
-//! first three fields little-endian.
+//! first three fields little-endian. `guid_equal` and `uuid_equal` compare all
+//! 16 bytes.
 
 use crate::errno::Errno;
 use crate::hex::hex_to_bin;
@@ -44,6 +45,18 @@ pub fn uuid_parse(uuid: &[u8]) -> Result<[u8; 16], Errno> {
 /// Linux `guid_parse`.
 pub fn guid_parse(uuid: &[u8]) -> Result<[u8; 16], Errno> {
     parse_uuid(uuid, &GUID_INDEX)
+}
+
+/// Linux `guid_equal`.
+#[must_use]
+pub fn guid_equal(u1: &[u8; 16], u2: &[u8; 16]) -> bool {
+    u1 == u2
+}
+
+/// Linux `uuid_equal`.
+#[must_use]
+pub fn uuid_equal(u1: &[u8; 16], u2: &[u8; 16]) -> bool {
+    u1 == u2
 }
 
 fn parse_uuid(uuid: &[u8], index: &[usize; 16]) -> Result<[u8; 16], Errno> {
@@ -112,5 +125,17 @@ mod tests {
             Errno::Inval
         );
         assert_eq!(guid_parse(b"").unwrap_err(), Errno::Inval);
+    }
+
+    #[test]
+    fn guid_and_uuid_equal_compare_all_bytes() {
+        let a = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let mut b = a;
+        assert!(guid_equal(&a, &b));
+        assert!(uuid_equal(&a, &b));
+        b[15] = 0;
+        assert!(!guid_equal(&a, &b));
+        assert!(!uuid_equal(&a, &b));
+        assert!(guid_equal(&[0; 16], &[0; 16]));
     }
 }
