@@ -236,6 +236,8 @@ Slice 114 adds `util_macros`.
 
 Slice 115 adds `overflow`.
 
+Slice 116 adds `checksum`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
