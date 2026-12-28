@@ -176,6 +176,8 @@ Slice 84 adds `crc8`.
 
 Slice 85 adds `crc7_be`.
 
+Slice 86 adds `crc4`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
