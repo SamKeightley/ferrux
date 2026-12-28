@@ -51,7 +51,7 @@
 | IDR allocator on XArray | [`src/idr.rs`](./src/idr.rs) |
 | Maple-tree range store/load/erase/alloc | [`src/maple.rs`](./src/maple.rs) |
 | IDA bitmap allocator | [`src/ida.rs`](./src/ida.rs) |
-| String helpers, `memparse`, `get_option` | [`src/string.rs`](./src/string.rs) · [`src/cmdline.rs`](./src/cmdline.rs) |
+| String helpers, `memparse`, `get_option`, `get_options` | [`src/string.rs`](./src/string.rs) · [`src/cmdline.rs`](./src/cmdline.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -76,7 +76,7 @@
 - **Whitespace:** Linux `isspace` is tab–CR, space, and `0xA0`. `strim` writes a NUL over the first trailing space.
 - **sysfs_streq:** Strings match if they are equal, or if one has exactly one trailing newline.
 - **String match/copy:** `match_string` / `sysfs_match_string` stop at `None` and return `EINVAL` on a miss. `kbasename` is the index after the last `/`. `strreplace` stops at NUL. `memcpy_and_pad` pads leftover `dest` bytes.
-- **memparse / get_option:** `memparse` applies a `K/M/G/T/P/E` suffix and saturates on overflow. `get_option` returns 0/1/2/3 for none/int/comma/hyphen.
+- **memparse / get_option:** `memparse` applies a `K/M/G/T/P/E` suffix and saturates on overflow. `get_option` returns 0/1/2/3 for none/int/comma/hyphen. `get_options` stores the count in `ints[0]` and expands positive ranges.
 
 ## On-Demand Context Hub
 
