@@ -5,8 +5,10 @@
 //! suffix. Overflow saturates to `u64::MAX` and still consumes a valid suffix.
 //! `get_option` parses one integer and reports a trailing comma or hyphen.
 //! `get_options` expands comma lists and positive hyphen ranges into `ints`.
+//! `parse_option_str` finds a whole comma-separated option name.
 
 use crate::errno::Errno;
+use crate::string::{strlen, strncmp};
 
 /// Linux `memparse`. Returns the parsed value and the index after the parse.
 #[must_use]
@@ -113,6 +115,29 @@ pub fn get_options(s: &[u8], nints: usize, ints: &mut [i32]) -> Result<usize, Er
     }
     ints[0] = (i - 1) as i32;
     Ok(index)
+}
+
+/// Linux `parse_option_str`. True when `option` is a whole comma-separated token.
+#[must_use]
+pub fn parse_option_str(s: &[u8], option: &[u8]) -> bool {
+    let mut index = 0usize;
+    let opt_len = strlen(option);
+    while index < s.len() && s[index] != 0 {
+        if strncmp(&s[index..], option, opt_len) == 0 {
+            let after = index + opt_len;
+            let next = byte_at(s, after);
+            if next == 0 || next == b',' {
+                return true;
+            }
+        }
+        while index < s.len() && s[index] != 0 && s[index] != b',' {
+            index += 1;
+        }
+        if byte_at(s, index) == b',' {
+            index += 1;
+        }
+    }
+    false
 }
 
 fn get_range(s: &[u8], index: &mut usize, lower: i32, n: usize, out: Option<&mut [i32]>) -> i32 {
@@ -331,5 +356,16 @@ mod tests {
         assert_eq!(end, 3);
 
         assert_eq!(get_options(b"1\0", 1, &mut []).unwrap_err(), Errno::Inval);
+    }
+
+    #[test]
+    fn parse_option_str_matches_whole_tokens() {
+        assert!(parse_option_str(b"foo\0", b"foo\0"));
+        assert!(parse_option_str(b"bar,foo,baz\0", b"foo\0"));
+        assert!(parse_option_str(b"foo,bar\0", b"foo\0"));
+        assert!(!parse_option_str(b"foobar\0", b"foo\0"));
+        assert!(!parse_option_str(b"foo=bar\0", b"foo\0"));
+        assert!(!parse_option_str(b"bar\0", b"foo\0"));
+        assert!(!parse_option_str(b"\0", b"foo\0"));
     }
 }
