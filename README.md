@@ -12,6 +12,8 @@ Slice 2 adds index-linked `list_head` operations, a keyed red-black tree with Li
 
 Slice 3 adds `hlist` hash lists and an XArray-style sparse map with 64-slot radix nodes.
 
+Slice 4 adds newest-first `llist` operations and Linux-style in-place heapsort.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
