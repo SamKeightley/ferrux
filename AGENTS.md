@@ -52,7 +52,7 @@
 | Maple-tree range store/load/erase/alloc | [`src/maple.rs`](./src/maple.rs) |
 | IDA bitmap allocator | [`src/ida.rs`](./src/ida.rs) |
 | Linux `lib/string.c` helpers | [`src/string.rs`](./src/string.rs) |
-| `skip_spaces` / `strim` / `sysfs_streq` | [`src/string.rs`](./src/string.rs) |
+| `skip_spaces` / `strim` / `sysfs_streq` / `match_string` | [`src/string.rs`](./src/string.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -77,6 +77,7 @@
 - **C strings:** Slice helpers stop at the first NUL or the slice end. `sized_strscpy` returns `E2BIG` when truncated. Short copy buffers return `EINVAL`.
 - **Whitespace:** Linux `isspace` is tab–CR, space, and `0xA0`. `strim` writes a NUL over the first trailing space.
 - **sysfs_streq:** Strings match if they are equal, or if one has exactly one trailing newline.
+- **match_string:** Scan at most `n` entries and stop at the first `None`. A miss returns `EINVAL`.
 
 ## On-Demand Context Hub
 
