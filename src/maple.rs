@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Bounded maple-tree range map matching Linux `mtree_store` / `load` / `erase`.
 //!
-//! This slice stores non-overlapping inclusive ranges in a caller-owned arena.
-//! It does not implement RCU, gap allocation, or the full C node-type matrix.
+//! This slice stores non-overlapping inclusive ranges in a caller-owned arena
+//! and allocates the lowest or highest fitting gap. It does not implement RCU
+//! or the full C node-type matrix.
 
 use crate::errno::Errno;
 
@@ -28,6 +29,10 @@ impl<T> MapleRange<T> {
     fn occupied(&self) -> bool {
         self.value.is_some()
     }
+}
+
+fn gap_last(start: u64, size: u64) -> Option<u64> {
+    start.checked_add(size)?.checked_sub(1)
 }
 
 /// Maple tree over a caller-owned range arena.
@@ -90,6 +95,58 @@ impl<'a, T: Clone> MapleTree<'a, T> {
         self.insert_occupied(first, last, entry)
     }
 
+    /// Linux `mas_empty_area`: lowest start in `[min, max]` that fits `size`.
+    pub fn empty_area(&self, min: u64, max: u64, size: u64) -> Result<u64, Errno> {
+        Self::check_gap_args(min, max, size)?;
+        let mut start = min;
+        loop {
+            let last = gap_last(start, size).ok_or(Errno::Busy)?;
+            if last > max {
+                return Err(Errno::Busy);
+            }
+            match self.overlap_end(start, last) {
+                None => return Ok(start),
+                Some(end) => {
+                    start = end.checked_add(1).ok_or(Errno::Busy)?;
+                }
+            }
+        }
+    }
+
+    /// Linux `mas_empty_area_rev`: highest start in `[min, max]` that fits `size`.
+    pub fn empty_area_rev(&self, min: u64, max: u64, size: u64) -> Result<u64, Errno> {
+        Self::check_gap_args(min, max, size)?;
+        let mut last = max;
+        loop {
+            let start = last.checked_sub(size - 1).ok_or(Errno::Busy)?;
+            if start < min {
+                return Err(Errno::Busy);
+            }
+            match self.overlap_start(start, last) {
+                None => return Ok(start),
+                Some(begin) => {
+                    last = begin.checked_sub(1).ok_or(Errno::Busy)?;
+                }
+            }
+        }
+    }
+
+    /// Linux `mtree_alloc_range`: store `entry` in the lowest fitting gap.
+    pub fn alloc_range(&mut self, entry: T, size: u64, min: u64, max: u64) -> Result<u64, Errno> {
+        let start = self.empty_area(min, max, size)?;
+        let last = gap_last(start, size).ok_or(Errno::Busy)?;
+        self.insert_range(start, last, entry)?;
+        Ok(start)
+    }
+
+    /// Linux `mtree_alloc_rrange`: store `entry` in the highest fitting gap.
+    pub fn alloc_rrange(&mut self, entry: T, size: u64, min: u64, max: u64) -> Result<u64, Errno> {
+        let start = self.empty_area_rev(min, max, size)?;
+        let last = gap_last(start, size).ok_or(Errno::Busy)?;
+        self.insert_range(start, last, entry)?;
+        Ok(start)
+    }
+
     /// Linux `mtree_erase`: remove the whole range containing `index`.
     pub fn erase(&mut self, index: u64) -> Option<T> {
         for range in self.ranges.iter_mut() {
@@ -98,6 +155,34 @@ impl<'a, T: Clone> MapleTree<'a, T> {
             }
         }
         None
+    }
+
+    fn check_gap_args(min: u64, max: u64, size: u64) -> Result<(), Errno> {
+        if min > max || size == 0 || max - min < size - 1 {
+            Err(Errno::Inval)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn overlap_end(&self, first: u64, last: u64) -> Option<u64> {
+        self.ranges.iter().fold(None, |acc, range| {
+            if range.occupied() && range.first <= last && first <= range.last {
+                Some(acc.map_or(range.last, |end| end.max(range.last)))
+            } else {
+                acc
+            }
+        })
+    }
+
+    fn overlap_start(&self, first: u64, last: u64) -> Option<u64> {
+        self.ranges.iter().fold(None, |acc, range| {
+            if range.occupied() && range.first <= last && first <= range.last {
+                Some(acc.map_or(range.first, |begin| begin.min(range.first)))
+            } else {
+                acc
+            }
+        })
     }
 
     fn overlaps(&self, first: u64, last: u64) -> bool {
@@ -205,5 +290,24 @@ mod tests {
         let mut tree = MapleTree::new(&mut slots);
         tree.store_range(0, 1, 1).unwrap();
         assert_eq!(tree.store_range(4, 5, 2).unwrap_err(), Errno::Nomem);
+    }
+
+    #[test]
+    fn alloc_range_picks_lowest_and_highest_gaps() {
+        let mut slots = arena();
+        let mut tree = MapleTree::new(&mut slots);
+        tree.store_range(0, 2, 1).unwrap();
+        tree.store_range(6, 7, 2).unwrap();
+        assert_eq!(tree.empty_area(0, 10, 2).unwrap(), 3);
+        assert_eq!(tree.alloc_range(3, 2, 0, 10).unwrap(), 3);
+        assert_eq!(tree.load(3), Some(&3));
+        assert_eq!(tree.load(4), Some(&3));
+        assert_eq!(tree.empty_area_rev(0, 10, 2).unwrap(), 9);
+        assert_eq!(tree.alloc_rrange(4, 2, 0, 10).unwrap(), 9);
+        assert_eq!(tree.load(9), Some(&4));
+        assert_eq!(tree.load(10), Some(&4));
+        assert_eq!(tree.alloc_range(5, 3, 0, 10).unwrap_err(), Errno::Busy);
+        assert_eq!(tree.empty_area(5, 4, 1).unwrap_err(), Errno::Inval);
+        assert_eq!(tree.empty_area(0, 10, 0).unwrap_err(), Errno::Inval);
     }
 }
