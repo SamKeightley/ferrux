@@ -86,6 +86,8 @@ Slice 39 adds `uuid_parse`.
 
 Slice 40 adds `guid_parse`.
 
+Slice 41 adds `guid_equal` and `uuid_equal`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
