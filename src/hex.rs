@@ -10,6 +10,8 @@
 //! `hex_dump_to_buffer` formats one line of hex plus optional ASCII. Group
 //! sizes 2, 4, and 8 use little-endian words. Truncation still returns the
 //! length that a full buffer would have held, excluding the NUL.
+//! `mac_pton` parses `xx:xx:xx:xx:xx:xx`. Trailing bytes after those 17
+//! characters are ignored. A short or malformed string returns `EINVAL`.
 
 use crate::errno::Errno;
 
@@ -231,6 +233,35 @@ fn is_ascii_print(ch: u8) -> bool {
     (0x20..=0x7e).contains(&ch)
 }
 
+const ETH_ALEN: usize = 6;
+const MAC_ADDR_STR_LEN: usize = 3 * ETH_ALEN - 1;
+
+/// Linux `mac_pton`.
+pub fn mac_pton(s: &[u8]) -> Result<[u8; ETH_ALEN], Errno> {
+    if crate::string::strnlen(s, MAC_ADDR_STR_LEN) < MAC_ADDR_STR_LEN {
+        return Err(Errno::Inval);
+    }
+    let mut i = 0usize;
+    while i < ETH_ALEN {
+        if hex_to_bin(s[i * 3]).is_err() || hex_to_bin(s[i * 3 + 1]).is_err() {
+            return Err(Errno::Inval);
+        }
+        if i != ETH_ALEN - 1 && s[i * 3 + 2] != b':' {
+            return Err(Errno::Inval);
+        }
+        i += 1;
+    }
+    let mut mac = [0u8; ETH_ALEN];
+    i = 0;
+    while i < ETH_ALEN {
+        let hi = hex_to_bin(s[i * 3])?;
+        let lo = hex_to_bin(s[i * 3 + 1])?;
+        mac[i] = (hi << 4) | lo;
+        i += 1;
+    }
+    Ok(mac)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +373,25 @@ mod tests {
         let mut empty = [0xffu8; 4];
         assert_eq!(hex_dump_to_buffer(&data, 0, 16, 1, &mut empty, 4, true), 0);
         assert_eq!(empty[0], 0);
+    }
+
+    #[test]
+    fn mac_pton_parses_colon_separated_hex() {
+        assert_eq!(
+            mac_pton(b"00:11:22:33:44:55\0").unwrap(),
+            [0x00, 0x11, 0x22, 0x33, 0x44, 0x55]
+        );
+        assert_eq!(
+            mac_pton(b"aa:BB:cc:DD:ee:FF").unwrap(),
+            [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]
+        );
+        assert_eq!(
+            mac_pton(b"00:11:22:33:44:55xyz").unwrap(),
+            [0x00, 0x11, 0x22, 0x33, 0x44, 0x55]
+        );
+        assert_eq!(mac_pton(b"00:11:22:33:44:5\0").unwrap_err(), Errno::Inval);
+        assert_eq!(mac_pton(b"00-11-22-33-44-55\0").unwrap_err(), Errno::Inval);
+        assert_eq!(mac_pton(b"00:11:22:33:44:5g\0").unwrap_err(), Errno::Inval);
+        assert_eq!(mac_pton(b"\0").unwrap_err(), Errno::Inval);
     }
 }
