@@ -1,0 +1,23 @@
+# rlinux-nrp
+
+Native `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency Rust port of the Linux kernel.
+
+This is a rewrite of kernel semantics in safe Rust. It is not a Rust-for-Linux binding layer and it does not vendor the C tree.
+
+## Status
+
+Slice 1 is in tree: Linux generic and kernel-internal `errno` values, 64-bit `bits` helpers, and a host-testable `bitmap` / `find_bit` core matching Linux `lib/bitmap.c` last-word don't-care rules.
+
+Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
+
+## Build and test
+
+```text
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+## License
+
+GPL-2.0-only. See [`LICENSE`](./LICENSE).
