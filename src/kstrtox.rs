@@ -3,9 +3,10 @@
 //!
 //! `kstrtoull` accepts an optional leading `+`, an optional trailing newline,
 //! and base 0 autodetection. `kstrtoll` also accepts a leading `-`.
-//! `kstrtouint` and `kstrtoint` reuse those parsers, then reject values that
-//! do not fit in 32 bits. Overflow returns `ERANGE`. Parse errors return
-//! `EINVAL`. The result is written only on success.
+//! `kstrtouint`/`kstrtoint` and `kstrtou16`/`kstrtos16` reuse those parsers,
+//! then reject values that do not fit in 32 or 16 bits. Overflow returns
+//! `ERANGE`. Parse errors return `EINVAL`. The result is written only on
+//! success.
 
 use crate::errno::Errno;
 
@@ -52,6 +53,24 @@ pub fn kstrtoint(s: &[u8], base: u32) -> Result<i32, Errno> {
         return Err(Errno::Range);
     }
     Ok(tmp as i32)
+}
+
+/// Linux `kstrtou16`.
+pub fn kstrtou16(s: &[u8], base: u32) -> Result<u16, Errno> {
+    let tmp = kstrtoull(s, base)?;
+    if tmp > u64::from(u16::MAX) {
+        return Err(Errno::Range);
+    }
+    Ok(tmp as u16)
+}
+
+/// Linux `kstrtos16`.
+pub fn kstrtos16(s: &[u8], base: u32) -> Result<i16, Errno> {
+    let tmp = kstrtoll(s, base)?;
+    if tmp < i64::from(i16::MIN) || tmp > i64::from(i16::MAX) {
+        return Err(Errno::Range);
+    }
+    Ok(tmp as i16)
 }
 
 fn parse_u64(s: &[u8], mut base: u32) -> Result<u64, Errno> {
@@ -186,5 +205,20 @@ mod tests {
         assert_eq!(kstrtoint(b"2147483648\0", 10).unwrap_err(), Errno::Range);
         assert_eq!(kstrtoint(b"-2147483649\0", 10).unwrap_err(), Errno::Range);
         assert_eq!(kstrtoint(b"12x\0", 10).unwrap_err(), Errno::Inval);
+    }
+
+    #[test]
+    fn kstrto16_rejects_values_outside_16_bits() {
+        assert_eq!(kstrtou16(b"65535\0", 10).unwrap(), u16::MAX);
+        assert_eq!(kstrtou16(b"+42\n\0", 10).unwrap(), 42);
+        assert_eq!(kstrtou16(b"0xffff\0", 0).unwrap(), u16::MAX);
+        assert_eq!(kstrtou16(b"65536\0", 10).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtou16(b"-1\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtos16(b"32767\0", 10).unwrap(), i16::MAX);
+        assert_eq!(kstrtos16(b"-32768\0", 10).unwrap(), i16::MIN);
+        assert_eq!(kstrtos16(b"-42\0", 10).unwrap(), -42);
+        assert_eq!(kstrtos16(b"32768\0", 10).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtos16(b"-32769\0", 10).unwrap_err(), Errno::Range);
+        assert_eq!(kstrtos16(b"12x\0", 10).unwrap_err(), Errno::Inval);
     }
 }
