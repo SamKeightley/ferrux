@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! LZ4 safe decompression matching Linux `lib/lz4/lz4_decompress.c`.
+//! LZ4 compression and safe decompression matching Linux `lib/lz4`.
 //!
 //! `LZ4_decompress_safe` returns the number of bytes written, or a negative
-//! value on error. Match copies walk forward one byte at a time so overlapping
-//! offsets work.
+//! value on error. `LZ4_compress_default` returns the compressed size, or 0
+//! when the output buffer is too small. Match copies walk forward one byte at
+//! a time so overlapping offsets work.
 
 const MINMATCH: usize = 4;
 const LASTLITERALS: usize = 5;
@@ -173,6 +174,349 @@ pub fn lz4_decompress_safe_partial(src: &[u8], dst: &mut [u8], target_output_siz
     decompress(src, &mut dst[..capacity], true)
 }
 
+/// Linux `LZ4_MEMORY_USAGE`.
+pub const LZ4_MEMORY_USAGE: usize = 14;
+/// Linux `LZ4_HASHLOG`.
+pub const LZ4_HASHLOG: usize = LZ4_MEMORY_USAGE - 2;
+/// Linux `LZ4_HASH_SIZE_U32`.
+pub const LZ4_HASH_SIZE_U32: usize = 1 << LZ4_HASHLOG;
+/// Linux `LZ4_MAX_INPUT_SIZE`.
+pub const LZ4_MAX_INPUT_SIZE: usize = 0x7e00_0000;
+/// Linux `LZ4_ACCELERATION_DEFAULT`.
+pub const LZ4_ACCELERATION_DEFAULT: i32 = 1;
+
+const LZ4_MIN_LENGTH: usize = MFLIMIT + 1;
+const LZ4_64K_LIMIT: usize = (64 * 1024) + (MFLIMIT - 1);
+const LZ4_SKIPTRIGGER: u32 = 6;
+const MAX_DISTANCE: usize = 65535;
+const HASH_U16_LEN: usize = 1 << (LZ4_HASHLOG + 1);
+
+/// Linux `LZ4_compressBound`.
+pub fn lz4_compress_bound(input_size: usize) -> usize {
+    if input_size > LZ4_MAX_INPUT_SIZE {
+        0
+    } else {
+        input_size + (input_size / 255) + 16
+    }
+}
+
+fn read32(src: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([src[at], src[at + 1], src[at + 2], src[at + 3]])
+}
+
+fn hash4(sequence: u32, by_u16: bool) -> usize {
+    let shift = if by_u16 {
+        (MINMATCH * 8) - (LZ4_HASHLOG + 1)
+    } else {
+        (MINMATCH * 8) - LZ4_HASHLOG
+    };
+    (sequence.wrapping_mul(2_654_435_761) >> shift) as usize
+}
+
+fn hash5(sequence: u64) -> usize {
+    let hash_log = LZ4_HASHLOG;
+    ((sequence << 24).wrapping_mul(889_523_592_379) >> (64 - hash_log)) as usize
+}
+
+fn hash_position(src: &[u8], at: usize, by_u16: bool) -> usize {
+    if !by_u16 && at + 8 <= src.len() {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&src[at..at + 8]);
+        hash5(u64::from_le_bytes(bytes))
+    } else {
+        hash4(read32(src, at), by_u16)
+    }
+}
+
+fn count_match(src: &[u8], input: usize, matched: usize, limit: usize) -> usize {
+    let mut n = 0usize;
+    while input + n < limit && src[input + n] == src[matched + n] {
+        n += 1;
+    }
+    n
+}
+
+struct Out<'a> {
+    dst: &'a mut [u8],
+    op: usize,
+    limited: bool,
+}
+
+impl Out<'_> {
+    fn push(&mut self, byte: u8) -> bool {
+        if self.op >= self.dst.len() {
+            return false;
+        }
+        self.dst[self.op] = byte;
+        self.op += 1;
+        true
+    }
+}
+
+fn encode_literals(out: &mut Out<'_>, src: &[u8], anchor: usize, lit_len: usize) -> bool {
+    if out.limited
+        && out.op + 1 + lit_len + (2 + 1 + LASTLITERALS) + (lit_len / 255) > out.dst.len()
+    {
+        return false;
+    }
+    if lit_len >= RUN_MASK {
+        if !out.push((RUN_MASK as u8) << 4) {
+            return false;
+        }
+        let mut len = lit_len - RUN_MASK;
+        while len >= 255 {
+            if !out.push(255) {
+                return false;
+            }
+            len -= 255;
+        }
+        if !out.push(len as u8) {
+            return false;
+        }
+    } else if !out.push((lit_len as u8) << 4) {
+        return false;
+    }
+    if out.op + lit_len > out.dst.len() {
+        return false;
+    }
+    out.dst[out.op..out.op + lit_len].copy_from_slice(&src[anchor..anchor + lit_len]);
+    out.op += lit_len;
+    true
+}
+
+fn encode_match(out: &mut Out<'_>, token_at: usize, mut match_code: usize) -> bool {
+    if out.limited && out.op + (1 + LASTLITERALS) + (match_code >> 8) > out.dst.len() {
+        return false;
+    }
+    if match_code >= ML_MASK {
+        out.dst[token_at] += ML_MASK as u8;
+        match_code -= ML_MASK;
+        while match_code >= 255 {
+            if !out.push(255) {
+                return false;
+            }
+            match_code -= 255;
+        }
+        out.push(match_code as u8)
+    } else {
+        out.dst[token_at] += match_code as u8;
+        true
+    }
+}
+
+fn compress_generic(
+    src: &[u8],
+    dst: &mut [u8],
+    limited: bool,
+    by_u16: bool,
+    acceleration: u32,
+    table_u16: &mut [u16],
+    table_u32: &mut [u32],
+) -> usize {
+    if src.len() > LZ4_MAX_INPUT_SIZE {
+        return 0;
+    }
+    if by_u16 && src.len() >= LZ4_64K_LIMIT {
+        return 0;
+    }
+    let mut out = Out {
+        dst,
+        op: 0,
+        limited,
+    };
+    if src.len() < LZ4_MIN_LENGTH {
+        return finish_literals(src, &mut out, 0);
+    }
+
+    let mflimit = src.len() - MFLIMIT;
+    let matchlimit = src.len() - LASTLITERALS;
+    let mut ip = 0usize;
+    let mut anchor = 0usize;
+    put_hash(src, ip, by_u16, table_u16, table_u32);
+    ip += 1;
+    let mut forward_h = hash_position(src, ip, by_u16);
+
+    loop {
+        let mut forward_ip = ip;
+        let mut step = 1u32;
+        let mut search_match_nb = acceleration << LZ4_SKIPTRIGGER;
+        let matched;
+        loop {
+            let h = forward_h;
+            ip = forward_ip;
+            forward_ip += step as usize;
+            step = search_match_nb >> LZ4_SKIPTRIGGER;
+            search_match_nb += 1;
+            if forward_ip > mflimit {
+                return finish_literals(src, &mut out, anchor);
+            }
+            let candidate = get_hash(h, by_u16, table_u16, table_u32);
+            forward_h = hash_position(src, forward_ip, by_u16);
+            put_hash_at(h, ip, by_u16, table_u16, table_u32);
+            let too_far = !by_u16 && candidate + MAX_DISTANCE < ip;
+            if !too_far && ip + 4 <= src.len() && read32(src, candidate) == read32(src, ip) {
+                matched = candidate;
+                break;
+            }
+        }
+
+        let mut match_pos = matched;
+        while ip > anchor && match_pos > 0 && src[ip - 1] == src[match_pos - 1] {
+            ip -= 1;
+            match_pos -= 1;
+        }
+
+        let lit_len = ip - anchor;
+        if !encode_literals(&mut out, src, anchor, lit_len) {
+            return 0;
+        }
+        let token_at = out.op - lit_len - 1 - literal_extra(lit_len);
+        if !emit_offset_and_match(src, &mut out, &mut ip, match_pos, matchlimit, token_at) {
+            return 0;
+        }
+        anchor = ip;
+        if ip > mflimit {
+            break;
+        }
+        put_hash(src, ip - 2, by_u16, table_u16, table_u32);
+        let next = get_hash(hash_position(src, ip, by_u16), by_u16, table_u16, table_u32);
+        put_hash(src, ip, by_u16, table_u16, table_u32);
+        let too_far = !by_u16 && next + MAX_DISTANCE < ip;
+        if !too_far && ip + 4 <= src.len() && read32(src, next) == read32(src, ip) {
+            if !out.push(0) {
+                return 0;
+            }
+            let token_at = out.op - 1;
+            if !emit_offset_and_match(src, &mut out, &mut ip, next, matchlimit, token_at) {
+                return 0;
+            }
+            anchor = ip;
+            if ip > mflimit {
+                break;
+            }
+            put_hash(src, ip - 2, by_u16, table_u16, table_u32);
+        }
+        ip += 1;
+        if ip >= src.len() {
+            break;
+        }
+        forward_h = hash_position(src, ip, by_u16);
+    }
+    finish_literals(src, &mut out, anchor)
+}
+
+fn literal_extra(lit_len: usize) -> usize {
+    if lit_len < RUN_MASK {
+        0
+    } else {
+        1 + (lit_len - RUN_MASK) / 255
+    }
+}
+
+fn emit_offset_and_match(
+    src: &[u8],
+    out: &mut Out<'_>,
+    ip: &mut usize,
+    match_pos: usize,
+    matchlimit: usize,
+    token_at: usize,
+) -> bool {
+    let offset = (*ip - match_pos) as u16;
+    if out.op + 2 > out.dst.len() {
+        return false;
+    }
+    out.dst[out.op..out.op + 2].copy_from_slice(&offset.to_le_bytes());
+    out.op += 2;
+    let match_code = count_match(src, *ip + MINMATCH, match_pos + MINMATCH, matchlimit);
+    *ip += MINMATCH + match_code;
+    encode_match(out, token_at, match_code)
+}
+
+fn finish_literals(src: &[u8], out: &mut Out<'_>, anchor: usize) -> usize {
+    let last_run = src.len() - anchor;
+    if out.limited {
+        let extra = if last_run >= RUN_MASK {
+            (last_run + 255 - RUN_MASK) / 255
+        } else {
+            0
+        };
+        if out.op + last_run + 1 + extra > out.dst.len() {
+            return 0;
+        }
+    }
+    if last_run >= RUN_MASK {
+        if !out.push((RUN_MASK as u8) << 4) {
+            return 0;
+        }
+        let mut acc = last_run - RUN_MASK;
+        while acc >= 255 {
+            if !out.push(255) {
+                return 0;
+            }
+            acc -= 255;
+        }
+        if !out.push(acc as u8) {
+            return 0;
+        }
+    } else if !out.push((last_run as u8) << 4) {
+        return 0;
+    }
+    if out.op + last_run > out.dst.len() {
+        return 0;
+    }
+    out.dst[out.op..out.op + last_run].copy_from_slice(&src[anchor..]);
+    out.op += last_run;
+    out.op
+}
+
+fn put_hash(src: &[u8], at: usize, by_u16: bool, table_u16: &mut [u16], table_u32: &mut [u32]) {
+    let h = hash_position(src, at, by_u16);
+    put_hash_at(h, at, by_u16, table_u16, table_u32);
+}
+
+fn put_hash_at(h: usize, at: usize, by_u16: bool, table_u16: &mut [u16], table_u32: &mut [u32]) {
+    if by_u16 {
+        table_u16[h] = at as u16;
+    } else {
+        table_u32[h] = at as u32;
+    }
+}
+
+fn get_hash(h: usize, by_u16: bool, table_u16: &[u16], table_u32: &[u32]) -> usize {
+    if by_u16 {
+        usize::from(table_u16[h])
+    } else {
+        table_u32[h] as usize
+    }
+}
+
+/// Linux `LZ4_compress_fast`.
+pub fn lz4_compress_fast(src: &[u8], dst: &mut [u8], acceleration: i32) -> usize {
+    let acceleration = if acceleration < 1 {
+        LZ4_ACCELERATION_DEFAULT as u32
+    } else {
+        acceleration as u32
+    };
+    let mut table_u16 = [0u16; HASH_U16_LEN];
+    let mut table_u32 = [0u32; LZ4_HASH_SIZE_U32];
+    let by_u16 = src.len() < LZ4_64K_LIMIT;
+    let limited = dst.len() < lz4_compress_bound(src.len());
+    compress_generic(
+        src,
+        dst,
+        limited,
+        by_u16,
+        acceleration,
+        &mut table_u16,
+        &mut table_u32,
+    )
+}
+
+/// Linux `LZ4_compress_default`.
+pub fn lz4_compress_default(src: &[u8], dst: &mut [u8]) -> usize {
+    lz4_compress_fast(src, dst, LZ4_ACCELERATION_DEFAULT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +588,30 @@ mod tests {
         assert!(written > 0);
         assert!(written <= 32);
         assert_eq!(&out[..written as usize], &PLAIN[..written as usize]);
+    }
+
+    #[test]
+    fn lz4_compress_matches_linux_testmgr_vector() {
+        let mut compressed = [0u8; 512];
+        let written = lz4_compress_default(PLAIN, &mut compressed);
+        assert_eq!(written, LZ4_COMPRESSED.len());
+        assert_eq!(&compressed[..written], LZ4_COMPRESSED);
+
+        let mut round = [0u8; 255];
+        assert_eq!(lz4_decompress_safe(&compressed[..written], &mut round), 255);
+        assert_eq!(&round, PLAIN);
+    }
+
+    #[test]
+    fn lz4_compress_short_input_and_small_output() {
+        let mut compressed = [0u8; 32];
+        let written = lz4_compress_default(b"abc", &mut compressed);
+        assert!(written > 0);
+        let mut round = [0u8; 3];
+        assert_eq!(lz4_decompress_safe(&compressed[..written], &mut round), 3);
+        assert_eq!(&round, b"abc");
+
+        let mut tiny = [0u8; 1];
+        assert_eq!(lz4_compress_default(PLAIN, &mut tiny), 0);
     }
 }
