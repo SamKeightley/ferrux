@@ -14,7 +14,9 @@ Slice 3 adds `hlist` hash lists and an XArray-style sparse map with 64-slot radi
 
 Slice 4 adds newest-first `llist` operations and Linux-style in-place heapsort.
 
-Slice 5 adds `xa_alloc` / `xa_alloc_cyclic` and an IDR allocator on XArray. Maple-tree range maps are deferred.
+Slice 5 adds `xa_alloc` / `xa_alloc_cyclic` and an IDR allocator on XArray.
+
+Slice 6 adds a bounded maple-tree range map: inclusive `store_range`, `load`, `insert_range`, and `erase`.
 
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 

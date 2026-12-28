@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Maple-tree range maps stay deferred because the C implementation is a 6k-line RCU tree.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix.
 
 ## Components & Boundaries
 
@@ -23,6 +23,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | Lockless lists | [`src/llist.rs`](../src/llist.rs) | Linux `llist` add/del/reverse on arena indices |
 | Heapsort | [`src/sort.rs`](../src/sort.rs) | Linux `lib/sort.c` in-place heapsort |
 | IDR | [`src/idr.rs`](../src/idr.rs) | Linux `idr_alloc` / find / remove on XArray |
+| Maple tree | [`src/maple.rs`](../src/maple.rs) | Inclusive range store, load, insert, and erase |
 
 ## Key Invariants & Contracts
 
@@ -35,6 +36,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 7. XArray store grows the radix tree as needed and returns `ENOMEM` when the node arena is full.
 8. `llist` chains are newest-first; `sort` uses Linux `cmp_int` signs and is not stable.
 9. `xa_alloc` returns `EBUSY` when a range is full; `idr_alloc` maps that to `ENOSPC`.
+10. Maple ranges are inclusive and non-overlapping after every store or erase.
 
 ## External Integrations & Data Stores
 

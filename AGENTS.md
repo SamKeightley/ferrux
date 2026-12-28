@@ -49,6 +49,7 @@
 | Newest-first `llist` operations | [`src/llist.rs`](./src/llist.rs) |
 | Linux heapsort `sort` / `sort_r` | [`src/sort.rs`](./src/sort.rs) |
 | IDR allocator on XArray | [`src/idr.rs`](./src/idr.rs) |
+| Maple-tree range store/load/erase | [`src/maple.rs`](./src/maple.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -63,6 +64,7 @@
 - **llist order:** `llist_add` pushes; deleted chains run newest to oldest. Reverse with `llist_reverse_order` when oldest-first is required.
 - **sort contract:** Comparators return negative/zero/positive like Linux `cmp_int`. The heapsort is not stable.
 - **IDR ranges:** `idr_alloc` `end` is exclusive; `end == 0` means `INT_MAX`. Full ranges return `ENOSPC`. `xa_alloc` returns `EBUSY`.
+- **Maple ranges:** `last` is inclusive. `mtree_erase` removes the whole range containing the index. Overlapping `store_range` splits remainders. Insert into an occupied range returns `EEXIST`.
 
 ## On-Demand Context Hub
 
