@@ -18,6 +18,7 @@
 //! `div_u64` divides a `u64` dividend by a `u32` divisor.
 //! `div_s64` divides an `i64` dividend by an `i32` divisor.
 //! `iter_div_u64_rem` divides a `u64` by a `u32` and returns a `u32` quotient.
+//! `mul_u64_u32_div` multiplies a `u64` by a `u32` and divides by a `u32`.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -360,6 +361,18 @@ pub fn iter_div_u64_rem(dividend: u64, divisor: u32) -> (u32, u64) {
     } else {
         (quot as u32, rem)
     }
+}
+
+/// Linux `mul_u64_u32_div`. Returns `(a * mul) / divisor`.
+///
+/// The product is computed in 128 bits. The quotient is truncated to 64 bits,
+/// matching the Linux helper. A zero divisor returns `u64::MAX`.
+#[must_use]
+pub fn mul_u64_u32_div(a: u64, mul: u32, divisor: u32) -> u64 {
+    let Some(d) = core::num::NonZeroU128::new(u128::from(divisor)) else {
+        return u64::MAX;
+    };
+    ((u128::from(a) * u128::from(mul)) / d) as u64
 }
 
 fn fls(x: u32) -> u32 {
@@ -1023,5 +1036,22 @@ mod tests {
         }
         assert_eq!(iter_div_u64_rem(0x0000_0000_ab27_5080, 9), (0x1304_5e47, 1));
         assert_eq!(iter_div_u64_rem(7, 0), (u32::MAX, 7));
+    }
+
+    #[test]
+    fn mul_u64_u32_div_matches_truncated_product() {
+        assert_eq!(mul_u64_u32_div(10, 3, 2), 15);
+        assert_eq!(mul_u64_u32_div(100, 50, 7), 714);
+        assert_eq!(
+            mul_u64_u32_div(0x1234_5678_9abc_def0, 1000, 3),
+            0xb425_ed09_7b42_4880
+        );
+        assert_eq!(
+            mul_u64_u32_div(u64::MAX, u32::MAX, 1),
+            0xffff_ffff_0000_0001
+        );
+        assert_eq!(mul_u64_u32_div(u64::MAX, 2, 1), 0xffff_ffff_ffff_fffe);
+        assert_eq!(mul_u64_u32_div(1, 1, 0), u64::MAX);
+        assert_eq!(mul_u64_u32_div(0, 5, 3), 0);
     }
 }
