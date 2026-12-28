@@ -48,6 +48,7 @@
 | XArray 64-slot radix map | [`src/xarray.rs`](./src/xarray.rs) |
 | Newest-first `llist` operations | [`src/llist.rs`](./src/llist.rs) |
 | Linux heapsort `sort` / `sort_r` | [`src/sort.rs`](./src/sort.rs) |
+| IDR allocator on XArray | [`src/idr.rs`](./src/idr.rs) |
 
 - **Legacy Quarantine (Do Not Imitate):** Linux C sources and in-tree Rust-for-Linux bindings. Use them as a semantic oracle only; do not copy `unsafe` FFI, `unsigned long *` APIs, or vendored C.
 
@@ -61,6 +62,7 @@
 - **XArray nodes:** Default `XA_CHUNK_SHIFT` is 6 (64 slots). Exhausting the caller arena returns `ENOMEM`.
 - **llist order:** `llist_add` pushes; deleted chains run newest to oldest. Reverse with `llist_reverse_order` when oldest-first is required.
 - **sort contract:** Comparators return negative/zero/positive like Linux `cmp_int`. The heapsort is not stable.
+- **IDR ranges:** `idr_alloc` `end` is exclusive; `end == 0` means `INT_MAX`. Full ranges return `ENOSPC`. `xa_alloc` returns `EBUSY`.
 
 ## On-Demand Context Hub
 
