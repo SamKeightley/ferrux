@@ -498,6 +498,17 @@ pub fn kbasename(path: &[u8]) -> usize {
     }
 }
 
+/// Linux `strreplace`. Replaces every `old` with `new` until the first NUL.
+pub fn strreplace(s: &mut [u8], old: u8, new: u8) {
+    let mut i = 0;
+    while i < s.len() && s[i] != 0 {
+        if s[i] == old {
+            s[i] = new;
+        }
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,5 +681,20 @@ mod tests {
         assert_eq!(kbasename(b"/ls/\0"), 4);
         assert_eq!(kbasename(b"/\0"), 1);
         assert_eq!(kbasename(b"a/b\0/c"), 2);
+    }
+
+    #[test]
+    fn strreplace_stops_at_nul() {
+        let mut path = *b"a/b/c\0/d";
+        strreplace(&mut path, b'/', b':');
+        assert_eq!(&path, b"a:b:c\0/d");
+
+        let mut cut = *b"axbxc\0";
+        strreplace(&mut cut, b'x', 0);
+        assert_eq!(&cut, b"a\0b\0c\0");
+
+        let mut none = *b"abc\0";
+        strreplace(&mut none, b'z', b'y');
+        assert_eq!(&none, b"abc\0");
     }
 }
