@@ -2,8 +2,9 @@
 //! Linux `lib/kstrtox.c` integer conversion.
 //!
 //! `kstrtoull` accepts an optional leading `+`, an optional trailing newline,
-//! and base 0 autodetection. Overflow returns `ERANGE`. Parse errors return
-//! `EINVAL`. The result is written only on success.
+//! and base 0 autodetection. `kstrtoll` also accepts a leading `-`. Overflow
+//! returns `ERANGE`. Parse errors return `EINVAL`. The result is written only
+//! on success.
 
 use crate::errno::Errno;
 
@@ -14,6 +15,24 @@ pub fn kstrtoull(s: &[u8], base: u32) -> Result<u64, Errno> {
         rest = rest.get(1..).unwrap_or(&[]);
     }
     parse_u64(rest, base)
+}
+
+/// Linux `kstrtoll`.
+pub fn kstrtoll(s: &[u8], base: u32) -> Result<i64, Errno> {
+    if byte_at(s, 0) == b'-' {
+        let tmp = parse_u64(s.get(1..).unwrap_or(&[]), base)?;
+        // Linux rejects when `(long long)-tmp > 0`, so `-0` and `LLONG_MIN` pass.
+        if tmp > (i64::MAX as u64) + 1 {
+            return Err(Errno::Range);
+        }
+        Ok((tmp as i64).wrapping_neg())
+    } else {
+        let tmp = kstrtoull(s, base)?;
+        if tmp > i64::MAX as u64 {
+            return Err(Errno::Range);
+        }
+        Ok(tmp as i64)
+    }
 }
 
 fn parse_u64(s: &[u8], mut base: u32) -> Result<u64, Errno> {
@@ -109,5 +128,29 @@ mod tests {
             Errno::Range
         );
         assert_eq!(kstrtoull(b"18446744073709551615\0", 10).unwrap(), u64::MAX);
+    }
+
+    #[test]
+    fn kstrtoll_accepts_sign_and_rejects_range() {
+        assert_eq!(kstrtoll(b"42\0", 10).unwrap(), 42);
+        assert_eq!(kstrtoll(b"+42\n\0", 10).unwrap(), 42);
+        assert_eq!(kstrtoll(b"-42\0", 10).unwrap(), -42);
+        assert_eq!(kstrtoll(b"-0\0", 10).unwrap(), 0);
+        assert_eq!(kstrtoll(b"-0x10\0", 0).unwrap(), -16);
+        assert_eq!(kstrtoll(b"9223372036854775807\0", 10).unwrap(), i64::MAX);
+        assert_eq!(kstrtoll(b"-9223372036854775808\0", 10).unwrap(), i64::MIN);
+        assert_eq!(
+            kstrtoll(b"9223372036854775808\0", 10).unwrap_err(),
+            Errno::Range
+        );
+        assert_eq!(
+            kstrtoll(b"-9223372036854775809\0", 10).unwrap_err(),
+            Errno::Range
+        );
+        assert_eq!(kstrtoll(b"-+1\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoll(b"+-1\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoll(b"--1\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoll(b"-12x\0", 10).unwrap_err(), Errno::Inval);
+        assert_eq!(kstrtoll(b"-\0", 10).unwrap_err(), Errno::Inval);
     }
 }

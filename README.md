@@ -58,6 +58,8 @@ Slice 25 adds `next_arg`.
 
 Slice 26 adds `kstrtoull`.
 
+Slice 27 adds `kstrtoll`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
