@@ -23,6 +23,7 @@
 //! `mul_u64_u32_shr` multiplies a `u64` by a `u32` and shifts the product.
 //! `mul_s64_u64_shr` multiplies a signed `i64` by a `u64` and shifts the product.
 //! `mul_u64_u32_add_u64_shr` multiplies, adds, and shifts a 128-bit sum.
+//! `polynomial_calc` evaluates an integer polynomial with redistributed dividers.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -427,6 +428,69 @@ pub fn mul_u64_u32_add_u64_shr(a: u64, mul: u32, b: u64, shift: u32) -> u64 {
     } else {
         ((u128::from(a) * u128::from(mul) + u128::from(b)) >> shift) as u64
     }
+}
+
+/// Linux `struct polynomial_term`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PolynomialTerm {
+    /// Degree of the term.
+    pub deg: u32,
+    /// Coefficient.
+    pub coef: i64,
+    /// Divider applied once per degree.
+    pub divider: i64,
+    /// Divider leftover after redistribution.
+    pub divider_leftover: i64,
+}
+
+/// Linux `struct polynomial`. The last term must have degree 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Polynomial<'a> {
+    /// Final divider. Zero is treated as 1.
+    pub total_divider: i64,
+    /// Terms ending with degree 0.
+    pub terms: &'a [PolynomialTerm],
+}
+
+/// Linux `polynomial_calc`.
+///
+/// Walks terms through the degree-0 terminator. A zero per-step divider or
+/// leftover returns 0 for that step instead of dividing by zero.
+#[must_use]
+pub fn polynomial_calc(poly: &Polynomial<'_>, data: i64) -> i64 {
+    let total_divider = if poly.total_divider == 0 {
+        1
+    } else {
+        poly.total_divider
+    };
+    let mut ret = 0i64;
+
+    for term in poly.terms {
+        let mut tmp = term.coef;
+        for _ in 0..term.deg {
+            tmp = mult_frac(tmp, data, term.divider);
+        }
+        ret = ret.wrapping_add(div_or_zero(tmp, term.divider_leftover));
+        if term.deg == 0 {
+            break;
+        }
+    }
+
+    div_or_zero(ret, total_divider)
+}
+
+fn mult_frac(x: i64, n: i64, d: i64) -> i64 {
+    if d == 0 {
+        return 0;
+    }
+    let q = x.wrapping_div(d);
+    let r = x.wrapping_rem(d);
+    q.wrapping_mul(n)
+        .wrapping_add(r.wrapping_mul(n).wrapping_div(d))
+}
+
+fn div_or_zero(x: i64, d: i64) -> i64 {
+    x.checked_div(d).unwrap_or(0)
 }
 
 fn fls(x: u32) -> u32 {
@@ -1182,5 +1246,175 @@ mod tests {
             mul_u64_u32_add_u64_shr(0x1234_5678_9abc_def0, 1000, 7, 16),
             ((0x1234_5678_9abc_def0_u128 * 1000 + 7) >> 16) as u64
         );
+    }
+
+    #[test]
+    fn polynomial_calc_matches_linux_kunit_vectors() {
+        let constant = Polynomial {
+            total_divider: 1,
+            terms: &[PolynomialTerm {
+                deg: 0,
+                coef: 5,
+                divider: 1,
+                divider_leftover: 1,
+            }],
+        };
+        let simple = Polynomial {
+            total_divider: 1,
+            terms: &[
+                PolynomialTerm {
+                    deg: 2,
+                    coef: 2,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 1,
+                    coef: 3,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 0,
+                    coef: 5,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+            ],
+        };
+        let negative = Polynomial {
+            total_divider: 1,
+            terms: &[
+                PolynomialTerm {
+                    deg: 1,
+                    coef: -5,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 0,
+                    coef: 100,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+            ],
+        };
+        let total = Polynomial {
+            total_divider: 10,
+            terms: &[
+                PolynomialTerm {
+                    deg: 1,
+                    coef: 150,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 0,
+                    coef: 50,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+            ],
+        };
+        let step = Polynomial {
+            total_divider: 1,
+            terms: &[
+                PolynomialTerm {
+                    deg: 1,
+                    coef: 1,
+                    divider: 2,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 0,
+                    coef: 0,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+            ],
+        };
+        let leftover = Polynomial {
+            total_divider: 1,
+            terms: &[
+                PolynomialTerm {
+                    deg: 2,
+                    coef: 100,
+                    divider: 10,
+                    divider_leftover: 5,
+                },
+                PolynomialTerm {
+                    deg: 0,
+                    coef: 0,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+            ],
+        };
+        let cubic = Polynomial {
+            total_divider: 1,
+            terms: &[
+                PolynomialTerm {
+                    deg: 3,
+                    coef: 2,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 0,
+                    coef: 0,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+            ],
+        };
+        let zero_coef = Polynomial {
+            total_divider: 1,
+            terms: &[
+                PolynomialTerm {
+                    deg: 2,
+                    coef: 0,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 1,
+                    coef: 4,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+                PolynomialTerm {
+                    deg: 0,
+                    coef: 1,
+                    divider: 1,
+                    divider_leftover: 1,
+                },
+            ],
+        };
+        let zero_total = Polynomial {
+            total_divider: 0,
+            terms: &[PolynomialTerm {
+                deg: 0,
+                coef: 9,
+                divider: 1,
+                divider_leftover: 1,
+            }],
+        };
+
+        assert_eq!(polynomial_calc(&constant, 0), 5);
+        assert_eq!(polynomial_calc(&constant, 42), 5);
+        assert_eq!(polynomial_calc(&simple, 0), 5);
+        assert_eq!(polynomial_calc(&simple, 10), 235);
+        assert_eq!(polynomial_calc(&negative, 10), 50);
+        assert_eq!(polynomial_calc(&negative, 20), 0);
+        assert_eq!(polynomial_calc(&total, 3), 50);
+        assert_eq!(polynomial_calc(&step, 100), 50);
+        assert_eq!(polynomial_calc(&leftover, 30), 180);
+        assert_eq!(polynomial_calc(&simple, 1), 10);
+        assert_eq!(polynomial_calc(&simple, -1), 4);
+        assert_eq!(polynomial_calc(&simple, -3), 14);
+        assert_eq!(polynomial_calc(&zero_total, 42), 9);
+        assert_eq!(polynomial_calc(&zero_coef, 10), 41);
+        assert_eq!(polynomial_calc(&cubic, 5), 250);
+        assert_eq!(polynomial_calc(&cubic, -2), -16);
     }
 }
