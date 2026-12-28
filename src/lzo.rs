@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! LZO1X safe decompression matching Linux `lib/lzo/lzo1x_decompress_safe.c`.
+//! LZO1X compression and safe decompression matching Linux `lib/lzo`.
 //!
 //! The returned length is the number of bytes written, including on error.
 //! Match copies walk forward one byte at a time so overlapping distances work.
@@ -17,7 +17,22 @@ pub const LZO_E_LOOKBEHIND_OVERRUN: i32 = -6;
 /// Linux `LZO_E_INPUT_NOT_CONSUMED`.
 pub const LZO_E_INPUT_NOT_CONSUMED: i32 = -8;
 
+/// Linux `LZO1X_1_MEM_COMPRESS`.
+pub const LZO1X_1_MEM_COMPRESS: usize = 8192 * 2;
+
 const M2_MAX_OFFSET: usize = 0x0800;
+const M3_MAX_OFFSET: usize = 0x4000;
+const M4_MAX_OFFSET_V0: usize = 0xbfff;
+const M4_MAX_OFFSET_V1: usize = 0xbffe;
+const M2_MAX_LEN: usize = 8;
+const M3_MAX_LEN: usize = 33;
+const M4_MAX_LEN: usize = 9;
+const M3_MARKER: u8 = 32;
+const M4_MARKER: u8 = 16;
+const D_BITS: u32 = 13;
+const D_SIZE: usize = 1 << D_BITS;
+const D_MASK: u32 = (D_SIZE as u32) - 1;
+const MAX_ZERO_RUN_LENGTH: usize = 2047 + MIN_ZERO_RUN_LENGTH;
 const MIN_ZERO_RUN_LENGTH: usize = 4;
 const MAX_255_COUNT: usize = (usize::MAX / 255) - 2;
 
@@ -311,6 +326,338 @@ pub fn lzo1x_decompress_safe(src: &[u8], dst: &mut [u8]) -> (i32, usize) {
     }
 }
 
+fn read_le32(src: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([src[at], src[at + 1], src[at + 2], src[at + 3]])
+}
+
+fn need_op(op: usize, n: usize, out_len: usize) -> Result<(), i32> {
+    if out_len.saturating_sub(op) >= n {
+        Ok(())
+    } else {
+        Err(LZO_E_OUTPUT_OVERRUN)
+    }
+}
+
+fn copy_bytes(dst: &mut [u8], op: &mut usize, src: &[u8]) -> Result<(), i32> {
+    need_op(*op, src.len(), dst.len())?;
+    dst[*op..*op + src.len()].copy_from_slice(src);
+    *op += src.len();
+    Ok(())
+}
+
+fn match_len(input: &[u8], ip: usize, match_at: usize, ip_end: usize) -> usize {
+    let mut m_len = 4usize;
+    if ip + m_len >= input.len()
+        || match_at + m_len >= input.len()
+        || input[ip + m_len] != input[match_at + m_len]
+    {
+        return m_len;
+    }
+    loop {
+        for _ in 0..7 {
+            m_len += 1;
+            if ip + m_len >= input.len()
+                || match_at + m_len >= input.len()
+                || input[ip + m_len] != input[match_at + m_len]
+            {
+                return m_len;
+            }
+        }
+        m_len += 1;
+        if ip + m_len >= ip_end {
+            return m_len;
+        }
+        if ip + m_len >= input.len()
+            || match_at + m_len >= input.len()
+            || input[ip + m_len] != input[match_at + m_len]
+        {
+            return m_len;
+        }
+    }
+}
+
+struct CompressState<'a> {
+    out: &'a mut [u8],
+    op: usize,
+    trailing: usize,
+    dict: [u16; D_SIZE],
+    state_offset: isize,
+    bitstream_version: u8,
+}
+
+fn do_compress(
+    input: &[u8],
+    chunk: usize,
+    chunk_len: usize,
+    state: &mut CompressState<'_>,
+) -> Result<(), i32> {
+    let out = &mut *state.out;
+    let op = &mut state.op;
+    let trailing = &mut state.trailing;
+    let dict = &mut state.dict;
+    let state_offset = &mut state.state_offset;
+    let bitstream_version = state.bitstream_version;
+    let in_end = chunk + chunk_len;
+    let ip_end = in_end - 20;
+    let mut ip = chunk;
+    let mut ii = chunk;
+    let ti = *trailing;
+    ip += 4usize.saturating_sub(ti);
+
+    let mut after_match = false;
+    loop {
+        let mut run_length = 0usize;
+        if !after_match {
+            ip += 1 + ((ip - ii) >> 5);
+        }
+        after_match = false;
+        let mut match_at = 0usize;
+        loop {
+            if ip >= ip_end {
+                *trailing = in_end - (ii - *trailing);
+                return Ok(());
+            }
+            let dv = read_le32(input, ip);
+            if dv == 0 && bitstream_version != 0 {
+                let limit = ip_end.min(ip + MAX_ZERO_RUN_LENGTH + 1);
+                let mut ir = ip + 4;
+                while ir < limit && input[ir] == 0 {
+                    ir += 1;
+                }
+                run_length = ir - ip;
+                if run_length > MAX_ZERO_RUN_LENGTH {
+                    run_length = MAX_ZERO_RUN_LENGTH;
+                }
+                break;
+            }
+            let hash = ((dv.wrapping_mul(0x1824_429d)) >> (32 - D_BITS)) & D_MASK;
+            match_at = chunk + usize::from(dict[hash as usize]);
+            dict[hash as usize] = (ip - chunk) as u16;
+            if match_at + 4 <= input.len() && dv == read_le32(input, match_at) {
+                break;
+            }
+            ip += 1 + ((ip - ii) >> 5);
+        }
+
+        ii -= *trailing;
+        *trailing = 0;
+        let t = ip - ii;
+        if t != 0 {
+            if t <= 3 {
+                let at = (*op as isize + *state_offset) as usize;
+                out[at] |= t as u8;
+                copy_bytes(out, op, &input[ii..ii + t])?;
+            } else if t <= 16 {
+                need_op(*op, 1 + t, out.len())?;
+                out[*op] = (t - 3) as u8;
+                *op += 1;
+                copy_bytes(out, op, &input[ii..ii + t])?;
+            } else {
+                if t <= 18 {
+                    need_op(*op, 1, out.len())?;
+                    out[*op] = (t - 3) as u8;
+                    *op += 1;
+                } else {
+                    let mut tt = t - 18;
+                    need_op(*op, 1, out.len())?;
+                    out[*op] = 0;
+                    *op += 1;
+                    while tt > 255 {
+                        tt -= 255;
+                        need_op(*op, 1, out.len())?;
+                        out[*op] = 0;
+                        *op += 1;
+                    }
+                    need_op(*op, 1, out.len())?;
+                    out[*op] = tt as u8;
+                    *op += 1;
+                }
+                copy_bytes(out, op, &input[ii..ii + t])?;
+            }
+        }
+
+        if run_length != 0 {
+            ip += run_length;
+            run_length -= MIN_ZERO_RUN_LENGTH;
+            need_op(*op, 4, out.len())?;
+            let word = ((run_length as u32) << 21) | 0xfffc18 | ((run_length as u32) & 0x7);
+            out[*op..*op + 4].copy_from_slice(&word.to_le_bytes());
+            *op += 4;
+            *state_offset = -3;
+            ii = ip;
+            continue;
+        }
+
+        let mut m_len = match_len(input, ip, match_at, ip_end);
+        let mut m_off = ip - match_at;
+        ip += m_len;
+        if m_len <= M2_MAX_LEN && m_off <= M2_MAX_OFFSET {
+            m_off -= 1;
+            need_op(*op, 2, out.len())?;
+            out[*op] = (((m_len - 1) << 5) | ((m_off & 7) << 2)) as u8;
+            out[*op + 1] = (m_off >> 3) as u8;
+            *op += 2;
+        } else if m_off <= M3_MAX_OFFSET {
+            m_off -= 1;
+            need_op(*op, 1, out.len())?;
+            if m_len <= M3_MAX_LEN {
+                out[*op] = M3_MARKER | ((m_len - 2) as u8);
+                *op += 1;
+            } else {
+                m_len -= M3_MAX_LEN;
+                out[*op] = M3_MARKER;
+                *op += 1;
+                while m_len > 255 {
+                    m_len -= 255;
+                    need_op(*op, 1, out.len())?;
+                    out[*op] = 0;
+                    *op += 1;
+                }
+                need_op(*op, 1, out.len())?;
+                out[*op] = m_len as u8;
+                *op += 1;
+            }
+            need_op(*op, 2, out.len())?;
+            out[*op] = (m_off << 2) as u8;
+            out[*op + 1] = (m_off >> 6) as u8;
+            *op += 2;
+        } else {
+            m_off -= 0x4000;
+            need_op(*op, 1, out.len())?;
+            if m_len <= M4_MAX_LEN {
+                out[*op] = M4_MARKER | (((m_off >> 11) & 8) as u8) | ((m_len - 2) as u8);
+                *op += 1;
+            } else {
+                if ((m_off & 0x403f) == 0x403f)
+                    && (261..=264).contains(&m_len)
+                    && bitstream_version != 0
+                {
+                    ip -= m_len - 260;
+                    m_len = 260;
+                }
+                m_len -= M4_MAX_LEN;
+                out[*op] = M4_MARKER | (((m_off >> 11) & 8) as u8);
+                *op += 1;
+                while m_len > 255 {
+                    need_op(*op, 1, out.len())?;
+                    m_len -= 255;
+                    out[*op] = 0;
+                    *op += 1;
+                }
+                need_op(*op, 1, out.len())?;
+                out[*op] = m_len as u8;
+                *op += 1;
+            }
+            need_op(*op, 2, out.len())?;
+            out[*op] = (m_off << 2) as u8;
+            out[*op + 1] = (m_off >> 6) as u8;
+            *op += 2;
+        }
+        *state_offset = -2;
+        ii = ip;
+        after_match = true;
+    }
+}
+
+fn compress_generic(input: &[u8], out: &mut [u8], bitstream_version: u8) -> (i32, usize) {
+    let mut state = CompressState {
+        out,
+        op: 0,
+        trailing: 0,
+        dict: [0u16; D_SIZE],
+        state_offset: -2,
+        bitstream_version,
+    };
+    let m4_max_offset = if bitstream_version > 0 {
+        if need_op(state.op, 2, state.out.len()).is_err() {
+            return (LZO_E_OUTPUT_OVERRUN, 0);
+        }
+        state.out[0] = 17;
+        state.out[1] = bitstream_version;
+        state.op = 2;
+        M4_MAX_OFFSET_V1
+    } else {
+        M4_MAX_OFFSET_V0
+    };
+    let data_start = state.op;
+    let mut ip = 0usize;
+    let mut left = input.len();
+
+    while left > 20 {
+        let ll = left.min(m4_max_offset + 1);
+        state.dict.fill(0);
+        if let Err(err) = do_compress(input, ip, ll, &mut state) {
+            return (err, state.op);
+        }
+        ip += ll;
+        left -= ll;
+    }
+    state.trailing += left;
+
+    if state.trailing > 0 {
+        let t = state.trailing;
+        let ii = input.len() - t;
+        if state.op == data_start && t <= 238 {
+            if need_op(state.op, 1, state.out.len()).is_err() {
+                return (LZO_E_OUTPUT_OVERRUN, state.op);
+            }
+            state.out[state.op] = (17 + t) as u8;
+            state.op += 1;
+        } else if t <= 3 {
+            let at = (state.op as isize + state.state_offset) as usize;
+            state.out[at] |= t as u8;
+        } else if t <= 18 {
+            if need_op(state.op, 1, state.out.len()).is_err() {
+                return (LZO_E_OUTPUT_OVERRUN, state.op);
+            }
+            state.out[state.op] = (t - 3) as u8;
+            state.op += 1;
+        } else {
+            let mut tt = t - 18;
+            if need_op(state.op, 1, state.out.len()).is_err() {
+                return (LZO_E_OUTPUT_OVERRUN, state.op);
+            }
+            state.out[state.op] = 0;
+            state.op += 1;
+            while tt > 255 {
+                tt -= 255;
+                if need_op(state.op, 1, state.out.len()).is_err() {
+                    return (LZO_E_OUTPUT_OVERRUN, state.op);
+                }
+                state.out[state.op] = 0;
+                state.op += 1;
+            }
+            if need_op(state.op, 1, state.out.len()).is_err() {
+                return (LZO_E_OUTPUT_OVERRUN, state.op);
+            }
+            state.out[state.op] = tt as u8;
+            state.op += 1;
+        }
+        if copy_bytes(state.out, &mut state.op, &input[ii..ii + t]).is_err() {
+            return (LZO_E_OUTPUT_OVERRUN, state.op);
+        }
+    }
+
+    if need_op(state.op, 3, state.out.len()).is_err() {
+        return (LZO_E_OUTPUT_OVERRUN, state.op);
+    }
+    state.out[state.op] = M4_MARKER | 1;
+    state.out[state.op + 1] = 0;
+    state.out[state.op + 2] = 0;
+    state.op += 3;
+    (LZO_E_OK, state.op)
+}
+
+/// Linux `lzo1x_1_compress`.
+pub fn lzo1x_1_compress(input: &[u8], out: &mut [u8]) -> (i32, usize) {
+    compress_generic(input, out, 0)
+}
+
+/// Linux `lzorle1x_1_compress`.
+pub fn lzorle1x_1_compress(input: &[u8], out: &mut [u8]) -> (i32, usize) {
+    compress_generic(input, out, 1)
+}
+
 fn finish(c: &Cursor<'_>, t: usize) -> (i32, usize) {
     let code = if t != 3 {
         LZO_E_ERROR
@@ -337,6 +684,7 @@ mod tests {
         b"\x00\x0dJoin us now and share the softw\x70\x01\x01Join\x3d\x88\x00\x11\x00\x00";
     const LZORLE_JOIN: &[u8] = b"\x11\x01\x00\x0dJoin us now and share the softw\x70\x01\x32\x88\x00\x0ce the software \x11\x00\x00";
     const LZO_DOC_COMPRESSED: &[u8] = b"\x00\x2cThis document describes a compression method based on the LZO \x2a\x8c\x00\x09algorithm.  \x2e\x54\x01\x03fines t\x06\x05applicatv\x0aof\x88\x02\x60\x09\x27\xf0\x00\x0c used in UBIFS.\x11\x00\x00";
+    const LZORLE_DOC: &[u8] = b"\x11\x01\x00\x2cThis document describes a compression method based on the LZO \x2a\x8c\x00\x09algorithm.  \x2e\x54\x01\x03fines t\x06\x05applicatv\x0aof\x88\x02\x60\x09\x27\xf0\x00\x0c used in UBIFS.\x11\x00\x00";
 
     fn decompress_ok(input: &[u8], expected: &[u8]) {
         let mut out = [0u8; 256];
@@ -365,6 +713,38 @@ mod tests {
 
         let mut short = [0u8; 8];
         let (code, _) = lzo1x_decompress_safe(LZO_JOIN_COMPRESSED, &mut short);
+        assert_eq!(code, LZO_E_OUTPUT_OVERRUN);
+    }
+
+    #[test]
+    fn lzo_compress_matches_linux_testmgr_vectors() {
+        let mut out = [0u8; 256];
+        let (code, len) = lzo1x_1_compress(LZO_JOIN_PLAIN, &mut out);
+        assert_eq!(code, LZO_E_OK);
+        assert_eq!(&out[..len], LZO_JOIN_COMPRESSED);
+
+        let (code, len) = lzo1x_1_compress(LZO_DOC_PLAIN, &mut out);
+        assert_eq!(code, LZO_E_OK);
+        assert_eq!(&out[..len], LZO_DOC_COMPRESSED);
+
+        let (code, len) = lzorle1x_1_compress(LZO_JOIN_PLAIN, &mut out);
+        assert_eq!(code, LZO_E_OK);
+        assert_eq!(&out[..len], LZORLE_JOIN);
+
+        let (code, len) = lzorle1x_1_compress(LZO_DOC_PLAIN, &mut out);
+        assert_eq!(code, LZO_E_OK);
+        assert_eq!(&out[..len], LZORLE_DOC);
+
+        let mut round = [0u8; 256];
+        let (code, plain_len) = lzo1x_decompress_safe(&out[..len], &mut round);
+        assert_eq!(code, LZO_E_OK);
+        assert_eq!(&round[..plain_len], LZO_DOC_PLAIN);
+    }
+
+    #[test]
+    fn lzo_compress_rejects_short_output() {
+        let mut short = [0u8; 4];
+        let (code, _) = lzo1x_1_compress(LZO_JOIN_PLAIN, &mut short);
         assert_eq!(code, LZO_E_OUTPUT_OVERRUN);
     }
 }
