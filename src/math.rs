@@ -12,6 +12,7 @@
 //! `reciprocal_value` builds the multiplier used by `reciprocal_divide`.
 //! `reciprocal_value_adv` builds the advanced multiplier used by JIT divide.
 //! `rational_best_approximation` finds a bounded continued-fraction convergent.
+//! `mul_u64_u64_div_u64` multiplies two `u64` values and divides the 128-bit product.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -230,6 +231,32 @@ pub fn rational_best_approximation(
     }
 
     (n1, d1)
+}
+
+/// Linux `mul_u64_add_u64_div_u64`. Returns `(a * b + c) / d`.
+///
+/// Overflow returns `u64::MAX`. A zero divisor also returns `u64::MAX`;
+/// Linux generic code divides by zero on that path.
+#[must_use]
+pub fn mul_u64_add_u64_div_u64(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    let Some(divisor) = core::num::NonZeroU128::new(u128::from(d)) else {
+        return u64::MAX;
+    };
+    let n = u128::from(a) * u128::from(b) + u128::from(c);
+    let q = n / divisor;
+    u64::try_from(q).unwrap_or(u64::MAX)
+}
+
+/// Linux `mul_u64_u64_div_u64`. Returns `a * b / d`.
+#[must_use]
+pub fn mul_u64_u64_div_u64(a: u64, b: u64, d: u64) -> u64 {
+    mul_u64_add_u64_div_u64(a, b, 0, d)
+}
+
+/// Linux `mul_u64_u64_div_u64_roundup`. Returns `(a * b + d - 1) / d`.
+#[must_use]
+pub fn mul_u64_u64_div_u64_roundup(a: u64, b: u64, d: u64) -> u64 {
+    mul_u64_add_u64_div_u64(a, b, d.wrapping_sub(1), d)
 }
 
 fn fls(x: u32) -> u32 {
@@ -587,5 +614,154 @@ mod tests {
         }
         assert_eq!(rational_best_approximation(1, 0, 100, 20), (1, 0));
         assert_eq!(rational_best_approximation(0, 1, 100, 20), (0, 1));
+    }
+
+    #[test]
+    fn mul_u64_u64_div_u64_matches_linux_test_vectors() {
+        let cases = [
+            (0xb, 0x7, 0x3, 0x19, 1),
+            (0xffff_0000, 0xffff_0000, 0xf, 0x1110_eeef_0000_0000, 0),
+            (0xffff_ffff, 0xffff_ffff, 0x1, 0xffff_fffe_0000_0001, 0),
+            (0xffff_ffff, 0xffff_ffff, 0x2, 0x7fff_ffff_0000_0000, 1),
+            (0x1_ffff_ffff, 0xffff_ffff, 0x2, 0xffff_fffe_8000_0000, 1),
+            (0x1_ffff_ffff, 0xffff_ffff, 0x3, 0xaaaa_aaa9_aaaa_aaab, 0),
+            (0x1_ffff_ffff, 0x1_ffff_ffff, 0x4, 0xffff_ffff_0000_0000, 1),
+            (
+                0xffff_0000_0000_0000,
+                0xffff_0000_0000_0000,
+                0xffff_0000_0000_0001,
+                0xfffe_ffff_ffff_ffff,
+                1,
+            ),
+            (
+                0x3333_3333_3333_3333,
+                0x3333_3333_3333_3333,
+                0x5555_5555_5555_5555,
+                0x1eb8_51eb_851e_b851,
+                1,
+            ),
+            (0x7fff_ffff_ffff_ffff, 0x2, 0x3, 0x5555_5555_5555_5554, 1),
+            (0xffff_ffff_ffff_ffff, 0x2, 0x8000_0000_0000_0000, 0x3, 1),
+            (0xffff_ffff_ffff_ffff, 0x2, 0xc000_0000_0000_0000, 0x2, 1),
+            (
+                0xffff_ffff_ffff_ffff,
+                0x4000_0000_0000_0004,
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0007,
+                1,
+            ),
+            (
+                0xffff_ffff_ffff_ffff,
+                0x4000_0000_0000_0001,
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0001,
+                1,
+            ),
+            (
+                0xffff_ffff_ffff_ffff,
+                0x8000_0000_0000_0001,
+                0xffff_ffff_ffff_ffff,
+                0x8000_0000_0000_0001,
+                0,
+            ),
+            (
+                0xffff_ffff_ffff_fffe,
+                0x8000_0000_0000_0001,
+                0xffff_ffff_ffff_ffff,
+                0x8000_0000_0000_0000,
+                1,
+            ),
+            (
+                0xffff_ffff_ffff_ffff,
+                0x8000_0000_0000_0001,
+                0xffff_ffff_ffff_fffe,
+                0x8000_0000_0000_0001,
+                1,
+            ),
+            (
+                0xffff_ffff_ffff_ffff,
+                0x8000_0000_0000_0001,
+                0xffff_ffff_ffff_fffd,
+                0x8000_0000_0000_0002,
+                1,
+            ),
+            (
+                0x7fff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_ffff,
+                0xc000_0000_0000_0000,
+                0xaaaa_aaaa_aaaa_aaa8,
+                1,
+            ),
+            (
+                0xffff_ffff_ffff_ffff,
+                0x7fff_ffff_ffff_ffff,
+                0xa000_0000_0000_0000,
+                0xcccc_cccc_cccc_ccca,
+                1,
+            ),
+            (
+                0xffff_ffff_ffff_ffff,
+                0x7fff_ffff_ffff_ffff,
+                0x9000_0000_0000_0000,
+                0xe38e_38e3_8e38_e38b,
+                1,
+            ),
+            (
+                0x7fff_ffff_ffff_ffff,
+                0x7fff_ffff_ffff_ffff,
+                0x5000_0000_0000_0000,
+                0xcccc_cccc_cccc_ccc9,
+                1,
+            ),
+            (
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_fffe,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_fffe,
+                0,
+            ),
+            (
+                0xe610_2d25_6d7e_a3ae,
+                0x70a7_7d0b_e4c3_1201,
+                0xd63e_c35a_b322_0357,
+                0x78f8_bf8c_c86c_6e18,
+                1,
+            ),
+            (
+                0xf53b_ae05_cb86_c6e1,
+                0x3847_b32d_2f8d_32e0,
+                0xcfd4_f55a_647f_403c,
+                0x4268_7f79_d899_8d35,
+                1,
+            ),
+            (
+                0x9951_c549_8f94_1092,
+                0x1f8c_8bfd_f287_a251,
+                0xa3c8_dc5f_81ea_3fe2,
+                0x1d88_7cb2_5900_091f,
+                1,
+            ),
+            (
+                0x374f_ee9d_aa1b_b2bb,
+                0x0d0b_fbff_7b8a_e3ef,
+                0xc169_337b_d42d_5179,
+                0x03bb_2dba_ffcb_b961,
+                1,
+            ),
+            (
+                0xeac0_d03a_c10e_eaf0,
+                0x89be_05df_a162_ed9b,
+                0x92bb_1679_a41f_0e4b,
+                0xdc5f_5cc9_e270_d216,
+                1,
+            ),
+        ];
+        for (a, b, d, result, round_up) in cases {
+            assert_eq!(mul_u64_u64_div_u64(a, b, d), result);
+            assert_eq!(mul_u64_u64_div_u64_roundup(a, b, d), result + round_up);
+        }
+        assert_eq!(mul_u64_u64_div_u64(1, 1, 0), u64::MAX);
+        assert_eq!(mul_u64_u64_div_u64(u64::MAX, u64::MAX, 1), u64::MAX);
+        assert_eq!(mul_u64_add_u64_div_u64(3, 5, 4, 2), 9);
     }
 }
