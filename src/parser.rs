@@ -5,11 +5,16 @@
 //! `%d`, `%u`, `%o`, and `%x`, with an optional width and `%%` for a literal
 //! percent. Captured arguments are index ranges into the input slice. The
 //! table ends with a `pattern` of `None`, which always matches.
+//! `match_int` parses a captured substring with `simple_strtol` base 0.
 
+use crate::errno::Errno;
 use crate::string::{strcmp, strlen, strncmp};
 
 /// Linux `MAX_OPT_ARGS`.
 pub const MAX_OPT_ARGS: usize = 3;
+
+/// Linux `NUMBER_BUF_LEN` in `lib/parser.c`.
+const NUMBER_BUF_LEN: usize = 24;
 
 /// Linux `substring_t` as a half-open index range into the matched string.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -41,6 +46,57 @@ pub fn match_token(s: &[u8], table: &[MatchToken<'_>], args: &mut [Substring]) -
         }
     }
     0
+}
+
+/// Linux `match_int`.
+///
+/// Parses `arg` from `s` with `simple_strtol` base 0. Trailing bytes after the
+/// number are ignored. A substring of 24 or more bytes returns `ERANGE`.
+pub fn match_int(s: &[u8], arg: Substring) -> Result<i32, Errno> {
+    match_number(s, arg, 0)
+}
+
+fn match_number(s: &[u8], arg: Substring, base: u32) -> Result<i32, Errno> {
+    let mut buf = [0u8; NUMBER_BUF_LEN];
+    if match_strlcpy(&mut buf, s, arg, NUMBER_BUF_LEN) >= NUMBER_BUF_LEN {
+        return Err(Errno::Range);
+    }
+    let (val, end) = simple_strtol(&buf, 0, base);
+    if end == 0 {
+        return Err(Errno::Inval);
+    }
+    if val < i64::from(i32::MIN) || val > i64::from(i32::MAX) {
+        return Err(Errno::Range);
+    }
+    Ok(val as i32)
+}
+
+fn match_strlcpy(dest: &mut [u8], s: &[u8], arg: Substring, size: usize) -> usize {
+    let ret = arg.to.saturating_sub(arg.from);
+    if size == 0 || dest.is_empty() {
+        return ret;
+    }
+    let copy_cap = size.min(dest.len()).saturating_sub(1);
+    let len = ret.min(copy_cap);
+    let mut i = 0usize;
+    while i < len {
+        dest[i] = byte_at(s, arg.from + i);
+        i += 1;
+    }
+    if len < dest.len() {
+        dest[len] = 0;
+    }
+    ret
+}
+
+fn simple_strtol(s: &[u8], start: usize, base: u32) -> (i64, usize) {
+    if byte_at(s, start) == b'-' {
+        let (val, end) = simple_strtoul(s, start + 1, base);
+        ((val as i64).wrapping_neg(), end)
+    } else {
+        let (val, end) = simple_strtoul(s, start, base);
+        (val as i64, end)
+    }
 }
 
 fn match_one(s: &[u8], pattern: Option<&[u8]>, args: &mut [Substring]) -> bool {
@@ -284,5 +340,48 @@ mod tests {
 
         assert_eq!(match_token(b"size=", TABLE, &mut args), 0);
         assert_eq!(match_token(b"name=", TABLE, &mut args), 0);
+    }
+
+    #[test]
+    fn match_int_parses_base0_and_rejects_range() {
+        let mut args = [Substring::default(); MAX_OPT_ARGS];
+        let input = b"size=42";
+        assert_eq!(match_token(input, TABLE, &mut args), 2);
+        assert_eq!(match_int(input, args[0]), Ok(42));
+
+        assert_eq!(match_int(b"-7", Substring { from: 0, to: 2 }), Ok(-7));
+        assert_eq!(match_int(b"0x10", Substring { from: 0, to: 4 }), Ok(16));
+        assert_eq!(match_int(b"010", Substring { from: 0, to: 3 }), Ok(8));
+        assert_eq!(match_int(b"12abc", Substring { from: 0, to: 5 }), Ok(12));
+        assert_eq!(match_int(b"-", Substring { from: 0, to: 1 }), Ok(0));
+        assert_eq!(
+            match_int(b"", Substring { from: 0, to: 0 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_int(b"abc", Substring { from: 0, to: 3 }),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            match_int(b"2147483647", Substring { from: 0, to: 10 }),
+            Ok(i32::MAX)
+        );
+        assert_eq!(
+            match_int(b"2147483648", Substring { from: 0, to: 10 }),
+            Err(Errno::Range)
+        );
+        assert_eq!(
+            match_int(b"-2147483648", Substring { from: 0, to: 11 }),
+            Ok(i32::MIN)
+        );
+        assert_eq!(
+            match_int(b"-2147483649", Substring { from: 0, to: 11 }),
+            Err(Errno::Range)
+        );
+        let long = [b'1'; 24];
+        assert_eq!(
+            match_int(&long, Substring { from: 0, to: 24 }),
+            Err(Errno::Range)
+        );
     }
 }

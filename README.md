@@ -106,6 +106,8 @@ Slice 49 adds `string_upper` and `string_lower`.
 
 Slice 50 adds `match_token`.
 
+Slice 51 adds `match_int`.
+
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
 ## Build and test
