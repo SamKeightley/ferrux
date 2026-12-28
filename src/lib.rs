@@ -4,7 +4,7 @@
 //! Slice 1 covers errno, bits, and bitmaps. Slice 2 adds list heads, rbtrees,
 //! and cpumasks. Slice 3 adds hash lists and XArray-style sparse maps.
 //! Slice 4 adds lockless-style lists and heapsort. Slice 5 adds IDR allocation
-//! and `xa_alloc` on XArray. Slice 6 adds a bounded maple-tree range map. Slice 7 adds maple gap allocation.
+//! and `xa_alloc` on XArray. Slice 6 adds a bounded maple-tree range map. Slice 7 adds maple gap allocation. Slice 8 adds maple cyclic allocation.
 
 #![no_std]
 #![forbid(unsafe_code)]

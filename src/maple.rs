@@ -147,6 +147,38 @@ impl<'a, T: Clone> MapleTree<'a, T> {
         Ok(start)
     }
 
+    /// Linux `mtree_alloc_cyclic`: allocate one index, searching from `*next`.
+    ///
+    /// Returns the allocated index and whether the search wrapped to `range_lo`.
+    pub fn alloc_cyclic(
+        &mut self,
+        entry: T,
+        range_lo: u64,
+        range_hi: u64,
+        next: &mut u64,
+    ) -> Result<(u64, bool), Errno> {
+        if range_lo > range_hi {
+            return Err(Errno::Inval);
+        }
+        let start_at = if *next > range_lo { *next } else { range_lo };
+        let (index, wrapped) = if start_at > range_hi {
+            let index = self.empty_area(range_lo, range_hi, 1)?;
+            (index, true)
+        } else {
+            match self.empty_area(start_at, range_hi, 1) {
+                Ok(index) => (index, false),
+                Err(Errno::Busy) if start_at > range_lo => {
+                    let index = self.empty_area(range_lo, range_hi, 1)?;
+                    (index, true)
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        self.insert(index, entry)?;
+        *next = index.saturating_add(1);
+        Ok((index, wrapped))
+    }
+
     /// Linux `mtree_erase`: remove the whole range containing `index`.
     pub fn erase(&mut self, index: u64) -> Option<T> {
         for range in self.ranges.iter_mut() {
@@ -309,5 +341,30 @@ mod tests {
         assert_eq!(tree.alloc_range(5, 3, 0, 10).unwrap_err(), Errno::Busy);
         assert_eq!(tree.empty_area(5, 4, 1).unwrap_err(), Errno::Inval);
         assert_eq!(tree.empty_area(0, 10, 0).unwrap_err(), Errno::Inval);
+    }
+
+    #[test]
+    fn alloc_cyclic_wraps_and_reuses_holes() {
+        let mut slots = arena();
+        let mut tree = MapleTree::new(&mut slots);
+        let mut next = 0;
+        assert_eq!(tree.alloc_cyclic(1, 0, 3, &mut next).unwrap(), (0, false));
+        assert_eq!(next, 1);
+        assert_eq!(tree.alloc_cyclic(2, 0, 3, &mut next).unwrap(), (1, false));
+        assert_eq!(tree.alloc_cyclic(3, 0, 3, &mut next).unwrap(), (2, false));
+        assert_eq!(tree.alloc_cyclic(4, 0, 3, &mut next).unwrap(), (3, false));
+        assert_eq!(next, 4);
+        assert_eq!(
+            tree.alloc_cyclic(5, 0, 3, &mut next).unwrap_err(),
+            Errno::Busy
+        );
+        assert_eq!(tree.erase(1), Some(2));
+        assert_eq!(tree.alloc_cyclic(6, 0, 3, &mut next).unwrap(), (1, true));
+        assert_eq!(tree.load(1), Some(&6));
+        assert_eq!(next, 2);
+        assert_eq!(
+            tree.alloc_cyclic(7, 5, 4, &mut next).unwrap_err(),
+            Errno::Inval
+        );
     }
 }
