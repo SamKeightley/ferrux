@@ -285,10 +285,26 @@ impl Lzma2 {
     }
 
     fn rc_bittree_reverse(&mut self, probs: &mut [u16], dest: &mut u32, limit: u32, input: &[u8]) {
+        self.rc_bittree_reverse_base(probs, 0, dest, limit, input);
+    }
+
+    fn rc_bittree_reverse_base(
+        &mut self,
+        probs: &mut [u16],
+        base: usize,
+        dest: &mut u32,
+        limit: u32,
+        input: &[u8],
+    ) {
         let mut symbol = 1u32;
         let mut i = 0u32;
         loop {
-            if self.rc_bit(&mut probs[symbol as usize], input) != 0 {
+            let index = base.wrapping_add(symbol as usize);
+            if index >= probs.len() {
+                *dest = u32::MAX;
+                return;
+            }
+            if self.rc_bit(&mut probs[index], input) != 0 {
                 symbol = (symbol << 1) + 1;
                 *dest += 1 << i;
             } else {
@@ -458,10 +474,14 @@ impl Lzma2 {
             self.rep0 = 2 + (dist_slot & 1);
             if dist_slot < DIST_MODEL_END {
                 self.rep0 <<= limit;
-                let start = (self.rep0 - dist_slot - 1) as usize;
-                let mut special = self.dist_special;
+                // Linux indexes `dist_special + rep0 - dist_slot - 1`, and the
+                // reverse tree reads from index 1. Slot 4 therefore starts at -1.
+                let base = (self.rep0 as usize)
+                    .wrapping_sub(dist_slot as usize)
+                    .wrapping_sub(1);
                 let mut dest = self.rep0;
-                self.rc_bittree_reverse(&mut special[start..], &mut dest, limit, input);
+                let mut special = self.dist_special;
+                self.rc_bittree_reverse_base(&mut special, base, &mut dest, limit, input);
                 self.dist_special = special;
                 self.rep0 = dest;
             } else {

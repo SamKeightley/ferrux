@@ -2,6 +2,8 @@
 //! XZ stream decoder matching Linux `lib/xz/xz_dec_stream.c`.
 
 use crate::crc32::crc32_le;
+use crate::sha256::{SHA256_DIGEST_SIZE, Sha256Ctx, sha256_final, sha256_init, sha256_update};
+use crate::xz_bcj::XzBcj;
 use crate::xz_lzma2::Lzma2;
 
 /// Linux `XZ_SINGLE`.
@@ -80,7 +82,11 @@ pub struct XzDec {
     pos: u32,
     vli: u64,
     crc32: u32,
+    crc64: u64,
+    sha256: Sha256Ctx,
+    check: [u8; SHA256_DIGEST_SIZE],
     check_type: u8,
+    bcj_active: bool,
     allow_buf_error: bool,
     block_compressed: u64,
     block_uncompressed: u64,
@@ -97,6 +103,7 @@ pub struct XzDec {
     temp_pos: usize,
     temp_size: usize,
     lzma2: Lzma2,
+    bcj: XzBcj,
 }
 
 impl XzDec {
@@ -108,7 +115,11 @@ impl XzDec {
             pos: 0,
             vli: 0,
             crc32: 0,
+            crc64: 0,
+            sha256: sha256_init(),
+            check: [0; SHA256_DIGEST_SIZE],
             check_type: 0,
+            bcj_active: false,
             allow_buf_error: false,
             block_compressed: VLI_UNKNOWN,
             block_uncompressed: VLI_UNKNOWN,
@@ -125,6 +136,7 @@ impl XzDec {
             temp_pos: 0,
             temp_size: 12,
             lzma2: Lzma2::new(mode, dict_max),
+            bcj: XzBcj::new(mode),
         };
         dec.reset();
         dec
@@ -271,7 +283,12 @@ impl XzDec {
                 Seq::BlockUncompress => {
                     let in_start = *in_pos;
                     let out_start = *out_pos;
-                    let ret = self.lzma2.run(input, in_pos, output, out_pos, dict);
+                    let ret = if self.bcj_active {
+                        self.bcj
+                            .run(&mut self.lzma2, input, in_pos, output, out_pos, dict)
+                    } else {
+                        self.lzma2.run(input, in_pos, output, out_pos, dict)
+                    };
                     self.observed_compressed += (*in_pos - in_start) as u64;
                     self.observed_uncompressed += (*out_pos - out_start) as u64;
                     if self.observed_compressed > self.block_compressed
@@ -279,9 +296,7 @@ impl XzDec {
                     {
                         return XzRet::DataError;
                     }
-                    if self.check_type == 1 {
-                        self.crc32 = xz_crc32(&output[out_start..*out_pos], self.crc32);
-                    }
+                    self.update_check(&output[out_start..*out_pos]);
                     if ret != XzRet::StreamEnd {
                         return ret;
                     }
@@ -297,9 +312,7 @@ impl XzDec {
                     }
                     self.block_hash.unpadded +=
                         u64::from(self.block_header_size) + self.observed_compressed;
-                    if self.check_type == 1 {
-                        self.block_hash.unpadded += 4;
-                    }
+                    self.block_hash.unpadded += check_size(self.check_type) as u64;
                     self.block_hash.uncompressed += self.observed_uncompressed;
                     self.block_hash.update();
                     self.block_count += 1;
@@ -316,14 +329,14 @@ impl XzDec {
                         *in_pos += 1;
                         self.observed_compressed += 1;
                     }
+                    self.prepare_check();
+                    self.pos = 0;
                     self.seq = Seq::BlockCheck;
                 }
                 Seq::BlockCheck => {
-                    if self.check_type == 1 {
-                        let ret = self.crc32_validate(input, in_pos);
-                        if ret != XzRet::StreamEnd {
-                            return ret;
-                        }
+                    let ret = self.check_validate(input, in_pos);
+                    if ret != XzRet::StreamEnd {
+                        return ret;
                     }
                     self.seq = Seq::BlockStart;
                 }
@@ -439,7 +452,7 @@ impl XzDec {
             return XzRet::OptionsError;
         }
         self.check_type = self.temp[7];
-        if self.check_type > 1 {
+        if check_size(self.check_type) == 0 && self.check_type != 0 {
             return XzRet::OptionsError;
         }
         XzRet::Ok
@@ -474,7 +487,7 @@ impl XzDec {
         if xz_crc32(&self.temp[..self.temp_size], 0) != expect {
             return XzRet::DataError;
         }
-        if self.temp[1] & 0x3F != 0 {
+        if self.temp[1] & 0x3E != 0 {
             return XzRet::OptionsError;
         }
         let mut pos = 2usize;
@@ -493,6 +506,21 @@ impl XzDec {
             self.block_uncompressed = self.vli;
         } else {
             self.block_uncompressed = VLI_UNKNOWN;
+        }
+        self.bcj_active = self.temp[1] & 0x01 != 0;
+        if self.bcj_active {
+            if self.temp_size - pos < 2 {
+                return XzRet::OptionsError;
+            }
+            let ret = self.bcj.reset(self.temp[pos]);
+            pos += 1;
+            if ret != XzRet::Ok {
+                return ret;
+            }
+            if self.temp[pos] != 0 {
+                return XzRet::OptionsError;
+            }
+            pos += 1;
         }
         if self.temp_size - pos < 2 {
             return XzRet::DataError;
@@ -521,7 +549,56 @@ impl XzDec {
         }
         self.observed_compressed = 0;
         self.observed_uncompressed = 0;
+        self.crc32 = 0;
+        self.crc64 = 0;
+        self.sha256 = sha256_init();
         XzRet::Ok
+    }
+
+    fn update_check(&mut self, data: &[u8]) {
+        match self.check_type {
+            1 => self.crc32 = xz_crc32(data, self.crc32),
+            4 => self.crc64 = xz_crc64(data, self.crc64),
+            10 => sha256_update(&mut self.sha256, data),
+            _ => {}
+        }
+    }
+
+    fn prepare_check(&mut self) {
+        match self.check_type {
+            4 => self.check[..8].copy_from_slice(&self.crc64.to_le_bytes()),
+            10 => {
+                let mut digest = [0u8; SHA256_DIGEST_SIZE];
+                sha256_final(&mut self.sha256, &mut digest);
+                self.check = digest;
+            }
+            _ => {}
+        }
+    }
+
+    fn check_validate(&mut self, input: &[u8], in_pos: &mut usize) -> XzRet {
+        let size = check_size(self.check_type);
+        if size == 0 {
+            return XzRet::StreamEnd;
+        }
+        if self.check_type == 1 {
+            return self.crc32_validate(input, in_pos);
+        }
+        loop {
+            if *in_pos == input.len() {
+                return XzRet::Ok;
+            }
+            if self.check[self.pos as usize] != input[*in_pos] {
+                return XzRet::DataError;
+            }
+            *in_pos += 1;
+            self.pos += 1;
+            if self.pos as usize >= size {
+                self.pos = 0;
+                self.crc32 = 0;
+                return XzRet::StreamEnd;
+            }
+        }
     }
 
     fn vli_from_temp(&mut self, pos: &mut usize) -> XzRet {
@@ -533,6 +610,46 @@ impl XzDec {
 
 fn xz_crc32(buf: &[u8], crc: u32) -> u32 {
     !crc32_le(!crc, buf)
+}
+
+fn check_size(check_type: u8) -> usize {
+    match check_type {
+        0 => 0,
+        1 => 4,
+        4 => 8,
+        10 => 32,
+        _ => 0,
+    }
+}
+
+const fn crc64_xz_table() -> [u64; 256] {
+    let mut table = [0u64; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u64;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xC96C_5795_D787_0F42
+            } else {
+                crc >> 1
+            };
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+}
+
+const CRC64_XZ_TABLE: [u64; 256] = crc64_xz_table();
+
+fn xz_crc64(buf: &[u8], mut crc: u64) -> u64 {
+    crc = !crc;
+    for &byte in buf {
+        crc = CRC64_XZ_TABLE[((crc as u8) ^ byte) as usize] ^ (crc >> 8);
+    }
+    !crc
 }
 
 #[cfg(test)]
@@ -605,5 +722,107 @@ mod tests {
             assert!(ret == XzRet::Ok || ret == XzRet::BufError);
         }
         assert_eq!(&out[..out_at], PLAIN);
+    }
+
+    fn decode_single(stream: &[u8], out: &mut [u8]) -> (XzRet, usize) {
+        let mut dec = XzDec::new(XzMode::Single, 0);
+        let mut input_pos = 0usize;
+        let mut out_pos = 0usize;
+        let mut dict = [0u8; 1];
+        let ret = dec.run(stream, &mut input_pos, out, &mut out_pos, &mut dict);
+        (ret, out_pos)
+    }
+
+    const XZ_CRC64: &[u8] = b"\xfd7zXZ\x00\x00\x04\xe6\xd6\xb4\x46\x02\x00\x21\x01\x16\x00\x00\x00\x74\x2f\xe5\xa3\xe0\x00\x45\x00\x28\x5d\x00\x25\x1b\xc9\x27\x0d\x04\xf1\x69\xbb\xb9\xaf\x24\xaf\x9b\x97\x08\x28\x68\x5f\xf8\x04\x84\x79\x15\xea\xed\xeb\x0e\x94\xb0\xc8\x10\xcd\x06\x3d\xc4\x48\xf8\x00\x00\x00\x77\xd6\xd8\xc3\x2c\x4e\x68\x0e\x00\x01\x44\x46\x8f\xdb\x2c\x2b\x1f\xb6\xf3\x7d\x01\x00\x00\x00\x00\x04\x59\x5a";
+    const XZ_SHA256: &[u8] = b"\xfd7zXZ\x00\x00\x0a\xe1\xfb\x0c\xa1\x02\x00\x21\x01\x16\x00\x00\x00\x74\x2f\xe5\xa3\xe0\x00\x45\x00\x28\x5d\x00\x25\x1b\xc9\x27\x0d\x04\xf1\x69\xbb\xb9\xaf\x24\xaf\x9b\x97\x08\x28\x68\x5f\xf8\x04\x84\x79\x15\xea\xed\xeb\x0e\x94\xb0\xc8\x10\xcd\x06\x3d\xc4\x48\xf8\x00\x00\x00\x8b\x71\x20\x9c\x19\x7e\xad\x77\xf7\xec\x96\xda\x03\x52\x7c\x70\x84\x37\xb4\xd4\x19\x9c\xb0\xac\x94\xe0\x35\x67\xdc\x00\xa8\x11\x00\x01\x5c\x46\xd6\x43\x37\xa9\x18\x9b\x4b\x9a\x01\x00\x00\x00\x00\x0a\x59\x5a";
+    const XZ_NONE: &[u8] = b"\xfd7zXZ\x00\x00\x00\xff\x12\xd9\x41\x02\x00\x21\x01\x16\x00\x00\x00\x74\x2f\xe5\xa3\xe0\x00\x45\x00\x28\x5d\x00\x25\x1b\xc9\x27\x0d\x04\xf1\x69\xbb\xb9\xaf\x24\xaf\x9b\x97\x08\x28\x68\x5f\xf8\x04\x84\x79\x15\xea\xed\xeb\x0e\x94\xb0\xc8\x10\xcd\x06\x3d\xc4\x48\xf8\x00\x00\x00\x00\x01\x3c\x46\x71\x28\xca\xcc\x06\x72\x9e\x7a\x01\x00\x00\x00\x00\x00\x59\x5a";
+    const XZ_X86: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x02\x01\x04\x00\x21\x01\x00\x00\xda\x33\xad\x03\xe0\x00\x50\x00\x30\x5d\x00\x74\x05\x3c\x19\x38\xb7\x16\x02\x55\x5a\x16\xd9\x77\xd7\x12\x54\x8b\xb4\xb3\x9f\xad\xef\xc4\xdf\x1c\x6e\x7e\x9e\x6b\xac\xb7\xac\x46\x2c\x5a\x5d\xf6\x68\x4b\x9e\xa1\xd3\x68\xfe\xcf\x53\x00\x00\x00\x9c\xc8\x90\xff\x00\x01\x48\x51\x44\x11\x4a\x04\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+    const PLAIN_X86: &[u8] = b"\xe8\x10\x00\x00\x00\x90\xe9\x20\x00\x00\x00Join us now and share the software Join us now and share the software ";
+    const XZ_POWERPC: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x02\x01\x05\x00\x21\x01\x16\x00\xa8\x55\x69\xd4\xe0\x00\x51\x00\x32\x5d\x00\x24\x00\x2c\x0a\x63\x08\xaa\x65\x9e\x89\x64\x56\xf8\xd5\x4e\x4b\xb2\x34\x9d\xc9\xca\x74\xa3\x31\xf5\x4a\x43\x98\x81\x92\xa9\x85\x36\x8c\xc3\x84\xda\x32\xb8\x6b\xd6\xb9\x2b\xd3\x48\x6e\x69\x0f\x00\x00\x00\x00\x00\xa2\x65\x8c\xbb\x00\x01\x4a\x52\x7c\x22\x75\xaf\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+    const PLAIN_POWERPC: &[u8] = b"\x48\x00\x00\x05\x60\x00\x00\x00\x48\x00\x01\x01Join us now and share the software Join us now and share the software ";
+    const XZ_ARM: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x02\x01\x07\x00\x21\x01\x16\x00\xa3\xf4\xa1\x99\xe0\x00\x51\x00\x32\x5d\x00\x01\x80\x91\xe1\x14\x75\x93\xa2\x4b\xe4\x90\xd9\x2b\x47\xcf\xf2\x12\x50\x03\xa9\xc7\xda\xf2\x8d\xf8\xf7\x8d\x75\x57\x7d\x4e\x63\xf3\xcf\x19\xe6\x65\xc4\x24\x57\x56\x12\x75\x31\x2d\xfa\x84\x40\x00\x00\x00\x00\x00\xec\xee\x57\x85\x00\x01\x4a\x52\x7c\x22\x75\xaf\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+    const PLAIN_ARM: &[u8] = b"\x01\x02\x03\xeb\x00\x00\x00\x00\x10\x00\x00\xebJoin us now and share the software Join us now and share the software ";
+    const XZ_ARMTHUMB: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x02\x01\x08\x00\x21\x01\x16\x00\x76\x46\xf7\x68\xe0\x00\x4f\x00\x32\x5d\x00\x00\x3c\x21\x48\xf2\xe5\x01\x06\xd6\x82\x1e\x85\xa5\x4b\xf3\xef\x91\x18\xfa\x4b\x5e\xfd\x6d\x9b\x88\xd0\x5a\x2c\x35\xce\x10\xdd\x23\x08\x19\x38\x85\x89\x13\xa6\x95\xa1\x77\x34\x23\xec\xf3\xe6\x80\x00\x00\x00\x00\xf4\xfb\x23\x39\x00\x01\x4a\x50\x50\x43\x7b\x41\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+    const PLAIN_ARMTHUMB: &[u8] = b"\x00\xf0\x10\xf8\x00\x00\x04\xf0\x20\xf8Join us now and share the software Join us now and share the software ";
+    const XZ_SPARC: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x02\x01\x09\x00\x21\x01\x16\x00\xd3\x95\xab\xa3\xe0\x00\x51\x00\x31\x5d\x00\x20\x00\x2c\x08\x01\x00\x3b\xde\xb0\x62\x8c\x3f\x7a\x9b\x7f\xf4\x6d\xb6\x99\x86\x71\x5f\xaf\x3b\xda\xfa\xfe\xcb\x23\x31\xab\x56\x89\xdf\xe0\x63\xb0\x91\xe4\x4a\x5d\x8e\x13\x91\xab\x1d\x7f\x00\x00\x00\x00\x00\x00\xba\x7c\x72\xa1\x00\x01\x49\x52\xbf\x71\x58\x84\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+    const PLAIN_SPARC: &[u8] = b"\x40\x00\x00\x04\x01\x00\x00\x00\x7f\xff\xff\xffJoin us now and share the software Join us now and share the software ";
+    const XZ_ARM64: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x03\xc1\x3f\x58\x0a\x00\x21\x01\x08\x00\x00\x00\xf0\x16\xfa\x99\xe0\x00\x57\x00\x37\x5d\x00\x0f\x88\xc2\x80\xc7\xa0\x5c\x3e\xfb\x35\x49\x01\x10\x4e\x3d\x89\xab\xf0\x24\x70\xa0\xf3\xee\x39\x3b\x43\x35\xc3\x22\xdc\x66\xcb\xa3\xd4\x15\xb5\xe2\x0c\x94\x68\x76\xee\x12\x57\xbb\x32\x50\x16\xde\x5b\xae\x00\x00\x00\x00\x00\x00\xb9\x42\x55\xb6\x00\x01\x53\x58\x7a\x62\xa0\xd4\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+    const PLAIN_ARM64: &[u8] = b"\x1f\x20\x03\xd5\x08\x00\x00\x94\x00\x00\x00\xb0\x1f\x20\x03\xd5Join us now and share the software Join us now and share the software \x00\x00";
+    const XZ_RISCV: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x03\xc1\x3e\x56\x0b\x00\x21\x01\x08\x00\x00\x00\xc2\xa6\x50\x72\xe0\x00\x55\x00\x36\x5d\x00\x09\x80\x33\x5e\x2e\x14\xc7\x6f\xd1\x93\xc3\xae\x02\x7b\x43\xdf\x8f\xcd\x77\x05\xa0\x44\xbc\xe0\x9b\x75\x8c\x3e\x6e\xd5\x3f\xe7\x78\x25\x73\x39\x63\x00\xf1\x70\x1c\xf7\x3e\xa2\x43\x3a\x9a\x30\xec\xb5\xa1\x20\x00\x00\x00\x00\x00\x78\x4b\x7d\xc8\x00\x01\x52\x56\x3c\x7e\x03\x2a\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+    const PLAIN_RISCV: &[u8] = b"\x13\x00\x00\x00\xef\x00\x80\x00\x97\x00\x00\x00\xe7\x80\x00\x00Join us now and share the software Join us now and share the software ";
+    const XZ_IA64: &[u8] = b"\xfd7zXZ\x00\x00\x01\x69\x22\xde\x36\x02\x01\x06\x00\x21\x01\x16\x00\x06\x27\xfd\x52\xe0\x00\x45\x00\x28\x5d\x00\x25\x1b\xc9\x27\x0d\x04\xf1\x69\xbb\xb9\xaf\x24\xaf\x9b\x97\x08\x28\x68\x5f\xf8\x04\x84\x79\x15\xea\xed\xeb\x0e\x94\xb0\xc8\x10\xcd\x06\x3d\xc4\x48\xf8\x00\x00\x00\xd2\x46\x44\x93\x00\x01\x40\x46\x8b\x1e\x40\x4f\x90\x42\x99\x0d\x01\x00\x00\x00\x00\x01\x59\x5a";
+
+    #[test]
+    fn xz_dec_verifies_crc64_sha256_and_none_checks() {
+        assert_eq!(xz_crc64(b"123456789", 0), 0x995d_c9bb_df19_39fa);
+        let mut out = [0u8; 128];
+        let (ret, n) = decode_single(XZ_CRC64, &mut out);
+        assert_eq!(ret, XzRet::StreamEnd);
+        assert_eq!(&out[..n], PLAIN);
+
+        let (ret, n) = decode_single(XZ_SHA256, &mut out);
+        assert_eq!(ret, XzRet::StreamEnd);
+        assert_eq!(&out[..n], PLAIN);
+
+        let (ret, n) = decode_single(XZ_NONE, &mut out);
+        assert_eq!(ret, XzRet::StreamEnd);
+        assert_eq!(&out[..n], PLAIN);
+
+        let mut bad = [0u8; 100];
+        bad.copy_from_slice(XZ_CRC64);
+        bad[80] ^= 1;
+        let (ret, _) = decode_single(&bad, &mut out);
+        assert_eq!(ret, XzRet::DataError);
+    }
+
+    #[test]
+    fn xz_dec_applies_linux_bcj_filters() {
+        let cases: [(&[u8], &[u8]); 7] = [
+            (XZ_X86, PLAIN_X86),
+            (XZ_POWERPC, PLAIN_POWERPC),
+            (XZ_ARM, PLAIN_ARM),
+            (XZ_ARMTHUMB, PLAIN_ARMTHUMB),
+            (XZ_SPARC, PLAIN_SPARC),
+            (XZ_ARM64, PLAIN_ARM64),
+            (XZ_RISCV, PLAIN_RISCV),
+        ];
+        let mut out = [0u8; 128];
+        for (stream, plain) in cases {
+            let (ret, n) = decode_single(stream, &mut out);
+            assert_eq!(ret, XzRet::StreamEnd);
+            assert_eq!(&out[..n], plain);
+        }
+
+        let (ret, _) = decode_single(XZ_IA64, &mut out);
+        assert_eq!(ret, XzRet::OptionsError);
+    }
+
+    #[test]
+    fn xz_dec_bcj_prealloc_resumes_across_small_buffers() {
+        let mut dec = XzDec::new(XzMode::Prealloc, 4096);
+        let mut dict = [0u8; 4096];
+        let mut out = [0u8; 81];
+        let mut in_at = 0usize;
+        let mut out_at = 0usize;
+        loop {
+            let in_end = (in_at + 7).min(XZ_X86.len());
+            let out_end = (out_at + 5).min(out.len());
+            let mut in_pos = 0usize;
+            let mut out_pos = 0usize;
+            let ret = dec.run(
+                &XZ_X86[in_at..in_end],
+                &mut in_pos,
+                &mut out[out_at..out_end],
+                &mut out_pos,
+                &mut dict,
+            );
+            in_at += in_pos;
+            out_at += out_pos;
+            if ret == XzRet::StreamEnd {
+                break;
+            }
+            assert!(ret == XzRet::Ok || ret == XzRet::BufError);
+        }
+        assert_eq!(&out[..out_at], PLAIN_X86);
     }
 }

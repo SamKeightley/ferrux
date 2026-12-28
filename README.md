@@ -330,7 +330,7 @@ Slice 161 adds `zlib_inflate`.
 
 Slice 162 adds `zlib_deflate`.
 
-Slice 163 adds `xz_dec`.
+Slice 163 adds `xz_dec`, including CRC64 and SHA-256 checks and the BCJ filters.
 
 Reference kernel for this slice: Linux 7.4.0 (`Baby Opossum Posse`) at `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`.
 
