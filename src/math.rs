@@ -13,6 +13,7 @@
 //! `reciprocal_value_adv` builds the advanced multiplier used by JIT divide.
 //! `rational_best_approximation` finds a bounded continued-fraction convergent.
 //! `mul_u64_u64_div_u64` multiplies two `u64` values and divides the 128-bit product.
+//! `div64_u64` divides two `u64` values.
 
 const LOGTABLE: [u16; 256] = [
     0x0000, 0x0171, 0x02e0, 0x044e, 0x05ba, 0x0725, 0x088e, 0x09f7, 0x0b5d, 0x0cc3, 0x0e27, 0x0f8a,
@@ -257,6 +258,25 @@ pub fn mul_u64_u64_div_u64(a: u64, b: u64, d: u64) -> u64 {
 #[must_use]
 pub fn mul_u64_u64_div_u64_roundup(a: u64, b: u64, d: u64) -> u64 {
     mul_u64_add_u64_div_u64(a, b, d.wrapping_sub(1), d)
+}
+
+/// Linux `div64_u64`. Returns `dividend / divisor`.
+///
+/// A zero divisor returns `u64::MAX`; Linux divides by zero on that path.
+#[must_use]
+pub fn div64_u64(dividend: u64, divisor: u64) -> u64 {
+    dividend.checked_div(divisor).unwrap_or(u64::MAX)
+}
+
+/// Linux `div64_u64_rem`. Returns `(quotient, remainder)`.
+///
+/// A zero divisor returns `(u64::MAX, dividend)`.
+#[must_use]
+pub fn div64_u64_rem(dividend: u64, divisor: u64) -> (u64, u64) {
+    match dividend.checked_div(divisor) {
+        Some(quot) => (quot, dividend % divisor),
+        None => (u64::MAX, dividend),
+    }
 }
 
 fn fls(x: u32) -> u32 {
@@ -763,5 +783,71 @@ mod tests {
         assert_eq!(mul_u64_u64_div_u64(1, 1, 0), u64::MAX);
         assert_eq!(mul_u64_u64_div_u64(u64::MAX, u64::MAX, 1), u64::MAX);
         assert_eq!(mul_u64_add_u64_div_u64(3, 5, 4, 2), 9);
+    }
+
+    #[test]
+    fn div64_u64_matches_linux_test_vectors() {
+        let dividends = [
+            0x0000_0000_ab27_5080,
+            0x0000_000f_e73c_1959,
+            0x0000_00e5_4c0a_74b1,
+            0x0000_0d43_98ff_1ef9,
+            0x0000_a18c_2ee1_c097,
+            0x0007_9fb8_0b07_2e4a,
+            0x0072_db27_380d_d689,
+            0x0842_f488_162e_2284,
+            0xf667_4541_1d8a_b063,
+            0xffff_ffff_ffff_fffb,
+            0xffff_ffff_ffff_fffc,
+            0xffff_ffff_ffff_ffff,
+        ];
+        let divisors = [
+            0x0000_0009_u64,
+            0x0000_007c,
+            0x0000_0204,
+            0x0000_cb5b,
+            0x0001_0000,
+            0x0008_a880,
+            0x003f_d3ae,
+            0x0b65_8fac,
+            0x8000_0001,
+            0xdc08_b349,
+            0xffff_fffe,
+            0xffff_ffff,
+        ];
+        let first_row = [
+            (0x0000_0000_1304_5e47, 0x0000_0001),
+            (0x0000_0000_0161_596c, 0x0000_0030),
+            (0x0000_0000_0054_e9d4, 0x0000_0130),
+            (0x0000_0000_0000_d776, 0x0000_278e),
+            (0x0000_0000_0000_ab27, 0x0000_5080),
+            (0x0000_0000_0000_13c4, 0x0004_ce80),
+            (0x0000_0000_0000_02ae, 0x001e_143c),
+            (0x0000_0000_0000_000f, 0x0033_e56c),
+            (0x0000_0000_0000_0001, 0x2b27_507f),
+            (0x0000_0000_0000_0000, 0xab27_5080),
+            (0x0000_0000_0000_0000, 0xab27_5080),
+            (0x0000_0000_0000_0000, 0xab27_5080),
+        ];
+        for (divisor, (quot, rem)) in divisors.iter().zip(first_row) {
+            assert_eq!(div64_u64(dividends[0], *divisor), quot);
+            assert_eq!(div64_u64_rem(dividends[0], *divisor), (quot, rem));
+        }
+        for dividend in dividends {
+            for divisor in divisors {
+                assert_eq!(div64_u64(dividend, divisor), dividend / divisor);
+                assert_eq!(
+                    div64_u64_rem(dividend, divisor),
+                    (dividend / divisor, dividend % divisor)
+                );
+            }
+        }
+        assert_eq!(div64_u64(0xffff_ffff_ffff_ffff, 0x1_0000_0000), 0xffff_ffff);
+        assert_eq!(
+            div64_u64_rem(0xffff_ffff_ffff_ffff, 0x8000_0000_0000_0001),
+            (1, 0x7fff_ffff_ffff_fffe)
+        );
+        assert_eq!(div64_u64(1, 0), u64::MAX);
+        assert_eq!(div64_u64_rem(7, 0), (u64::MAX, 7));
     }
 }
