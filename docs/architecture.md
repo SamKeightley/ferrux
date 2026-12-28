@@ -6,7 +6,7 @@
 
 `rlinux-nrp` is a native Rust rewrite of the Linux kernel. The crate is `#![no_std]`, forbids `unsafe`, and takes zero crates.io dependencies. Linux C and in-tree Rust-for-Linux code are semantic oracles only.
 
-Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`. Slice 23 adds `get_options`. Slice 24 adds `parse_option_str`. Slice 25 adds `next_arg`. Slice 26 adds `kstrtoull`. Slice 27 adds `kstrtoll`. Slice 28 adds `kstrtouint` and `kstrtoint`. Slice 29 adds `kstrtou16` and `kstrtos16`. Slice 30 adds `kstrtou8` and `kstrtos8`. Slice 31 adds `kstrtobool`. Slice 32 adds `kstrtoudec64`. Slice 33 adds `kstrtodec64`. Slice 34 adds `hex_to_bin`. Slice 35 adds `hex2bin`. Slice 36 adds `bin2hex`. Slice 37 adds `hex_dump_to_buffer`. Slice 38 adds `mac_pton`. Slice 39 adds `uuid_parse`. Slice 40 adds `guid_parse`. Slice 41 adds `guid_equal` and `uuid_equal`. Slice 42 adds `guid_copy`, `uuid_copy`, `guid_is_null`, and `uuid_is_null`. Slice 43 adds `import_guid`, `export_guid`, `import_uuid`, and `export_uuid`.
+Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked lists, red-black trees, and cpumasks. Slice 3 adds hash lists and XArray maps. Slice 4 adds llist and heapsort. Slice 5 adds IDR and `xa_alloc`. Slice 6 adds a bounded maple-tree range map without RCU or the full C node-type matrix. Slice 7 adds lowest/highest gap allocation. Slice 8 adds cyclic single-index allocation. Slice 9 adds IDA bitmaps. Slice 10 adds bounded `lib/string.c` helpers. Slice 11 adds maple prev/next walk. Slice 12 adds `skip_spaces` and `strim`. Slice 13 adds maple destroy. Slice 14 adds `sysfs_streq`. Slice 15 adds maple dup. Slice 16 adds `match_string`. Slice 17 adds `sysfs_match_string`. Slice 18 adds `kbasename`. Slice 19 adds `strreplace`. Slice 20 adds `memcpy_and_pad`. Slice 21 adds `memparse`. Slice 22 adds `get_option`. Slice 23 adds `get_options`. Slice 24 adds `parse_option_str`. Slice 25 adds `next_arg`. Slice 26 adds `kstrtoull`. Slice 27 adds `kstrtoll`. Slice 28 adds `kstrtouint` and `kstrtoint`. Slice 29 adds `kstrtou16` and `kstrtos16`. Slice 30 adds `kstrtou8` and `kstrtos8`. Slice 31 adds `kstrtobool`. Slice 32 adds `kstrtoudec64`. Slice 33 adds `kstrtodec64`. Slice 34 adds `hex_to_bin`. Slice 35 adds `hex2bin`. Slice 36 adds `bin2hex`. Slice 37 adds `hex_dump_to_buffer`. Slice 38 adds `mac_pton`. Slice 39 adds `uuid_parse`. Slice 40 adds `guid_parse`. Slice 41 adds `guid_equal` and `uuid_equal`. Slice 42 adds `guid_copy`, `uuid_copy`, `guid_is_null`, and `uuid_is_null`. Slice 43 adds `import_guid`, `export_guid`, `import_uuid`, and `export_uuid`. Slice 44 adds `bitmap_parselist`.
 
 ## Components & Boundaries
 
@@ -14,7 +14,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | :--- | :--- | :--- |
 | Errno table | [`src/errno.rs`](../src/errno.rs) | Generic uapi codes 1–134, aliases, and kernel-internal codes 512–531 |
 | Bit helpers | [`src/bits.rs`](../src/bits.rs) | `BITS_PER_LONG = 64`, `BIT`, `GENMASK`, first/last word masks |
-| Bitmap / find-bit | [`src/bitmap.rs`](../src/bitmap.rs) | Linux `lib/bitmap.c` and `lib/find_bit.c` core ops on `&[u64]` |
+| Bitmap / find-bit | [`src/bitmap.rs`](../src/bitmap.rs) | Linux bitmap ops plus `bitmap_parselist` |
 | List heads | [`src/list.rs`](../src/list.rs) | Linux `list_head` add/del/splice/rotate on arena indices |
 | Red-black tree | [`src/rbtree.rs`](../src/rbtree.rs) | Linux `lib/rbtree.c` insert/erase with keyed lookup |
 | Cpumask | [`src/cpumask.rs`](../src/cpumask.rs) | Linux `cpumask_*` ops over the bitmap core |
@@ -80,6 +80,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 45. `guid_equal` and `uuid_equal` compare all 16 bytes.
 46. `guid_copy` and `uuid_copy` copy 16 bytes. `guid_is_null` and `uuid_is_null` test the all-zero value.
 47. `import_*` and `export_*` copy 16 bytes; a short buffer returns `EINVAL`.
+48. `bitmap_parselist` zeros the map, then sets comma-separated ranges and `used/group` patterns.
 
 ## External Integrations & Data Stores
 
