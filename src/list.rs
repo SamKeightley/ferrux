@@ -7,7 +7,7 @@
 use crate::errno::Errno;
 
 /// Sentinel link that stands for the list head, matching `head->next == head`.
-const SENTINEL: usize = usize::MAX;
+pub(crate) const SENTINEL: usize = usize::MAX;
 
 /// One intrusive list node stored in a caller-owned arena.
 #[derive(Clone, Debug)]
@@ -29,6 +29,22 @@ impl<T> ListNode<T> {
             linked: false,
             value,
         }
+    }
+
+    pub(crate) const fn next_index(&self) -> usize {
+        self.next
+    }
+
+    pub(crate) const fn prev_index(&self) -> usize {
+        self.prev
+    }
+
+    pub(crate) fn set_next_index(&mut self, next: usize) {
+        self.next = next;
+    }
+
+    pub(crate) fn set_prev_index(&mut self, prev: usize) {
+        self.prev = prev;
     }
 }
 
@@ -79,6 +95,22 @@ impl ListHead {
         } else {
             Some(self.prev)
         }
+    }
+
+    pub(crate) const fn next_index(self) -> usize {
+        self.next
+    }
+
+    pub(crate) const fn prev_index(self) -> usize {
+        self.prev
+    }
+
+    pub(crate) fn set_next_index(&mut self, next: usize) {
+        self.next = next;
+    }
+
+    pub(crate) fn set_prev_index(&mut self, prev: usize) {
+        self.prev = prev;
     }
 }
 
