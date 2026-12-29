@@ -178,6 +178,18 @@ fn vsnprintf_matches_null_and_error_pointers() {
 }
 
 #[test]
+fn vsnprintf_matches_mac_kunit() {
+    let addr = [0x2d, 0x48, 0xd6, 0xfc, 0x7a, 0x05];
+    check(b"2d:48:d6:fc:7a:05", b"%pM\0", &[PrintfArg::Str(&addr)]);
+    check(b"05:7a:fc:d6:48:2d", b"%pMR\0", &[PrintfArg::Str(&addr)]);
+    check(b"05:7A:FC:D6:48:2D", b"%pMRU\0", &[PrintfArg::Str(&addr)]);
+    check(b"2d-48-d6-fc-7a-05", b"%pMF\0", &[PrintfArg::Str(&addr)]);
+    check(b"2d48d6fc7a05", b"%pm\0", &[PrintfArg::Str(&addr)]);
+    check(b"2D48D6FC7A05", b"%pmU\0", &[PrintfArg::Str(&addr)]);
+    check(b"057afcd6482d", b"%pmR\0", &[PrintfArg::Str(&addr)]);
+}
+
+#[test]
 fn vsnprintf_matches_hex_string_kunit() {
     let buf = [0xc0, 0xff, 0xee];
     check(

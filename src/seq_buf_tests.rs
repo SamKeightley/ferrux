@@ -62,6 +62,17 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"c0:ff:ee");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pM\0",
+            &[crate::vsprintf::PrintfArg::Str(&[
+                0x2d, 0x48, 0xd6, 0xfc, 0x7a, 0x05
+            ])]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"2d:48:d6:fc:7a:05");
 }
 
 #[test]

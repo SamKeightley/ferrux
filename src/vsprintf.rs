@@ -6,8 +6,8 @@
 //! `%p` and `%px`. Flags, width, precision, `*` width and precision,
 //! and the `hh`, `h`, `l`, `ll`, `z`, and `t` length modifiers are
 //! included. Plain `%p` hashes a real address with SipHash. `%pE` prints
-//! an escaped string. `%ph` prints a hex string. Other `%p` extensions
-//! are not implemented yet.
+//! an escaped string. `%ph` prints a hex string. `%pM` and `%pm` print
+//! MAC addresses. Other `%p` extensions are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -194,6 +194,44 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 write_number(&mut out, num, spec);
             }
             b'p' => {
+                if i < fmt.len() && (fmt[i] == b'M' || fmt[i] == b'm') {
+                    let colon = fmt[i] == b'M';
+                    i += 1;
+                    let mut separator = b':';
+                    let mut reversed = false;
+                    let mut upper = false;
+                    if i < fmt.len() && fmt[i] == b'F' {
+                        separator = b'-';
+                        i += 1;
+                        if i < fmt.len() && fmt[i] == b'U' {
+                            upper = true;
+                            i += 1;
+                        }
+                    } else if i < fmt.len() && fmt[i] == b'R' {
+                        reversed = true;
+                        i += 1;
+                        if i < fmt.len() && fmt[i] == b'U' {
+                            upper = true;
+                            i += 1;
+                        }
+                    } else if i < fmt.len() && fmt[i] == b'U' {
+                        upper = true;
+                        i += 1;
+                    }
+                    write_mac(
+                        &mut out,
+                        args,
+                        &mut arg,
+                        spec,
+                        MacFmt {
+                            colon,
+                            separator,
+                            reversed,
+                            upper,
+                        },
+                    )?;
+                    continue;
+                }
                 if i < fmt.len() && fmt[i] == b'h' {
                     i += 1;
                     let separator = match fmt.get(i).copied() {
@@ -316,6 +354,66 @@ fn next_ptr(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u64, u8> {
 
 fn is_err_or_null(ptr: u64) -> bool {
     ptr == 0 || ptr > u64::MAX - MAX_ERRNO
+}
+
+struct MacFmt {
+    colon: bool,
+    separator: u8,
+    reversed: bool,
+    upper: bool,
+}
+
+fn write_mac(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    fmt: MacFmt,
+) -> Result<(), u8> {
+    match args.get(*arg) {
+        Some(PrintfArg::Ptr(0)) | Some(PrintfArg::Int(0)) => {
+            *arg += 1;
+            write_str(out, b"(null)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Ptr(ptr)) if is_err_or_null(*ptr) || *ptr < 4096 => {
+            *arg += 1;
+            write_str(out, b"(efault)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Str(bytes)) if bytes.len() >= 6 => {
+            *arg += 1;
+            let mut mac = [0u8; 17];
+            let mut at = 0usize;
+            for index in 0..6 {
+                let byte = if fmt.reversed {
+                    bytes[5 - index]
+                } else {
+                    bytes[index]
+                };
+                mac[at] = hex_nibble_case(byte >> 4, fmt.upper);
+                mac[at + 1] = hex_nibble_case(byte & 0xf, fmt.upper);
+                at += 2;
+                if fmt.colon && index != 5 {
+                    mac[at] = fmt.separator;
+                    at += 1;
+                }
+            }
+            write_str(out, &mac[..at], spec);
+            Ok(())
+        }
+        _ => Err(b'M'),
+    }
+}
+
+fn hex_nibble_case(nibble: u8, upper: bool) -> u8 {
+    if nibble < 10 {
+        b'0' + nibble
+    } else if upper {
+        b'A' + (nibble - 10)
+    } else {
+        b'a' + (nibble - 10)
+    }
 }
 
 fn write_hex_string(
