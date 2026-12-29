@@ -934,3 +934,58 @@ fn seq_buf_to_user_copies_used_bytes() {
     assert_eq!(seq.to_user(&mut short, 0, 5).unwrap(), 2);
     assert_eq!(&short, b"he");
 }
+
+#[test]
+fn seq_mangle_path_escapes_listed_bytes() {
+    let mut plain = [0u8; 16];
+    plain[4..9].copy_from_slice(b"/tmp\0");
+    assert_eq!(seq_mangle_path(&mut plain, 4, b"\n"), Some(4));
+    assert_eq!(&plain[..4], b"/tmp");
+
+    let mut escaped = [0u8; 16];
+    escaped[6..11].copy_from_slice(b"/a b\0");
+    assert_eq!(seq_mangle_path(&mut escaped, 6, b" "), Some(7));
+    assert_eq!(&escaped[..7], b"/a\\040b");
+
+    let mut tight = [0u8; 7];
+    tight[2..7].copy_from_slice(b"/a b\0");
+    assert_eq!(seq_mangle_path(&mut tight, 2, b" "), None);
+}
+
+#[test]
+fn seq_buf_path_writes_caller_path() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.path(b"/tmp/file\0", b"\n"), 9);
+    assert_eq!(seq.str(), b"/tmp/file");
+
+    seq.clear();
+    assert_eq!(seq.path(b"/a b\0", b" "), 7);
+    assert_eq!(seq.str(), b"/a\\040b");
+
+    seq.clear();
+    assert_eq!(seq.puts(b"keep:\0"), 0);
+    assert_eq!(seq.path(b"/x\0", b"\n"), 2);
+    assert_eq!(seq.str(), b"keep:/x");
+}
+
+#[test]
+fn seq_buf_path_overflow_matches_kunit() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqBuf::declare(&mut buf);
+    let expected = b"keep:xxxxxxxxxxxxxxxxxxxxxxx";
+
+    assert_eq!(seq.puts(b"keep:\0"), 0);
+    let mut len = seq.used();
+    while len < 28 {
+        assert_eq!(seq.putc(b'x'), 0);
+        len += 1;
+    }
+
+    assert_eq!(seq.path(b"/seq_buf_kunit_path_name\0", b"\n"), -1);
+    assert!(seq.has_overflowed());
+    for i in 28..32 {
+        assert_eq!(seq.buffer()[i], 0);
+    }
+    assert_eq!(cstr(seq.str()), expected);
+}
