@@ -8,7 +8,8 @@
 //! included. Plain `%p` hashes a real address with SipHash. `%pE` prints
 //! an escaped string. `%ph` prints a hex string. `%pM` and `%pm` print
 //! MAC addresses. `%pi4`, `%pI4`, `%piS`, and `%pIS` print IPv4
-//! addresses. Other `%p` extensions are not implemented yet.
+//! addresses. `%pi6`, `%pI6`, and `%pI6c` print IPv6 addresses.
+//! Other `%p` extensions are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -364,12 +365,17 @@ fn is_err_or_null(ptr: u64) -> bool {
 }
 
 const AF_INET: u16 = 2;
+const AF_INET6: u16 = 10;
 
 struct IpFmt {
     leading: bool,
     sockaddr: bool,
     port: bool,
     endian: u8,
+    ipv6: bool,
+    compressed: bool,
+    flow: bool,
+    scope: bool,
 }
 
 fn write_ip(
@@ -400,6 +406,10 @@ fn write_ip(
                     sockaddr: false,
                     port: false,
                     endian,
+                    ipv6: false,
+                    compressed: false,
+                    flow: false,
+                    scope: false,
                 }),
             )
         }
@@ -407,9 +417,15 @@ fn write_ip(
             *i += 1;
             let mut port = false;
             let mut endian = 0u8;
+            let mut compressed = false;
+            let mut flow = false;
+            let mut scope = false;
             while *i < fmt.len() && fmt[*i].is_ascii_alphabetic() {
                 match fmt[*i] {
                     b'p' => port = true,
+                    b'c' => compressed = true,
+                    b'f' => flow = true,
+                    b's' => scope = true,
                     b'h' | b'l' | b'n' | b'b' => endian = fmt[*i],
                     _ => {}
                 }
@@ -426,10 +442,37 @@ fn write_ip(
                     sockaddr: true,
                     port,
                     endian,
+                    ipv6: false,
+                    compressed: compressed && kind == b'I',
+                    flow,
+                    scope,
                 }),
             )
         }
-        b'6' => Err(b'6'),
+        b'6' => {
+            *i += 1;
+            let compressed = kind == b'I' && *i < fmt.len() && fmt[*i] == b'c';
+            if compressed {
+                *i += 1;
+            }
+            write_ip_arg(
+                out,
+                args,
+                arg,
+                spec,
+                kind,
+                Some(IpFmt {
+                    leading,
+                    sockaddr: false,
+                    port: false,
+                    endian: 0,
+                    ipv6: true,
+                    compressed,
+                    flow: false,
+                    scope: false,
+                }),
+            )
+        }
         _ => write_ip_arg(out, args, arg, spec, kind, None),
     }
 }
@@ -470,7 +513,7 @@ fn write_ip_arg(
                 write_str(out, msg, spec);
                 return Ok(());
             };
-            let mut text = [0u8; 22];
+            let mut text = [0u8; 80];
             let len = format_ip(bytes, fmt, &mut text)?;
             write_str(out, &text[..len], spec);
             Ok(())
@@ -481,13 +524,19 @@ fn write_ip_arg(
 
 fn format_ip(bytes: &[u8], fmt: IpFmt, out: &mut [u8]) -> Result<usize, u8> {
     if fmt.sockaddr {
-        if bytes.len() < 8 {
+        if bytes.len() < 2 {
             return Err(b'S');
         }
         let family = u16::from_le_bytes([bytes[0], bytes[1]]);
+        if family == AF_INET6 {
+            return format_ip6_sa(bytes, fmt, out);
+        }
         if family != AF_INET {
             out[..8].copy_from_slice(b"(einval)");
             return Ok(8);
+        }
+        if bytes.len() < 8 {
+            return Err(b'S');
         }
         let mut len = format_ip4(&bytes[4..8], fmt.leading, fmt.endian, out);
         if fmt.port {
@@ -497,11 +546,174 @@ fn format_ip(bytes: &[u8], fmt: IpFmt, out: &mut [u8]) -> Result<usize, u8> {
             len += write_u16_dec(&mut out[len..], port);
         }
         Ok(len)
+    } else if fmt.ipv6 {
+        if bytes.len() < 16 {
+            return Err(b'6');
+        }
+        if fmt.compressed {
+            Ok(format_ip6_compressed(&bytes[..16], out))
+        } else {
+            Ok(format_ip6(&bytes[..16], !fmt.leading, out))
+        }
     } else if bytes.len() >= 4 {
         Ok(format_ip4(&bytes[..4], fmt.leading, fmt.endian, out))
     } else {
         Err(b'4')
     }
+}
+
+fn format_ip6_sa(bytes: &[u8], fmt: IpFmt, out: &mut [u8]) -> Result<usize, u8> {
+    if bytes.len() < 24 {
+        return Err(b'S');
+    }
+    let wrap = fmt.port || fmt.flow || fmt.scope;
+    let mut len = 0usize;
+    if wrap {
+        out[len] = b'[';
+        len += 1;
+    }
+    if fmt.compressed {
+        len += format_ip6_compressed(&bytes[8..24], &mut out[len..]);
+    } else {
+        len += format_ip6(&bytes[8..24], !fmt.leading, &mut out[len..]);
+    }
+    if wrap {
+        out[len] = b']';
+        len += 1;
+    }
+    if fmt.port {
+        out[len] = b':';
+        len += 1;
+        let port = u16::from_be_bytes([bytes[2], bytes[3]]);
+        len += write_u16_dec(&mut out[len..], port);
+    }
+    if fmt.flow {
+        if bytes.len() < 8 {
+            return Err(b'S');
+        }
+        out[len] = b'/';
+        len += 1;
+        let flow = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) & 0x0fff_ffff;
+        len += write_u32_dec(&mut out[len..], flow);
+    }
+    if fmt.scope {
+        if bytes.len() < 28 {
+            return Err(b'S');
+        }
+        out[len] = b'%';
+        len += 1;
+        let scope = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+        len += write_u32_dec(&mut out[len..], scope);
+    }
+    Ok(len)
+}
+
+fn format_ip6(addr: &[u8], colon: bool, out: &mut [u8]) -> usize {
+    let mut at = 0usize;
+    for i in 0..8 {
+        out[at] = hex_nibble(addr[i * 2] >> 4);
+        out[at + 1] = hex_nibble(addr[i * 2] & 0xf);
+        out[at + 2] = hex_nibble(addr[i * 2 + 1] >> 4);
+        out[at + 3] = hex_nibble(addr[i * 2 + 1] & 0xf);
+        at += 4;
+        if colon && i != 7 {
+            out[at] = b':';
+            at += 1;
+        }
+    }
+    at
+}
+
+fn format_ip6_compressed(addr: &[u8], out: &mut [u8]) -> usize {
+    let use_ipv4 = ipv6_v4mapped(addr) || ipv6_isatap(addr);
+    let range = if use_ipv4 { 6 } else { 8 };
+    let mut zero_len = [0u8; 8];
+    for (i, slot) in zero_len.iter_mut().enumerate().take(range) {
+        for j in i..range {
+            if ip6_word(addr, j) != 0 {
+                break;
+            }
+            *slot += 1;
+        }
+    }
+    let mut longest = 1u8;
+    let mut colonpos = None;
+    for (i, len) in zero_len.iter().copied().enumerate().take(range) {
+        if len > longest {
+            longest = len;
+            colonpos = Some(i);
+        }
+    }
+    let mut at = 0usize;
+    let mut need_colon = false;
+    let mut i = 0usize;
+    while i < range {
+        if colonpos == Some(i) {
+            if need_colon || i == 0 {
+                out[at] = b':';
+                at += 1;
+            }
+            out[at] = b':';
+            at += 1;
+            need_colon = false;
+            i += longest as usize;
+            continue;
+        }
+        if need_colon {
+            out[at] = b':';
+            at += 1;
+        }
+        at += write_hex_u16(&mut out[at..], ip6_word(addr, i));
+        need_colon = true;
+        i += 1;
+    }
+    if use_ipv4 {
+        if need_colon {
+            out[at] = b':';
+            at += 1;
+        }
+        at += format_ip4(&addr[12..16], false, 0, &mut out[at..]);
+    }
+    at
+}
+
+fn ip6_word(addr: &[u8], index: usize) -> u16 {
+    u16::from_be_bytes([addr[index * 2], addr[index * 2 + 1]])
+}
+
+fn ipv6_v4mapped(addr: &[u8]) -> bool {
+    addr[..10].iter().all(|&byte| byte == 0) && addr[10] == 0xff && addr[11] == 0xff
+}
+
+fn ipv6_isatap(addr: &[u8]) -> bool {
+    (addr[8] | 0x02) == 0x02 && addr[9] == 0 && addr[10] == 0x5e && addr[11] == 0xfe
+}
+
+fn write_hex_u16(out: &mut [u8], word: u16) -> usize {
+    let hi = (word >> 8) as u8;
+    let lo = (word & 0xff) as u8;
+    let mut at = 0usize;
+    if hi != 0 {
+        if hi > 0x0f {
+            out[at] = hex_nibble(hi >> 4);
+            at += 1;
+        }
+        out[at] = hex_nibble(hi & 0xf);
+        at += 1;
+        out[at] = hex_nibble(lo >> 4);
+        at += 1;
+        out[at] = hex_nibble(lo & 0xf);
+        at += 1;
+    } else if lo > 0x0f {
+        out[at] = hex_nibble(lo >> 4);
+        at += 1;
+        out[at] = hex_nibble(lo & 0xf);
+        at += 1;
+    } else {
+        out[at] = hex_nibble(lo);
+        at += 1;
+    }
+    at
 }
 
 fn format_ip4(addr: &[u8], leading: bool, endian: u8, out: &mut [u8]) -> usize {
@@ -536,6 +748,24 @@ fn write_octet(out: &mut [u8], value: u8, leading: bool) -> usize {
         out[0] = b'0' + value;
         1
     }
+}
+
+fn write_u32_dec(out: &mut [u8], mut value: u32) -> usize {
+    if value == 0 {
+        out[0] = b'0';
+        return 1;
+    }
+    let mut tmp = [0u8; 10];
+    let mut n = 0usize;
+    while value > 0 {
+        tmp[n] = b'0' + (value % 10) as u8;
+        value /= 10;
+        n += 1;
+    }
+    for i in 0..n {
+        out[i] = tmp[n - 1 - i];
+    }
+    n
 }
 
 fn write_u16_dec(out: &mut [u8], mut value: u16) -> usize {
