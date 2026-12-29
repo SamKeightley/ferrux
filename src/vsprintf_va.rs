@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! `%pV` recursive `va_format` conversion for kernel `vsnprintf`.
+//! `%pV` recursive `va_format` and `%pA` nested-format conversions.
 
 use super::{PrintfArg, Spec, Writer, is_err_or_null, spec_without_width, vsnprintf, write_str};
 
@@ -25,6 +25,20 @@ pub(super) fn write_va(
             write_nested(out, fmt, nested)
         }
         _ => Err(b'V'),
+    }
+}
+
+pub(super) fn write_args(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+) -> Result<(), u8> {
+    match args.get(*arg) {
+        Some(PrintfArg::Nested { fmt, args: nested }) => {
+            *arg += 1;
+            write_nested(out, fmt, nested)
+        }
+        _ => Err(b'A'),
     }
 }
 
