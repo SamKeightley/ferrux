@@ -6,7 +6,8 @@
 //! `%p` and `%px`. Flags, width, precision, `*` width and precision,
 //! and the `hh`, `h`, `l`, `ll`, `z`, and `t` length modifiers are
 //! included. Plain `%p` hashes a real address with SipHash. `%pE` prints
-//! an escaped string. Other `%p` extensions are not implemented yet.
+//! an escaped string. `%ph` prints a hex string. Other `%p` extensions
+//! are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -193,6 +194,26 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 write_number(&mut out, num, spec);
             }
             b'p' => {
+                if i < fmt.len() && fmt[i] == b'h' {
+                    i += 1;
+                    let separator = match fmt.get(i).copied() {
+                        Some(b'C') => {
+                            i += 1;
+                            Some(b':')
+                        }
+                        Some(b'D') => {
+                            i += 1;
+                            Some(b'-')
+                        }
+                        Some(b'N') => {
+                            i += 1;
+                            None
+                        }
+                        _ => Some(b' '),
+                    };
+                    write_hex_string(&mut out, args, &mut arg, spec, separator)?;
+                    continue;
+                }
                 if i < fmt.len() && fmt[i] == b'E' {
                     i += 1;
                     let flags = escape_flags(fmt, &mut i);
@@ -297,6 +318,51 @@ fn is_err_or_null(ptr: u64) -> bool {
     ptr == 0 || ptr > u64::MAX - MAX_ERRNO
 }
 
+fn write_hex_string(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    separator: Option<u8>,
+) -> Result<(), u8> {
+    if spec.width == 0 {
+        let _ = args.get(*arg);
+        *arg += 1;
+        return Ok(());
+    }
+    match args.get(*arg) {
+        Some(PrintfArg::Ptr(0)) | Some(PrintfArg::Int(0)) => {
+            *arg += 1;
+            write_str(out, b"(null)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Ptr(ptr)) if is_err_or_null(*ptr) || *ptr < 4096 => {
+            *arg += 1;
+            write_str(out, b"(efault)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Str(bytes)) => {
+            *arg += 1;
+            let mut len = 1usize;
+            if spec.width > 0 {
+                len = (spec.width as usize).min(64);
+            }
+            let len = len.min(bytes.len());
+            for (index, byte) in bytes.iter().take(len).enumerate() {
+                out.push(hex_nibble(byte >> 4));
+                out.push(hex_nibble(byte & 0xf));
+                if let Some(sep) = separator
+                    && index + 1 != len
+                {
+                    out.push(sep);
+                }
+            }
+            Ok(())
+        }
+        _ => Err(b'h'),
+    }
+}
+
 fn escape_flags(fmt: &[u8], i: &mut usize) -> u32 {
     let mut flags = 0u32;
     while *i < fmt.len() {
@@ -352,6 +418,14 @@ fn write_escaped(
             Ok(())
         }
         _ => Err(b'E'),
+    }
+}
+
+fn hex_nibble(nibble: u8) -> u8 {
+    if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'a' + (nibble - 10)
     }
 }
 
