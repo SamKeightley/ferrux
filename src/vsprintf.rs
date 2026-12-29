@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pOF`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pks`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -27,6 +27,8 @@ pub use kptr::{set_in_irq, set_kptr_capable, set_kptr_restrict};
 mod fwnode;
 #[path = "vsprintf_of.rs"]
 mod of;
+#[path = "vsprintf_probe.rs"]
+mod probe;
 #[path = "vsprintf_resource.rs"]
 mod resource;
 #[path = "vsprintf_time.rs"]
@@ -362,6 +364,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && fmt[i] == b'a' {
                     i += 1;
                     addr::write_addr(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && (fmt[i] == b'u' || fmt[i] == b'k') {
+                    i += 1;
+                    probe::write_probe(&mut out, args, &mut arg, spec, fmt, &mut i)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'K' {
