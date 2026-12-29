@@ -10,7 +10,7 @@ fn cstr(bytes: &[u8]) -> &[u8] {
 
 #[test]
 fn seq_buf_printf_prints_null_and_error_pointers() {
-    let mut buf = [0u8; 32];
+    let mut buf = [0u8; 48];
     let mut seq = SeqBuf::declare(&mut buf);
     assert_eq!(
         seq.printf(b"%p\0", &[crate::vsprintf::PrintfArg::Ptr(0)]),
@@ -94,6 +94,17 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"1:2:3:4:5:6:7:8");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pUb\0",
+            &[crate::vsprintf::PrintfArg::Str(&[
+                0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf
+            ])]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"00010203-0405-0607-0809-0a0b0c0d0e0f");
 }
 
 #[test]
