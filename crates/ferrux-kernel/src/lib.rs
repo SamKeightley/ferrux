@@ -57,7 +57,14 @@ impl DeterministicKernel {
             }
         };
         match self.sched.spawn_task(uid, gid, space_id, fd_table) {
-            Ok((pid, _task_id)) => Ok(pid),
+            Ok((pid, _task_id)) => {
+                if let Err(e) = self.mm.set_space_owner(space_id, pid) {
+                    let _ = self.vfs.destroy_fd_table(fd_table);
+                    let _ = self.mm.destroy_space(space_id);
+                    return Err(e);
+                }
+                Ok(pid)
+            }
             Err(e) => {
                 let _ = self.vfs.destroy_fd_table(fd_table);
                 let _ = self.mm.destroy_space(space_id);
@@ -160,6 +167,7 @@ impl DeterministicKernel {
             }
             SyscallReq::Exit { status } => {
                 let (exited_pid, mm_id, fd_id, _next) = self.sched.sys_exit(status)?;
+                // TODO(phase-1): defer zombie reaping until wait4 is wired.
                 self.vfs.destroy_fd_table(fd_id)?;
                 self.mm.destroy_space(mm_id)?;
                 return Ok(SyscallResp::Exited {
@@ -202,7 +210,7 @@ mod kani_proofs {
     use ferrux_types::VirtAddr;
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(65)]
     fn proof_mmap_preserves_vma_non_overlap() {
         let mut kernel = DeterministicKernel::new();
         if kernel.spawn_process(Uid(1000), Gid(1000)).is_ok() {
