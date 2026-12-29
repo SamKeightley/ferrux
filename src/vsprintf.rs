@@ -5,12 +5,16 @@
 //! `%d`, `%i`, `%u`, `%o`, `%x`, and `%X`, and the pointer conversions
 //! `%p` and `%px`. Flags, width, precision, `*` width and precision,
 //! and the `hh`, `h`, `l`, `ll`, `z`, and `t` length modifiers are
-//! included. Plain `%p` hashes a real address with SipHash. Other `%p`
-//! extensions are not implemented yet.
+//! included. Plain `%p` hashes a real address with SipHash. `%pE` prints
+//! an escaped string. Other `%p` extensions are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::siphash::{SiphashKey, siphash_1u64};
+use crate::string::{
+    ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
+    ESCAPE_SPECIAL, string_escape_mem,
+};
 
 /// One `vsnprintf` argument.
 #[derive(Clone, Copy, Debug)]
@@ -189,6 +193,12 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 write_number(&mut out, num, spec);
             }
             b'p' => {
+                if i < fmt.len() && fmt[i] == b'E' {
+                    i += 1;
+                    let flags = escape_flags(fmt, &mut i);
+                    write_escaped(&mut out, args, &mut arg, spec, flags)?;
+                    continue;
+                }
                 let ptr = next_ptr(args, &mut arg)?;
                 if i < fmt.len() && fmt[i] == b'x' {
                     i += 1;
@@ -285,6 +295,70 @@ fn next_ptr(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u64, u8> {
 
 fn is_err_or_null(ptr: u64) -> bool {
     ptr == 0 || ptr > u64::MAX - MAX_ERRNO
+}
+
+fn escape_flags(fmt: &[u8], i: &mut usize) -> u32 {
+    let mut flags = 0u32;
+    while *i < fmt.len() {
+        match fmt[*i] {
+            b'a' => flags |= ESCAPE_ANY,
+            b'c' => flags |= ESCAPE_SPECIAL,
+            b'h' => flags |= ESCAPE_HEX,
+            b'n' => flags |= ESCAPE_NULL,
+            b'o' => flags |= ESCAPE_OCTAL,
+            b'p' => flags |= ESCAPE_NP,
+            b's' => flags |= ESCAPE_SPACE,
+            _ => break,
+        }
+        *i += 1;
+    }
+    if flags == 0 { ESCAPE_ANY_NP } else { flags }
+}
+
+fn write_escaped(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    flags: u32,
+) -> Result<(), u8> {
+    if spec.width == 0 {
+        return Ok(());
+    }
+    match args.get(*arg) {
+        Some(PrintfArg::Ptr(0)) | Some(PrintfArg::Int(0)) => {
+            *arg += 1;
+            write_str(out, b"(null)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Ptr(ptr)) if is_err_or_null(*ptr) || *ptr < 4096 => {
+            *arg += 1;
+            write_str(out, b"(efault)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Str(text)) => {
+            *arg += 1;
+            let len = if spec.width < 0 {
+                1
+            } else {
+                spec.width as usize
+            };
+            let src = &text[..len.min(text.len())];
+            let mut escaped = [0u8; 1024];
+            let n = string_escape_mem(src, &mut escaped, flags, None);
+            for byte in escaped.iter().take(n.min(escaped.len())) {
+                out.push(*byte);
+            }
+            Ok(())
+        }
+        _ => Err(b'E'),
+    }
+}
+
+fn spec_without_width(mut spec: Spec) -> Spec {
+    spec.width = -1;
+    spec.precision = -1;
+    spec
 }
 
 fn hash_pointer(ptr: u64) -> u64 {

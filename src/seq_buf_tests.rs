@@ -38,6 +38,21 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
     assert_eq!(hashed.len(), 16);
     assert_eq!(&hashed[..8], b"00000000");
     assert_ne!(hashed, b"ffff0123456789ab");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%pE\0", &[crate::vsprintf::PrintfArg::Ptr(0)]),
+        0
+    );
+    assert_eq!(seq.str(), b"(null)");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pE\0",
+            &[crate::vsprintf::PrintfArg::Ptr((-11i64) as u64)]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"(efault)");
 }
 
 #[test]
