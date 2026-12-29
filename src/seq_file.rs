@@ -8,7 +8,8 @@
 //! `rcu_read_lock` or `rcu_dereference` yet. Percpu hash-list walks use a
 //! caller-supplied array of heads. `seq_read` copies already-buffered bytes.
 //! `seq_lseek` repositions within those bytes. `seq_read` can fill the buffer
-//! from a caller-supplied `show` callback.
+//! from a caller-supplied `show` callback. `seq_lseek` can walk records
+//! through that same callback.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
@@ -275,8 +276,7 @@ impl<'a> SeqFile<'a> {
     /// `SEEK_SET` and `SEEK_CUR` are accepted. A negative resulting offset
     /// returns `EINVAL`. Seeking within the buffered bytes updates `from`,
     /// `count`, and `read_pos`. Seeking past the buffered end leaves the
-    /// buffer empty. Record generation through `seq_operations` is left for
-    /// later.
+    /// buffer empty.
     pub fn lseek(&mut self, mut offset: i64, whence: i32, f_pos: &mut i64) -> Result<i64, Errno> {
         match whence {
             SEEK_CUR => {
@@ -297,6 +297,44 @@ impl<'a> SeqFile<'a> {
             } else {
                 self.from = filled;
                 self.count = 0;
+            }
+            self.read_pos = offset;
+        }
+        *f_pos = offset;
+        Ok(offset)
+    }
+
+    /// Linux `seq_lseek` that walks records through `ops`.
+    ///
+    /// `SEEK_SET` and `SEEK_CUR` are accepted. A negative resulting offset
+    /// returns `EINVAL`. When the target differs from `read_pos`, records are
+    /// generated from the start until the target byte is reached. Overflow of
+    /// a single record returns `ENOMEM` because the caller buffer cannot grow.
+    pub fn lseek_with<O: SeqShow>(
+        &mut self,
+        mut offset: i64,
+        whence: i32,
+        f_pos: &mut i64,
+        ops: &mut O,
+    ) -> Result<i64, Errno> {
+        match whence {
+            SEEK_CUR => {
+                offset = offset.saturating_add(*f_pos);
+            }
+            SEEK_SET => {}
+            _ => return Err(Errno::Inval),
+        }
+        if offset < 0 {
+            return Err(Errno::Inval);
+        }
+        if offset != self.read_pos {
+            if let Err(err) = self.traverse(offset, ops) {
+                *f_pos = 0;
+                self.read_pos = 0;
+                self.index = 0;
+                self.count = 0;
+                self.from = 0;
+                return Err(err);
             }
             self.read_pos = offset;
         }
