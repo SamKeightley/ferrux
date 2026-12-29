@@ -7,7 +7,8 @@
 //! the same links for a single-threaded caller. This crate has no
 //! `rcu_read_lock` or `rcu_dereference` yet. Percpu hash-list walks use a
 //! caller-supplied array of heads. `seq_read` copies already-buffered bytes.
-//! `seq_lseek` repositions within those bytes.
+//! `seq_lseek` repositions within those bytes. `seq_read` can fill the buffer
+//! from a caller-supplied `show` callback.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
@@ -24,6 +25,8 @@ const HEX_ASC: &[u8; 16] = b"0123456789abcdef";
 pub const SEEK_SET: i32 = 0;
 /// Linux `SEEK_CUR`.
 pub const SEEK_CUR: i32 = 1;
+/// Linux `SEQ_SKIP`.
+pub const SEQ_SKIP: i32 = 1;
 
 /// Linux `struct seq_file` over a caller buffer.
 pub struct SeqFile<'a> {
@@ -31,6 +34,7 @@ pub struct SeqFile<'a> {
     count: usize,
     from: usize,
     read_pos: i64,
+    index: i64,
     pad_until: usize,
 }
 
@@ -42,6 +46,7 @@ impl<'a> SeqFile<'a> {
             count: 0,
             from: 0,
             read_pos: 0,
+            index: 0,
             pad_until: 0,
         }
     }
@@ -87,14 +92,103 @@ impl<'a> SeqFile<'a> {
     ///
     /// Copies from `from` into `dest`, then advances `from`, shrinks `count`,
     /// and updates `read_pos` and `ppos`. An empty destination returns 0.
-    /// Generating new records through `seq_operations` is left for later.
     pub fn read(&mut self, dest: &mut [u8], ppos: &mut i64) -> Result<usize, Errno> {
+        self.copy_out(dest, ppos)
+    }
+
+    /// Linux `seq_read` that fills the buffer from `ops`.
+    pub fn read_with<O: SeqShow>(
+        &mut self,
+        dest: &mut [u8],
+        ppos: &mut i64,
+        ops: &mut O,
+    ) -> Result<usize, Errno> {
         if dest.is_empty() {
             return Ok(0);
         }
-        if self.count == 0 {
+        if *ppos == 0 {
+            self.index = 0;
+            self.count = 0;
+            self.from = 0;
+        }
+        if *ppos != self.read_pos {
+            if let Err(err) = self.traverse(*ppos, ops) {
+                self.read_pos = 0;
+                self.index = 0;
+                self.count = 0;
+                self.from = 0;
+                return Err(err);
+            }
+            self.read_pos = *ppos;
+        }
+        let mut copied = 0usize;
+        if self.count > 0 {
+            copied = self.copy_bytes(&mut dest[..])?;
+            if self.count > 0 {
+                self.read_pos += copied as i64;
+                *ppos += copied as i64;
+                return Ok(copied);
+            }
+        }
+        self.from = 0;
+        let mut item = ops.start(&mut self.index);
+        let mut err = Ok(());
+        loop {
+            let Some(current) = item else {
+                break;
+            };
+            match ops.show(self, &current) {
+                show if show < 0 => {
+                    err = Err(Errno::Io);
+                    break;
+                }
+                show if show > 0 => {
+                    self.count = 0;
+                }
+                _ => {}
+            }
+            if self.count == 0 {
+                item = ops.next(current, &mut self.index);
+                continue;
+            }
+            if !self.has_overflowed() {
+                self.fill_more(dest.len().saturating_sub(copied), current, ops);
+                let n = self.copy_bytes(&mut dest[copied..])?;
+                copied += n;
+                ops.stop();
+                if copied == 0 {
+                    return err.map(|()| 0);
+                }
+                self.read_pos += copied as i64;
+                *ppos += copied as i64;
+                return Ok(copied);
+            }
+            ops.stop();
+            self.count = 0;
+            return Err(Errno::Nomem);
+        }
+        ops.stop();
+        self.count = 0;
+        if copied == 0 {
+            err.map(|()| 0)
+        } else {
+            self.read_pos += copied as i64;
+            *ppos += copied as i64;
+            Ok(copied)
+        }
+    }
+
+    fn copy_out(&mut self, dest: &mut [u8], ppos: &mut i64) -> Result<usize, Errno> {
+        if dest.is_empty() || self.count == 0 {
             return Ok(0);
         }
+        let n = self.copy_bytes(dest)?;
+        self.read_pos += n as i64;
+        *ppos += n as i64;
+        Ok(n)
+    }
+
+    fn copy_bytes(&mut self, dest: &mut [u8]) -> Result<usize, Errno> {
         let available = self.used();
         let n = core::cmp::min(dest.len(), available);
         if n == 0 {
@@ -104,9 +198,76 @@ impl<'a> SeqFile<'a> {
         dest[..n].copy_from_slice(&self.buf[start..start + n]);
         self.count -= n;
         self.from += n;
-        self.read_pos += n as i64;
-        *ppos += n as i64;
         Ok(n)
+    }
+
+    fn fill_more<O: SeqShow>(&mut self, room: usize, mut item: O::Item, ops: &mut O) {
+        loop {
+            let offs = self.count;
+            let pos = self.index;
+            let Some(next) = ops.next(item, &mut self.index) else {
+                break;
+            };
+            if pos == self.index {
+                self.index += 1;
+            }
+            item = next;
+            if self.count >= room {
+                break;
+            }
+            match ops.show(self, &item) {
+                show if show > 0 => {
+                    self.count = offs;
+                }
+                show if show < 0 || self.has_overflowed() => {
+                    self.count = offs;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn traverse<O: SeqShow>(&mut self, offset: i64, ops: &mut O) -> Result<(), Errno> {
+        let mut pos = 0i64;
+        self.index = 0;
+        self.count = 0;
+        self.from = 0;
+        if offset == 0 {
+            return Ok(());
+        }
+        let mut item = ops.start(&mut self.index);
+        while let Some(current) = item {
+            match ops.show(self, &current) {
+                show if show < 0 => {
+                    ops.stop();
+                    return Err(Errno::Io);
+                }
+                show if show > 0 => {
+                    self.count = 0;
+                }
+                _ => {}
+            }
+            if self.has_overflowed() {
+                ops.stop();
+                self.count = 0;
+                return Err(Errno::Nomem);
+            }
+            item = ops.next(current, &mut self.index);
+            if pos + self.count as i64 > offset {
+                self.from = (offset - pos) as usize;
+                self.count -= self.from;
+                ops.stop();
+                return Ok(());
+            }
+            pos += self.count as i64;
+            self.count = 0;
+            if pos == offset {
+                break;
+            }
+        }
+        ops.stop();
+        Ok(())
     }
 
     /// Linux `seq_lseek` for bytes already in the buffer.
@@ -683,6 +844,24 @@ pub fn single_start(pos: i64) -> Option<SeqStartToken> {
 pub fn single_next(pos: &mut i64) -> Option<SeqStartToken> {
     *pos += 1;
     None
+}
+
+/// Caller-supplied `seq_operations` for `seq_read`.
+pub trait SeqShow {
+    /// Record pointer returned by `start` and `next`.
+    type Item;
+
+    /// Linux `seq_operations.start`.
+    fn start(&mut self, index: &mut i64) -> Option<Self::Item>;
+
+    /// Linux `seq_operations.next`.
+    fn next(&mut self, item: Self::Item, index: &mut i64) -> Option<Self::Item>;
+
+    /// Linux `seq_operations.show`. Negative is a hard error. Positive skips.
+    fn show(&mut self, m: &mut SeqFile<'_>, item: &Self::Item) -> i32;
+
+    /// Linux `seq_operations.stop`.
+    fn stop(&mut self) {}
 }
 
 /// Linux `num_to_str`. Returns `0` when the buffer cannot hold the digits.

@@ -255,6 +255,73 @@ fn seq_lseek_repositions_buffered_bytes() {
     assert_eq!(seq.unread(), b"hello");
 }
 
+struct RecordShow {
+    records: [&'static [u8]; 3],
+}
+
+impl SeqShow for RecordShow {
+    type Item = usize;
+
+    fn start(&mut self, index: &mut i64) -> Option<Self::Item> {
+        if *index < 0 || (*index as usize) >= self.records.len() {
+            None
+        } else {
+            Some(*index as usize)
+        }
+    }
+
+    fn next(&mut self, item: Self::Item, index: &mut i64) -> Option<Self::Item> {
+        *index += 1;
+        let next = item + 1;
+        if next < self.records.len() {
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    fn show(&mut self, m: &mut SeqFile<'_>, item: &Self::Item) -> i32 {
+        m.puts(self.records[*item]);
+        0
+    }
+}
+
+#[test]
+fn seq_read_fills_from_show_callback() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqFile::new(&mut buf);
+    let mut ops = RecordShow {
+        records: [b"a\n", b"b\n", b"c\n"],
+    };
+    let mut out = [0u8; 16];
+    let mut pos = 0i64;
+    assert_eq!(seq.read_with(&mut out, &mut pos, &mut ops).unwrap(), 6);
+    assert_eq!(&out[..6], b"a\nb\nc\n");
+    assert_eq!(pos, 6);
+
+    let mut empty = [0u8; 4];
+    assert_eq!(seq.read_with(&mut empty, &mut pos, &mut ops).unwrap(), 0);
+}
+
+#[test]
+fn seq_read_show_partial_then_remainder() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqFile::new(&mut buf);
+    let mut ops = RecordShow {
+        records: [b"a\n", b"b\n", b"c\n"],
+    };
+    let mut first = [0u8; 3];
+    let mut pos = 0i64;
+    assert_eq!(seq.read_with(&mut first, &mut pos, &mut ops).unwrap(), 3);
+    assert_eq!(&first, b"a\nb");
+    assert_eq!(pos, 3);
+
+    let mut rest = [0u8; 8];
+    assert_eq!(seq.read_with(&mut rest, &mut pos, &mut ops).unwrap(), 3);
+    assert_eq!(&rest[..3], b"\nc\n");
+    assert_eq!(pos, 6);
+}
+
 #[test]
 fn seq_hex_dump_writes_offset_rows() {
     let data = [
