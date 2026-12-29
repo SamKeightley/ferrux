@@ -178,6 +178,35 @@ fn vsnprintf_matches_null_and_error_pointers() {
 }
 
 #[test]
+fn vsnprintf_matches_hex_string_kunit() {
+    let buf = [0xc0, 0xff, 0xee];
+    check(
+        b"c0 ff ee|c0:ff:ee|c0-ff-ee|c0ffee",
+        b"%3ph|%3phC|%3phD|%3phN\0",
+        &[
+            PrintfArg::Str(&buf),
+            PrintfArg::Str(&buf),
+            PrintfArg::Str(&buf),
+            PrintfArg::Str(&buf),
+        ],
+    );
+    check(
+        b"c0 ff ee|c0:ff:ee|c0-ff-ee|c0ffee",
+        b"%*ph|%*phC|%*phD|%*phN\0",
+        &[
+            PrintfArg::Int(3),
+            PrintfArg::Str(&buf),
+            PrintfArg::Int(3),
+            PrintfArg::Str(&buf),
+            PrintfArg::Int(3),
+            PrintfArg::Str(&buf),
+            PrintfArg::Int(3),
+            PrintfArg::Str(&buf),
+        ],
+    );
+}
+
+#[test]
 fn vsnprintf_matches_escaped_string_pointer_cases() {
     check(b"(null)", b"%pE\0", &[PrintfArg::Ptr(0)]);
     check(b"(efault)", b"%pE\0", &[PrintfArg::Ptr((-11i64) as u64)]);
