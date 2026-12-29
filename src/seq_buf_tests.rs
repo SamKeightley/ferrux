@@ -114,6 +114,12 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"alfa/romeo");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%ptT\0", &[crate::vsprintf::PrintfArg::Int(1_546_615_943)]),
+        0
+    );
+    assert_eq!(seq.str(), b"2019-01-04T15:32:23");
 }
 
 #[test]

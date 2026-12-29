@@ -177,6 +177,107 @@ fn vsnprintf_matches_null_and_error_pointers() {
     );
 }
 
+fn rtc_bytes() -> [u8; 24] {
+    let mut bytes = [0u8; 24];
+    bytes[0..4].copy_from_slice(&43i32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&35i32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&5i32.to_le_bytes());
+    bytes[12..16].copy_from_slice(&26i32.to_le_bytes());
+    bytes[16..20].copy_from_slice(&10i32.to_le_bytes());
+    bytes[20..24].copy_from_slice(&118i32.to_le_bytes());
+    bytes
+}
+
+fn timespec_bytes(sec: i64, nsec: i64) -> [u8; 16] {
+    let mut bytes = [0u8; 16];
+    bytes[0..8].copy_from_slice(&sec.to_le_bytes());
+    bytes[8..16].copy_from_slice(&nsec.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn vsnprintf_matches_time_and_date_kunit() {
+    let tm = rtc_bytes();
+    let t = 1_546_615_943i64;
+    check(b"(%pt?)", b"%pt\0", &[PrintfArg::Str(&tm)]);
+    check(b"2018-11-26T05:35:43", b"%ptR\0", &[PrintfArg::Str(&tm)]);
+    check(b"0118-10-26T05:35:43", b"%ptRr\0", &[PrintfArg::Str(&tm)]);
+    check(
+        b"05:35:43|2018-11-26",
+        b"%ptRt|%ptRd\0",
+        &[PrintfArg::Str(&tm), PrintfArg::Str(&tm)],
+    );
+    check(
+        b"05:35:43|0118-10-26",
+        b"%ptRtr|%ptRdr\0",
+        &[PrintfArg::Str(&tm), PrintfArg::Str(&tm)],
+    );
+    check(
+        b"05:35:43|2018-11-26",
+        b"%ptRttr|%ptRdtr\0",
+        &[PrintfArg::Str(&tm), PrintfArg::Str(&tm)],
+    );
+    check(
+        b"05:35:43 tr|2018-11-26 tr",
+        b"%ptRt tr|%ptRd tr\0",
+        &[PrintfArg::Str(&tm), PrintfArg::Str(&tm)],
+    );
+    check(b"2019-01-04T15:32:23", b"%ptT\0", &[PrintfArg::Int(t)]);
+    check(b"0119-00-04T15:32:23", b"%ptTr\0", &[PrintfArg::Int(t)]);
+    check(
+        b"15:32:23|2019-01-04",
+        b"%ptTt|%ptTd\0",
+        &[PrintfArg::Int(t), PrintfArg::Int(t)],
+    );
+    check(
+        b"15:32:23|0119-00-04",
+        b"%ptTtr|%ptTdr\0",
+        &[PrintfArg::Int(t), PrintfArg::Int(t)],
+    );
+    check(b"2019-01-04 15:32:23", b"%ptTs\0", &[PrintfArg::Int(t)]);
+    check(b"0119-00-04 15:32:23", b"%ptTsr\0", &[PrintfArg::Int(t)]);
+    check(
+        b"15:32:23|2019-01-04",
+        b"%ptTts|%ptTds\0",
+        &[PrintfArg::Int(t), PrintfArg::Int(t)],
+    );
+    check(
+        b"15:32:23|0119-00-04",
+        b"%ptTtrs|%ptTdrs\0",
+        &[PrintfArg::Int(t), PrintfArg::Int(t)],
+    );
+    let ts = timespec_bytes(t, 11_235_813);
+    check(
+        b"2019-01-04T15:32:23.011235813",
+        b"%ptS\0",
+        &[PrintfArg::Str(&ts)],
+    );
+    check(b"1546615943.011235813", b"%ptSp\0", &[PrintfArg::Str(&ts)]);
+    let ts = timespec_bytes(0, 0);
+    check(b"0.000000000", b"%ptSp\0", &[PrintfArg::Str(&ts)]);
+    let ts = timespec_bytes(-1, 0);
+    check(b"-1.000000000", b"%ptSp\0", &[PrintfArg::Str(&ts)]);
+    check(
+        b"1969-12-31T23:59:59.000000000",
+        b"%ptS\0",
+        &[PrintfArg::Str(&ts)],
+    );
+    let ts = timespec_bytes(-1, 999_999_999);
+    check(b"-1.999999999", b"%ptSp\0", &[PrintfArg::Str(&ts)]);
+    let ts = timespec_bytes(i64::MIN, 999_999_999);
+    check(
+        b"-9223372036854775808.999999999",
+        b"%ptSp\0",
+        &[PrintfArg::Str(&ts)],
+    );
+    let ts = timespec_bytes(i64::MAX, 999_999_999);
+    check(
+        b"9223372036854775807.999999999",
+        b"%ptSp\0",
+        &[PrintfArg::Str(&ts)],
+    );
+}
+
 #[test]
 fn vsnprintf_matches_dentry_kunit() {
     let foo = b"foo";
