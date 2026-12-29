@@ -1,0 +1,16 @@
+[package]
+name = "rlinux-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rlinux-types = { path = "../rlinux-types" }
+rlinux-abi = { path = "../rlinux-abi" }
+rlinux-mm = { path = "../rlinux-mm" }
+rlinux-sched = { path = "../rlinux-sched" }
+rlinux-vfs = { path = "../rlinux-vfs" }
+rlinux-hal-tcb = { path = "../rlinux-hal-tcb" }
+
+[lints]
+workspace = true
