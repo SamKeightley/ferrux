@@ -153,7 +153,7 @@ impl VfsState {
         let _ = vfs.create_static_file(b"/etc/hostname", b"ferrux\n");
         let _ = vfs.create_static_file(
             b"/proc/version",
-            b"Linux version 6.12.0-ferrux-0.1 (safe-rust deterministic)\n",
+            b"Linux version 7.4.0-ferrux (safe-rust deterministic)\n",
         );
         vfs
     }
@@ -1036,6 +1036,27 @@ mod tests {
             of.ref_count = 99;
         }
         assert_eq!(vfs.verify_invariants(), Err(Errno::Einval));
+        Ok(())
+    }
+
+    #[test]
+    fn proc_version_reports_updated_uts_release() -> Result<(), Errno> {
+        let mut vfs = VfsState::new();
+        let table = vfs.create_fd_table()?;
+
+        let expected = b"Linux version 7.4.0-ferrux (safe-rust deterministic)\n";
+        let fd = vfs.sys_openat(table, b"/proc/version", rdonly())?;
+        let st = vfs.sys_fstat(table, fd)?;
+        assert_eq!(st.mode, S_IFREG | 0o644);
+        assert_eq!(usize::try_from(st.size), Ok(expected.len()));
+
+        let (buf, n) = vfs.sys_read(table, fd, 256)?;
+        assert_eq!(n, expected.len());
+        assert_eq!(buf.get(..n), Some(expected.as_slice()));
+
+        assert_eq!(vfs.sys_read(table, fd, 16)?.1, 0);
+        assert_eq!(vfs.sys_close(table, fd), Ok(()));
+        assert_eq!(vfs.verify_invariants(), Ok(()));
         Ok(())
     }
 }
