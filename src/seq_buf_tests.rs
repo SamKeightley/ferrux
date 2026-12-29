@@ -888,3 +888,20 @@ fn seq_buf_hex_dump_overflows_a_short_buffer() {
     );
     assert!(seq.has_overflowed());
 }
+
+#[test]
+fn seq_buf_bprintf_matches_printf() {
+    let mut bin = [0u32; 8];
+    let words = crate::bprintf::vbin_printf(
+        &mut bin,
+        b"%s %d\0",
+        &[
+            crate::vsprintf::PrintfArg::Str(b"hello"),
+            crate::vsprintf::PrintfArg::Int(7),
+        ],
+    );
+    let mut buf = [0u8; 32];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.bprintf(b"%s %d\0", &bin[..words]), 0);
+    assert_eq!(seq.str(), b"hello 7");
+}
