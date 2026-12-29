@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pks`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pV`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -33,6 +33,8 @@ mod probe;
 mod resource;
 #[path = "vsprintf_time.rs"]
 mod time;
+#[path = "vsprintf_va.rs"]
+mod va;
 
 /// One `vsnprintf` argument.
 #[derive(Clone, Copy, Debug)]
@@ -45,6 +47,13 @@ pub enum PrintfArg<'a> {
     Str(&'a [u8]),
     /// A pointer argument, stored as its address.
     Ptr(u64),
+    /// A nested format and its arguments, matching `struct va_format`.
+    Nested {
+        /// Nested format string. Printing stops at the first NUL.
+        fmt: &'a [u8],
+        /// Arguments consumed by the nested format.
+        args: &'a [PrintfArg<'a>],
+    },
 }
 
 const PTR_WIDTH: i32 = 16;
@@ -369,6 +378,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && (fmt[i] == b'u' || fmt[i] == b'k') {
                     i += 1;
                     probe::write_probe(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'V' {
+                    i += 1;
+                    va::write_va(&mut out, args, &mut arg, spec)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'K' {
