@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%p4cc`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pr`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -20,6 +20,8 @@ mod flags;
 mod fourcc;
 #[path = "vsprintf_fwnode.rs"]
 mod fwnode;
+#[path = "vsprintf_resource.rs"]
+mod resource;
 #[path = "vsprintf_time.rs"]
 mod time;
 
@@ -322,6 +324,17 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && fmt[i] == b't' {
                     i += 1;
                     time::write_time(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && (fmt[i] == b'r' || fmt[i] == b'R') {
+                    let decode = fmt[i] == b'R';
+                    i += 1;
+                    if !decode && i < fmt.len() && fmt[i] == b'a' {
+                        i += 1;
+                        resource::write_range(&mut out, args, &mut arg, spec)?;
+                    } else {
+                        resource::write_resource(&mut out, args, &mut arg, spec, decode)?;
+                    }
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'4' {

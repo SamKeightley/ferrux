@@ -282,6 +282,75 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_resource_kunit() {
+    check(
+        b"[mem 0xc0ffee00 flags 0x200]",
+        b"%pr\0",
+        &[
+            PrintfArg::Int(0xc0ff_ee00),
+            PrintfArg::Int(0xc0ff_ee00),
+            PrintfArg::Int(0x200),
+        ],
+    );
+    check(
+        b"[mem 0x00c0ffee-0xba5eba11 flags 0x200]",
+        b"%pr\0",
+        &[
+            PrintfArg::Int(0xc0_ffee),
+            PrintfArg::Int(0xba5e_ba11),
+            PrintfArg::Int(0x200),
+        ],
+    );
+    check(
+        b"[mem 0xba5eba11-0x00c0ffee flags 0x200]",
+        b"%pr\0",
+        &[
+            PrintfArg::Int(0xba5e_ba11),
+            PrintfArg::Int(0xc0_ffee),
+            PrintfArg::Int(0x200),
+        ],
+    );
+    check(
+        b"[mem 0xba5eba11-0xba5eca11 flags 0x200]",
+        b"%pr\0",
+        &[
+            PrintfArg::Int(0xba5e_ba11),
+            PrintfArg::Int(0xba5e_ca11),
+            PrintfArg::Int(0x200),
+        ],
+    );
+    check(
+        b"[io  size 0x1000 disabled]",
+        b"%pR\0",
+        &[
+            PrintfArg::Int(0xba11),
+            PrintfArg::Int(0xca10),
+            PrintfArg::Int(0x100 | 0x1000_0000 | 0x2000_0000),
+        ],
+    );
+    check(
+        b"[range 0xc0ffee00ba5eba11]",
+        b"%pra\0",
+        &[
+            PrintfArg::Int(0xc0ff_ee00_ba5e_ba11u64 as i64),
+            PrintfArg::Int(0xc0ff_ee00_ba5e_ba11u64 as i64),
+        ],
+    );
+    check(
+        b"[range 0x0000000000c0ffee-0x00000000ba5eba11]",
+        b"%pra\0",
+        &[PrintfArg::Int(0xc0_ffee), PrintfArg::Int(0xba5e_ba11)],
+    );
+    check(
+        b"[range 0x00000000ba5eba11-0x0000000000c0ffee]",
+        b"%pra\0",
+        &[PrintfArg::Int(0xba5e_ba11), PrintfArg::Int(0xc0_ffee)],
+    );
+    check(b"(null)", b"%pr\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pR\0", &[PrintfArg::Ptr(0xab)]);
+}
+
+#[test]
 fn vsnprintf_matches_fourcc_kunit() {
     check(
         b"NV12 little-endian (0x3231564e)",
