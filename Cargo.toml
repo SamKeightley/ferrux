@@ -17,3 +17,37 @@ unsafe_code = "forbid"
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/ferrux-types",
+    "crates/ferrux-abi",
+    "crates/ferrux-mm",
+    "crates/ferrux-sched",
+    "crates/ferrux-vfs",
+    "crates/ferrux-hal-tcb",
+    "crates/ferrux-kernel",
+    "crates/ferrux-sim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+repository = "https://github.com/SamKeightley/ferrux"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
