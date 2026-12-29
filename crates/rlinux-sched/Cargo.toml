@@ -1,0 +1,13 @@
+[package]
+name = "rlinux-sched"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rlinux-types = { path = "../rlinux-types" }
+rlinux-mm = { path = "../rlinux-mm" }
+rlinux-vfs = { path = "../rlinux-vfs" }
+
+[lints]
+workspace = true
