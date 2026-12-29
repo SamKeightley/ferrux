@@ -3,10 +3,10 @@
 //!
 //! `SeqBuf` appends bytes into a caller buffer. Overflow sets `len` to
 //! `size + 1`. `printf` and `scnprintf` cover the conversions in this crate.
-//! `path`, `print_seq`, `to_user`, and `do_printk`
-//! wait for VFS or a console.
+//! `path`, `print_seq`, and `do_printk` wait for VFS or a console.
 
 use crate::bprintf::bstr_printf;
+use crate::errno::Errno;
 use crate::hex::{DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET, hex_dump_to_buffer};
 use crate::string::{sized_strscpy, strnlen};
 use crate::vsprintf::{PrintfArg, vscnprintf, vsnprintf};
@@ -116,6 +116,27 @@ impl<'a> SeqBuf<'a> {
             return;
         }
         let _ = self.terminate_at();
+    }
+
+    /// Linux `seq_buf_to_user`, copying into `ubuf`.
+    pub fn to_user(&self, ubuf: &mut [u8], start: usize, mut cnt: usize) -> Result<usize, Errno> {
+        if cnt == 0 {
+            return Ok(0);
+        }
+        let mut len = self.used();
+        if len <= start {
+            return Err(Errno::Busy);
+        }
+        len -= start;
+        if cnt > len {
+            cnt = len;
+        }
+        let copy = core::cmp::min(cnt, ubuf.len());
+        if copy == 0 {
+            return Err(Errno::Fault);
+        }
+        ubuf[..copy].copy_from_slice(&self.buffer[start..start + copy]);
+        Ok(copy)
     }
 
     /// Linux `seq_buf_get_buf`.
