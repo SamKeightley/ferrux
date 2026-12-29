@@ -6,7 +6,7 @@
 //! walk helpers match the `seq_file` iterators. The RCU walk helpers follow
 //! the same links for a single-threaded caller. This crate has no
 //! `rcu_read_lock` or `rcu_dereference` yet. Percpu hash-list walks use a
-//! caller-supplied array of heads.
+//! caller-supplied array of heads. `seq_read` copies already-buffered bytes.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
@@ -23,6 +23,8 @@ const HEX_ASC: &[u8; 16] = b"0123456789abcdef";
 pub struct SeqFile<'a> {
     buf: &'a mut [u8],
     count: usize,
+    from: usize,
+    read_pos: i64,
     pad_until: usize,
 }
 
@@ -32,6 +34,8 @@ impl<'a> SeqFile<'a> {
         Self {
             buf,
             count: 0,
+            from: 0,
+            read_pos: 0,
             pad_until: 0,
         }
     }
@@ -64,6 +68,39 @@ impl<'a> SeqFile<'a> {
     #[must_use]
     pub fn written(&self) -> &[u8] {
         &self.buf[..self.used()]
+    }
+
+    /// Unread buffered bytes, starting at `from`.
+    #[must_use]
+    pub fn unread(&self) -> &[u8] {
+        let end = self.from.saturating_add(self.used()).min(self.size());
+        &self.buf[self.from.min(end)..end]
+    }
+
+    /// Linux `seq_read` of bytes already in the buffer.
+    ///
+    /// Copies from `from` into `dest`, then advances `from`, shrinks `count`,
+    /// and updates `read_pos` and `ppos`. An empty destination returns 0.
+    /// Generating new records through `seq_operations` is left for later.
+    pub fn read(&mut self, dest: &mut [u8], ppos: &mut i64) -> Result<usize, Errno> {
+        if dest.is_empty() {
+            return Ok(0);
+        }
+        if self.count == 0 {
+            return Ok(0);
+        }
+        let available = self.used();
+        let n = core::cmp::min(dest.len(), available);
+        if n == 0 {
+            return Ok(0);
+        }
+        let start = self.from;
+        dest[..n].copy_from_slice(&self.buf[start..start + n]);
+        self.count -= n;
+        self.from += n;
+        self.read_pos += n as i64;
+        *ppos += n as i64;
+        Ok(n)
     }
 
     /// Linux `seq_write`. Returns `0` on success and `-1` on overflow.

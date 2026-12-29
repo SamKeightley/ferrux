@@ -177,6 +177,45 @@ fn single_start_and_next_cover_one_record() {
 }
 
 #[test]
+fn seq_read_copies_already_buffered_bytes() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqFile::new(&mut buf);
+    seq.puts(b"hello");
+    assert_eq!(seq.unread(), b"hello");
+
+    let mut out = [0u8; 8];
+    let mut pos = 0i64;
+    assert_eq!(seq.read(&mut out, &mut pos).unwrap(), 5);
+    assert_eq!(&out[..5], b"hello");
+    assert_eq!(pos, 5);
+    assert_eq!(seq.count(), 0);
+
+    let mut empty = [0u8; 4];
+    assert_eq!(seq.read(&mut empty, &mut pos).unwrap(), 0);
+    assert_eq!(seq.read(&mut [], &mut pos).unwrap(), 0);
+}
+
+#[test]
+fn seq_read_partial_then_remainder() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqFile::new(&mut buf);
+    seq.puts(b"hello");
+
+    let mut first = [0u8; 2];
+    let mut pos = 0i64;
+    assert_eq!(seq.read(&mut first, &mut pos).unwrap(), 2);
+    assert_eq!(&first, b"he");
+    assert_eq!(seq.unread(), b"llo");
+    assert_eq!(pos, 2);
+
+    let mut rest = [0u8; 8];
+    assert_eq!(seq.read(&mut rest, &mut pos).unwrap(), 3);
+    assert_eq!(&rest[..3], b"llo");
+    assert_eq!(pos, 5);
+    assert_eq!(seq.count(), 0);
+}
+
+#[test]
 fn seq_hex_dump_writes_offset_rows() {
     let data = [
         0x40u8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e,
