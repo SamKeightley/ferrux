@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and the pointer extensions
-//! implemented so far, including `%pGp`, `%pGv`, and `%pGg`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pe`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -11,6 +10,8 @@ use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
     ESCAPE_SPECIAL, string_escape_mem,
 };
+#[path = "vsprintf_err.rs"]
+mod err;
 #[path = "vsprintf_flags.rs"]
 mod flags;
 #[path = "vsprintf_time.rs"]
@@ -315,6 +316,12 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && fmt[i] == b't' {
                     i += 1;
                     time::write_time(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'e' {
+                    i += 1;
+                    let ptr = next_ptr(args, &mut arg)?;
+                    err::write_err_ptr(&mut out, ptr, spec);
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'E' {
@@ -1488,7 +1495,6 @@ fn write_number(out: &mut Writer<'_>, mut num: u64, spec: Spec) {
         width -= 1;
     }
 }
-
 #[cfg(test)]
 #[path = "vsprintf_tests.rs"]
 mod tests;

@@ -135,6 +135,12 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"__GFP_HIGH");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%pe\0", &[crate::vsprintf::PrintfArg::Ptr((-5i64) as u64)]),
+        0
+    );
+    assert_eq!(seq.str(), b"-EIO");
 }
 
 #[test]
