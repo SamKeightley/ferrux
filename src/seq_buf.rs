@@ -3,9 +3,10 @@
 //!
 //! `SeqBuf` appends bytes into a caller buffer. Overflow sets `len` to
 //! `size + 1`. `printf` and `scnprintf` cover the conversions in this crate.
-//! `bprintf`, `path`, `hex_dump`, `print_seq`, `to_user`, and `do_printk`
+//! `bprintf`, `path`, `print_seq`, `to_user`, and `do_printk`
 //! wait for binary printf, VFS, or a console.
 
+use crate::hex::{DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET, hex_dump_to_buffer};
 use crate::string::{sized_strscpy, strnlen};
 use crate::vsprintf::{PrintfArg, vscnprintf, vsnprintf};
 
@@ -183,6 +184,71 @@ impl<'a> SeqBuf<'a> {
         }
         self.set_overflow();
         -1
+    }
+
+    /// Linux `seq_buf_hex_dump`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hex_dump(
+        &mut self,
+        prefix_str: &[u8],
+        prefix_type: i32,
+        mut rowsize: i32,
+        groupsize: i32,
+        buf: &[u8],
+        mut len: usize,
+        ascii: bool,
+        base_addr: u64,
+    ) -> i32 {
+        if rowsize != 16 && rowsize != 32 {
+            rowsize = 16;
+        }
+        if len > buf.len() {
+            len = buf.len();
+        }
+        let mut i = 0usize;
+        let mut remaining = len;
+        while i < len {
+            let linelen = core::cmp::min(remaining, rowsize as usize);
+            remaining = remaining.saturating_sub(rowsize as usize);
+            let mut linebuf = [0u8; 32 * 3 + 2 + 32 + 1];
+            let linebuflen = linebuf.len();
+            hex_dump_to_buffer(
+                &buf[i..],
+                linelen,
+                rowsize,
+                groupsize,
+                &mut linebuf,
+                linebuflen,
+                ascii,
+            );
+            let ret = match prefix_type {
+                DUMP_PREFIX_ADDRESS => self.printf(
+                    b"%s%p: %s\n\0",
+                    &[
+                        PrintfArg::Str(prefix_str),
+                        PrintfArg::Ptr(base_addr.wrapping_add(i as u64)),
+                        PrintfArg::Str(&linebuf),
+                    ],
+                ),
+                DUMP_PREFIX_OFFSET => self.printf(
+                    b"%s%.8x: %s\n\0",
+                    &[
+                        PrintfArg::Str(prefix_str),
+                        PrintfArg::Int(i as i64),
+                        PrintfArg::Str(&linebuf),
+                    ],
+                ),
+                _ => self.printf(
+                    b"%s%s\n\0",
+                    &[PrintfArg::Str(prefix_str), PrintfArg::Str(&linebuf)],
+                ),
+            };
+            if ret != 0 {
+                return ret;
+            }
+            i += rowsize as usize;
+        }
+        0
     }
 
     /// Linux `seq_buf_puts`.
