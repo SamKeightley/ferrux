@@ -7,6 +7,7 @@
 //! the same links for a single-threaded caller. This crate has no
 //! `rcu_read_lock` or `rcu_dereference` yet. Percpu hash-list walks use a
 //! caller-supplied array of heads. `seq_read` copies already-buffered bytes.
+//! `seq_lseek` repositions within those bytes.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
@@ -18,6 +19,11 @@ use crate::string::{ESCAPE_OCTAL, string_escape_mem, strlen, strnlen};
 use crate::vsprintf::{PrintfArg, vsnprintf};
 
 const HEX_ASC: &[u8; 16] = b"0123456789abcdef";
+
+/// Linux `SEEK_SET`.
+pub const SEEK_SET: i32 = 0;
+/// Linux `SEEK_CUR`.
+pub const SEEK_CUR: i32 = 1;
 
 /// Linux `struct seq_file` over a caller buffer.
 pub struct SeqFile<'a> {
@@ -101,6 +107,40 @@ impl<'a> SeqFile<'a> {
         self.read_pos += n as i64;
         *ppos += n as i64;
         Ok(n)
+    }
+
+    /// Linux `seq_lseek` for bytes already in the buffer.
+    ///
+    /// `SEEK_SET` and `SEEK_CUR` are accepted. A negative resulting offset
+    /// returns `EINVAL`. Seeking within the buffered bytes updates `from`,
+    /// `count`, and `read_pos`. Seeking past the buffered end leaves the
+    /// buffer empty. Record generation through `seq_operations` is left for
+    /// later.
+    pub fn lseek(&mut self, mut offset: i64, whence: i32, f_pos: &mut i64) -> Result<i64, Errno> {
+        match whence {
+            SEEK_CUR => {
+                offset = offset.saturating_add(*f_pos);
+            }
+            SEEK_SET => {}
+            _ => return Err(Errno::Inval),
+        }
+        if offset < 0 {
+            return Err(Errno::Inval);
+        }
+        if offset != self.read_pos {
+            let filled = self.from.saturating_add(self.used());
+            let target = offset as usize;
+            if target <= filled {
+                self.from = target;
+                self.count = filled - target;
+            } else {
+                self.from = filled;
+                self.count = 0;
+            }
+            self.read_pos = offset;
+        }
+        *f_pos = offset;
+        Ok(offset)
     }
 
     /// Linux `seq_write`. Returns `0` on success and `-1` on overflow.
