@@ -277,9 +277,6 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"4294967296");
-    seq.clear();
-    assert_eq!(seq.scnprintf(b"hello\0", &[]), 5);
-    assert_eq!(seq.str(), b"hello");
 }
 
 #[test]
@@ -786,4 +783,12 @@ fn seq_buf_terminate_matches_kunit() {
     assert!(seq.has_overflowed());
     assert_eq!(seq.buffer()[7], 0);
     assert_eq!(seq.str(), b"zzzzzzz");
+}
+
+#[test]
+fn seq_buf_scnprintf_appends_hello() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.scnprintf(b"hello\0", &[]), 5);
+    assert_eq!(seq.str(), b"hello");
 }
