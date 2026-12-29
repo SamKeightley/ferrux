@@ -97,6 +97,16 @@ impl MemoryManager {
         })
     }
 
+    pub fn set_space_owner(
+        &mut self,
+        space_id: GenId<AddressSpace>,
+        owner: Pid,
+    ) -> Result<(), Errno> {
+        let space = self.spaces.get_mut(space_id).ok_or(Errno::Esrch)?;
+        space.owner = owner;
+        Ok(())
+    }
+
     pub fn destroy_space(&mut self, space_id: GenId<AddressSpace>) -> Result<(), Errno> {
         let space = self.spaces.remove(space_id).ok_or(Errno::Esrch)?;
         for vma in space.vmas.into_iter().flatten() {
@@ -264,12 +274,25 @@ impl MemoryManager {
 
     pub fn hash_state(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u32(u32::try_from(self.frames.len()).unwrap_or(0));
+        for (id, frame) in self.frames.iter() {
+            hasher.write_u32(id.index());
+            hasher.write_u32(id.generation());
+            hasher.write_bytes(&frame.bytes);
+        }
+        hasher.write_u32(u32::try_from(self.spaces.len()).unwrap_or(0));
         for (_id, space) in self.spaces.iter() {
             hasher.write_u32(space.owner.0);
+            hasher.write_u64(space.brk_base.0);
             hasher.write_u64(space.brk_current.0);
             for vma in space.vmas.iter().flatten() {
                 hasher.write_u64(vma.start.0);
                 hasher.write_u64(vma.len);
+                hasher.write_bytes(&[
+                    u8::from(vma.prot.read),
+                    u8::from(vma.prot.write),
+                    u8::from(vma.prot.exec),
+                ]);
+                hasher.write_u64(u64::try_from(vma.page_count).unwrap_or(0));
             }
         }
     }
