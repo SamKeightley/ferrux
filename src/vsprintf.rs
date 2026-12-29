@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pF`.
+//! Formats `%%`, `%c`, `%s`, integers including `%L` and `%H`, and `%p` extensions.
 use crate::siphash::SiphashKey;
 use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
@@ -24,6 +24,8 @@ mod flags;
 mod fourcc;
 #[path = "vsprintf_kptr.rs"]
 mod kptr;
+#[path = "vsprintf_len.rs"]
+mod len;
 #[path = "vsprintf_netdev.rs"]
 mod netdev;
 pub use kptr::{set_in_irq, set_kptr_capable, set_kptr_restrict};
@@ -148,31 +150,7 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 }
             }
         }
-        let mut size = 4i32;
-        if i < fmt.len() {
-            match fmt[i] {
-                b'h' => {
-                    size = 2;
-                    i += 1;
-                    if i < fmt.len() && fmt[i] == b'h' {
-                        size = 1;
-                        i += 1;
-                    }
-                }
-                b'l' => {
-                    size = 8;
-                    i += 1;
-                    if i < fmt.len() && fmt[i] == b'l' {
-                        i += 1;
-                    }
-                }
-                b'z' | b't' => {
-                    size = 8;
-                    i += 1;
-                }
-                _ => {}
-            }
-        }
+        let size = len::take_length(fmt, &mut i);
         if i >= fmt.len() || fmt[i] == 0 {
             break;
         }

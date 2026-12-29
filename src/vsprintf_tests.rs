@@ -70,6 +70,16 @@ fn vsnprintf_matches_printf_kunit_basic_number_and_string() {
         ],
     );
     check(
+        b"4294967296|-1|ff",
+        b"%Ld|%Hd|%Hx\0",
+        &[
+            PrintfArg::Int(4_294_967_296),
+            PrintfArg::Int(255),
+            PrintfArg::Int(0x1ff),
+        ],
+    );
+    check(b"255", b"%Hu\0", &[PrintfArg::Int(0x1ff)]);
+    check(
         b"00|0|0|0|0",
         b"%.2d|%.1d|%.0d|%.*d|%1.0d\0",
         &[
