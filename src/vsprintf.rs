@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pNF`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pC`.
 use crate::siphash::{SiphashKey, siphash_1u64};
 use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
@@ -12,6 +12,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod addr;
 #[path = "vsprintf_bdev.rs"]
 mod bdev;
+#[path = "vsprintf_clk.rs"]
+mod clk;
 #[path = "vsprintf_dentry.rs"]
 mod dentry;
 #[path = "vsprintf_err.rs"]
@@ -40,13 +42,9 @@ mod va;
 /// One `vsnprintf` argument.
 #[derive(Clone, Copy, Debug)]
 pub enum PrintfArg<'a> {
-    /// A promoted integer argument.
     Int(i64),
-    /// A character argument.
     Char(u8),
-    /// A string argument. Printing stops at the first NUL.
     Str(&'a [u8]),
-    /// A pointer argument, stored as its address.
     Ptr(u64),
     /// Nested format and arguments, matching `struct va_format`.
     Nested {
@@ -370,6 +368,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && (fmt[i] == b'u' || fmt[i] == b'k') {
                     i += 1;
                     probe::write_probe(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'C' {
+                    i += 1;
+                    clk::write_clk(&mut out, args, &mut arg, spec, fmt, &mut i)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'N' {
