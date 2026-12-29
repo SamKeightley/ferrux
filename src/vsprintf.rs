@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pg`.
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pNF`.
 use crate::siphash::{SiphashKey, siphash_1u64};
 use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
     ESCAPE_SPECIAL, string_escape_mem,
 };
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[path = "vsprintf_addr.rs"]
 mod addr;
 #[path = "vsprintf_bdev.rs"]
@@ -23,6 +22,8 @@ mod flags;
 mod fourcc;
 #[path = "vsprintf_kptr.rs"]
 mod kptr;
+#[path = "vsprintf_netdev.rs"]
+mod netdev;
 pub use kptr::{set_in_irq, set_kptr_capable, set_kptr_restrict};
 #[path = "vsprintf_fwnode.rs"]
 mod fwnode;
@@ -36,7 +37,6 @@ mod resource;
 mod time;
 #[path = "vsprintf_va.rs"]
 mod va;
-
 /// One `vsnprintf` argument.
 #[derive(Clone, Copy, Debug)]
 pub enum PrintfArg<'a> {
@@ -48,11 +48,9 @@ pub enum PrintfArg<'a> {
     Str(&'a [u8]),
     /// A pointer argument, stored as its address.
     Ptr(u64),
-    /// A nested format and its arguments, matching `struct va_format`.
+    /// Nested format and arguments, matching `struct va_format`.
     Nested {
-        /// Nested format string. Printing stops at the first NUL.
         fmt: &'a [u8],
-        /// Arguments consumed by the nested format.
         args: &'a [PrintfArg<'a>],
     },
 }
@@ -70,12 +68,10 @@ pub fn set_ptr_hash_key(key: SiphashKey) {
     PTR_KEY0.store(key.key[0], Ordering::Relaxed);
     PTR_KEY1.store(key.key[1], Ordering::Relaxed);
 }
-
 /// Linux `no_hash_pointers`. When set, plain `%p` prints the raw address.
 pub fn set_no_hash_pointers(disabled: bool) {
     NO_HASH_POINTERS.store(disabled, Ordering::Relaxed);
 }
-
 const LEFT: u8 = 1;
 const PLUS: u8 = 2;
 const SPACE: u8 = 4;
@@ -83,12 +79,7 @@ const SPECIAL: u8 = 8;
 const ZEROPAD: u8 = 16;
 const SIGN: u8 = 32;
 const SMALL: u8 = 64;
-
-/// Linux `vsnprintf` for the conversions this slice implements.
-///
-/// Returns the length the output would have had, not counting the NUL.
-/// A missing conversion returns `Err` and still NUL-terminates `buf`
-/// when `buf` is non-empty.
+/// Linux `vsnprintf`. Returns the would-be length, not counting the NUL.
 pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<usize, u8> {
     let mut out = Writer { buf, written: 0 };
     let mut arg = 0usize;
@@ -379,6 +370,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && (fmt[i] == b'u' || fmt[i] == b'k') {
                     i += 1;
                     probe::write_probe(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'N' {
+                    i += 1;
+                    netdev::write_netdev(&mut out, args, &mut arg, spec, fmt, &mut i)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'g' {

@@ -229,6 +229,12 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"sda1");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%pNF\0", &[crate::vsprintf::PrintfArg::Int(0xc000)]),
+        0
+    );
+    assert_eq!(seq.str(), b"0x000000000000c000");
 }
 
 #[test]
