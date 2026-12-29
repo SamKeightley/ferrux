@@ -353,7 +353,7 @@ impl UtsName {
         Self {
             sysname: Self::padded(b"Linux"),
             nodename: Self::padded(b"ferrux"),
-            release: Self::padded(b"6.12.0-ferrux-0.1"),
+            release: Self::padded(b"7.4.0-ferrux"),
             version: Self::padded(b"#1 SMP DETERMINISTIC SAFE-RUST"),
             machine: Self::padded(b"x86_64"),
         }
@@ -726,6 +726,12 @@ impl EffectBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utsname_deterministic_default_release_is_aligned() {
+        let uts = UtsName::deterministic_default();
+        assert!(uts.release.starts_with(b"7.4.0-ferrux\0"));
+    }
 
     #[test]
     fn phase1_syscall_numbers_match_x86_64_table() {
