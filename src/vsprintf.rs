@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pC`.
-use crate::siphash::{SiphashKey, siphash_1u64};
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pS`.
+use crate::siphash::SiphashKey;
 use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
     ESCAPE_SPECIAL, string_escape_mem,
@@ -33,8 +33,13 @@ mod fwnode;
 mod of;
 #[path = "vsprintf_probe.rs"]
 mod probe;
+#[path = "vsprintf_ptr.rs"]
+mod ptr;
+use ptr::{hash_pointer, write_pointer};
 #[path = "vsprintf_resource.rs"]
 mod resource;
+#[path = "vsprintf_sym.rs"]
+mod sym;
 #[path = "vsprintf_time.rs"]
 mod time;
 #[path = "vsprintf_va.rs"]
@@ -57,8 +62,8 @@ const PTR_WIDTH: i32 = 16;
 const MAX_ERRNO: u64 = 4095;
 const DEFAULT_PTR_KEY: SiphashKey = SiphashKey::new(0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908);
 
-static PTR_KEY0: AtomicU64 = AtomicU64::new(DEFAULT_PTR_KEY.key[0]);
-static PTR_KEY1: AtomicU64 = AtomicU64::new(DEFAULT_PTR_KEY.key[1]);
+pub(crate) static PTR_KEY0: AtomicU64 = AtomicU64::new(DEFAULT_PTR_KEY.key[0]);
+pub(crate) static PTR_KEY1: AtomicU64 = AtomicU64::new(DEFAULT_PTR_KEY.key[1]);
 static NO_HASH_POINTERS: AtomicBool = AtomicBool::new(false);
 
 /// Replace the SipHash key used by plain `%p`.
@@ -368,6 +373,12 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && (fmt[i] == b'u' || fmt[i] == b'k') {
                     i += 1;
                     probe::write_probe(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && matches!(fmt[i], b'S' | b's' | b'B') {
+                    let kind = fmt[i];
+                    i += 1;
+                    sym::write_sym(&mut out, args, &mut arg, spec, kind, fmt, &mut i)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'C' {
@@ -1304,24 +1315,6 @@ pub(crate) fn spec_without_width(mut spec: Spec) -> Spec {
     spec.width = -1;
     spec.precision = -1;
     spec
-}
-
-fn hash_pointer(ptr: u64) -> u64 {
-    let key = SiphashKey::new(
-        PTR_KEY0.load(Ordering::Relaxed),
-        PTR_KEY1.load(Ordering::Relaxed),
-    );
-    siphash_1u64(ptr, &key) & 0xffff_ffff
-}
-
-fn write_pointer(out: &mut Writer<'_>, ptr: u64, mut spec: Spec) {
-    spec.base = 16;
-    spec.flags |= SMALL;
-    if spec.width < 0 {
-        spec.width = PTR_WIDTH;
-        spec.flags |= ZEROPAD;
-    }
-    write_number(out, ptr, spec);
 }
 
 fn next_str<'a>(args: &[PrintfArg<'a>], arg: &mut usize) -> Result<&'a [u8], u8> {

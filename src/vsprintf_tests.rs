@@ -151,8 +151,8 @@ fn vsnprintf_truncates_and_rejects_pointer_formats() {
 
     let mut buf = [0u8; 16];
     assert_eq!(
-        vsnprintf(&mut buf, b"%pS\0", &[PrintfArg::Ptr(0)]),
-        Err(b'S')
+        vsnprintf(&mut buf, b"%pA\0", &[PrintfArg::Ptr(0)]),
+        Err(b'A')
     );
 }
 
@@ -279,6 +279,34 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
         n += 1;
     }
     &buf[..n]
+}
+
+#[test]
+fn vsnprintf_matches_symbol_string() {
+    let full = b"versatile_init+0x0/0x110";
+    check(full, b"%pS\0", &[PrintfArg::Str(full)]);
+    check(b"versatile_init", b"%ps\0", &[PrintfArg::Str(full)]);
+    check(
+        b"prev_fn_of_versatile_init+0x88/0x88",
+        b"%pB\0",
+        &[PrintfArg::Str(b"prev_fn_of_versatile_init+0x88/0x88")],
+    );
+    check(
+        b"versatile_init+0x9/0x110",
+        b"%pSR\0",
+        &[PrintfArg::Str(b"versatile_init+0x9/0x110")],
+    );
+    check(
+        b"versatile_init+0x0/0x110 [module_name]",
+        b"%pSb\0",
+        &[PrintfArg::Str(b"versatile_init+0x0/0x110 [module_name]")],
+    );
+    check(
+        b"versatile_init",
+        b"%ps\0",
+        &[PrintfArg::Str(b"versatile_init+0x0/0x110 [module_name]")],
+    );
+    check(b"0x0000000000000000", b"%pS\0", &[PrintfArg::Ptr(0)]);
 }
 
 #[test]

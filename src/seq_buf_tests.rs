@@ -241,6 +241,15 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"pll1");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pS\0",
+            &[crate::vsprintf::PrintfArg::Str(b"versatile_init+0x0/0x110")]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"versatile_init+0x0/0x110");
 }
 
 #[test]
