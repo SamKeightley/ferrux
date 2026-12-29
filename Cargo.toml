@@ -1,19 +1,32 @@
-[package]
-name = "rlinux"
+[workspace]
+resolver = "2"
+members = [
+    "crates/rlinux-types",
+    "crates/rlinux-abi",
+    "crates/rlinux-mm",
+    "crates/rlinux-sched",
+    "crates/rlinux-vfs",
+    "crates/rlinux-hal-tcb",
+    "crates/rlinux-kernel",
+    "crates/rlinux-sim",
+]
+
+[workspace.package]
 version = "0.1.0"
-edition = "2024"
-license = "GPL-2.0-only"
-description = "Native no-unsafe, zero-dependency Rust port of the Linux kernel"
-publish = false
+edition = "2021"
+license = "GPL-2.0-only OR MPL-2.0"
 repository = "https://github.com/SamKeightley/rlinux-nrp"
+rust-version = "1.75"
 
-[lib]
-name = "rlinux"
-path = "src/lib.rs"
-
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "forbid"
+missing_debug_implementations = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
