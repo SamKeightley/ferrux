@@ -196,6 +196,68 @@ pub enum SyscallReq<'a> {
     },
 }
 
+/// Decodes raw `x86_64` syscall number and register arguments into a typed `SyscallReq`.
+///
+/// For pointer-bearing syscalls (`SYS_WRITE`, `SYS_OPENAT`), scalar arguments and flags
+/// are validated and an empty slice is returned because Ring-B (`HardwareSubstrate`) must
+/// copy and bound-check user memory buffers without `unsafe` dereferences in Ring-A.
+pub fn decode_syscall(nr: u64, args: [u64; 6]) -> Result<SyscallReq<'static>, Errno> {
+    let [a0, a1, a2, _a3, _a4, _a5] = args;
+    match nr {
+        nr::SYS_READ => {
+            let fd = Fd(u32::try_from(a0).map_err(|_| Errno::Ebadf)?);
+            let len = usize::try_from(a2).map_err(|_| Errno::Einval)?;
+            Ok(SyscallReq::Read { fd, len })
+        }
+        nr::SYS_WRITE => {
+            let fd = Fd(u32::try_from(a0).map_err(|_| Errno::Ebadf)?);
+            Ok(SyscallReq::Write { fd, data: &[] })
+        }
+        nr::SYS_CLOSE => {
+            let fd = Fd(u32::try_from(a0).map_err(|_| Errno::Ebadf)?);
+            Ok(SyscallReq::Close { fd })
+        }
+        nr::SYS_LSEEK => {
+            let fd = Fd(u32::try_from(a0).map_err(|_| Errno::Ebadf)?);
+            let offset = i64::from_le_bytes(a1.to_le_bytes());
+            let whence = Whence::decode(u32::try_from(a2).map_err(|_| Errno::Einval)?)?;
+            Ok(SyscallReq::Lseek { fd, offset, whence })
+        }
+        nr::SYS_MMAP => {
+            let prot = ProtFlags::decode(u32::try_from(a2).map_err(|_| Errno::Einval)?)?;
+            Ok(SyscallReq::MmapAnon {
+                hint: VirtAddr(a0),
+                len: a1,
+                prot,
+            })
+        }
+        nr::SYS_MUNMAP => Ok(SyscallReq::Munmap {
+            addr: VirtAddr(a0),
+            len: a1,
+        }),
+        nr::SYS_BRK => Ok(SyscallReq::Brk {
+            new_brk: if a0 == 0 { None } else { Some(VirtAddr(a0)) },
+        }),
+        nr::SYS_SCHED_YIELD => Ok(SyscallReq::SchedYield),
+        nr::SYS_GETPID => Ok(SyscallReq::GetPid),
+        nr::SYS_EXIT => {
+            let raw_status = u32::try_from(a0 & u64::from(u32::MAX)).map_err(|_| Errno::Einval)?;
+            let status = i32::from_le_bytes(raw_status.to_le_bytes());
+            Ok(SyscallReq::Exit { status })
+        }
+        nr::SYS_UNAME => Ok(SyscallReq::Uname),
+        nr::SYS_CLOCK_GETTIME => {
+            let clock = ClockId::decode(u32::try_from(a0).map_err(|_| Errno::Einval)?)?;
+            Ok(SyscallReq::ClockGetTime { clock })
+        }
+        nr::SYS_OPENAT => {
+            let flags = OpenFlags::decode(u32::try_from(a2).map_err(|_| Errno::Einval)?)?;
+            Ok(SyscallReq::OpenAt { path: &[], flags })
+        }
+        _ => Err(Errno::Enosys),
+    }
+}
+
 /// Typed Linux system call completion payload before ABI serialization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyscallResp {
