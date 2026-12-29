@@ -282,6 +282,33 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_address_val() {
+    check(
+        b"0x0123456789abcdef",
+        b"%pa\0",
+        &[PrintfArg::Int(0x0123_4567_89ab_cdef)],
+    );
+    check(
+        b"0x0123456789abcdef",
+        b"%pap\0",
+        &[PrintfArg::Int(0x0123_4567_89ab_cdef)],
+    );
+    check(
+        b"0x00000000c0ffee00",
+        b"%pad\0",
+        &[PrintfArg::Int(0xc0ff_ee00)],
+    );
+    check(b"0x0000000000000000", b"%pa\0", &[PrintfArg::Int(0)]);
+    check(b"(null)", b"%pa\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pad\0", &[PrintfArg::Ptr(0xab)]);
+    check(
+        b"0x0123456789abcdef",
+        b"%pa\0",
+        &[PrintfArg::Str(&0x0123_4567_89ab_cdefu64.to_le_bytes())],
+    );
+}
+
+#[test]
 fn vsnprintf_matches_kernel_ptr_kunit() {
     let ptr = 0xffff_0123_4567_89ab;
     set_kptr_restrict(0);
