@@ -3,7 +3,9 @@
 //!
 //! `SeqFile` writes into a caller buffer. Overflow sets `count` to `size`.
 //! `seq_write` succeeds only when a spare byte remains. List and hash-list
-//! walk helpers match the `seq_file` iterators.
+//! walk helpers match the `seq_file` iterators. The RCU walk helpers follow
+//! the same links for a single-threaded caller. This crate has no
+//! `rcu_read_lock` or `rcu_dereference` yet.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
@@ -467,6 +469,68 @@ pub fn seq_hlist_next<T>(
         SeqHlistIter::StartToken => Ok(head.first()),
         SeqHlistIter::Node(index) => hlist_next(nodes, index),
     }
+}
+
+/// Linux `seq_list_start_rcu`.
+///
+/// Walks the same links as [`seq_list_start`]. Concurrent RCU mutation is
+/// not supported until this crate has `rcu_read_lock` and `rcu_dereference`.
+pub fn seq_list_start_rcu<T>(
+    nodes: &[ListNode<T>],
+    head: ListHead,
+    pos: i64,
+) -> Result<Option<usize>, Errno> {
+    seq_list_start(nodes, head, pos)
+}
+
+/// Linux `seq_list_start_head_rcu`.
+pub fn seq_list_start_head_rcu<T>(
+    nodes: &[ListNode<T>],
+    head: ListHead,
+    pos: i64,
+) -> Result<Option<SeqListIter>, Errno> {
+    seq_list_start_head(nodes, head, pos)
+}
+
+/// Linux `seq_list_next_rcu`.
+pub fn seq_list_next_rcu<T>(
+    nodes: &[ListNode<T>],
+    head: ListHead,
+    iter: SeqListIter,
+    ppos: &mut i64,
+) -> Result<Option<usize>, Errno> {
+    seq_list_next(nodes, head, iter, ppos)
+}
+
+/// Linux `seq_hlist_start_rcu`.
+///
+/// Walks the same links as [`seq_hlist_start`]. Concurrent RCU mutation is
+/// not supported until this crate has `rcu_read_lock` and `rcu_dereference`.
+pub fn seq_hlist_start_rcu<T>(
+    nodes: &[HlistNode<T>],
+    head: HlistHead,
+    pos: i64,
+) -> Result<Option<usize>, Errno> {
+    seq_hlist_start(nodes, head, pos)
+}
+
+/// Linux `seq_hlist_start_head_rcu`.
+pub fn seq_hlist_start_head_rcu<T>(
+    nodes: &[HlistNode<T>],
+    head: HlistHead,
+    pos: i64,
+) -> Result<Option<SeqHlistIter>, Errno> {
+    seq_hlist_start_head(nodes, head, pos)
+}
+
+/// Linux `seq_hlist_next_rcu`.
+pub fn seq_hlist_next_rcu<T>(
+    nodes: &[HlistNode<T>],
+    head: HlistHead,
+    iter: SeqHlistIter,
+    ppos: &mut i64,
+) -> Result<Option<usize>, Errno> {
+    seq_hlist_next(nodes, head, iter, ppos)
 }
 
 /// Linux `num_to_str`. Returns `0` when the buffer cannot hold the digits.
