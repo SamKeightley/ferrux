@@ -1,0 +1,468 @@
+use super::*;
+
+fn cstr(bytes: &[u8]) -> &[u8] {
+    let mut end = 0usize;
+    while end < bytes.len() && bytes[end] != 0 {
+        end += 1;
+    }
+    &bytes[..end]
+}
+
+#[test]
+fn seq_buf_init_declare_and_clear_match_kunit() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqBuf::init(&mut buf);
+    assert_eq!(seq.size(), 32);
+    assert_eq!(seq.len(), 0);
+    assert!(seq.is_empty());
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.buffer_left(), 32);
+    assert_eq!(seq.used(), 0);
+    assert_eq!(seq.str(), b"");
+    assert_eq!(seq.strlen(), 0);
+
+    let mut declared = [0u8; 24];
+    let mut seq = SeqBuf::declare(&mut declared);
+    assert_eq!(seq.size(), 24);
+    assert_eq!(seq.len(), 0);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.buffer_left(), 24);
+    assert_eq!(seq.used(), 0);
+    assert_eq!(seq.str(), b"");
+
+    let mut clear_buf = [0u8; 128];
+    let mut seq = SeqBuf::declare(&mut clear_buf);
+    assert_eq!(seq.puts(b"hello\0"), 0);
+    assert_eq!(seq.len(), 5);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.str(), b"hello");
+    seq.clear();
+    assert_eq!(seq.len(), 0);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.str(), b"");
+}
+
+#[test]
+fn seq_buf_init_append_matches_kunit() {
+    let mut buf = [0u8; 32];
+    buf[..6].copy_from_slice(b"hello\0");
+    {
+        let mut seq = SeqBuf::init_append(&mut buf);
+        assert_eq!(seq.size(), 32);
+        assert_eq!(seq.len(), 5);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.buffer_left(), 27);
+        assert_eq!(seq.used(), 5);
+        assert_eq!(seq.str(), b"hello");
+        assert_eq!(seq.strlen(), 5);
+        assert_eq!(seq.puts(b" world\0"), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), 11);
+        assert_eq!(seq.str(), b"hello world");
+        assert_eq!(seq.strlen(), 11);
+    }
+    {
+        let mut seq = SeqBuf::init_append(&mut buf[..12]);
+        assert_eq!(seq.size(), 12);
+        assert_eq!(seq.len(), 11);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), 11);
+        assert_eq!(seq.str(), b"hello world");
+        assert_eq!(seq.strlen(), 11);
+    }
+    {
+        let mut seq = SeqBuf::init_append(&mut buf[..11]);
+        assert_eq!(seq.size(), 11);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.buffer_left(), 0);
+        assert_eq!(seq.used(), 11);
+        assert_eq!(&seq.buffer()[..11], b"hello world");
+        assert_eq!(seq.puts(b"!\0"), -1);
+        assert!(seq.has_overflowed());
+        assert_eq!(&seq.buffer()[..11], b"hello world");
+        assert_eq!(seq.str(), b"hello worl");
+        assert_eq!(seq.strlen(), 10);
+    }
+    {
+        let mut seq = SeqBuf::init_append(&mut buf[..5]);
+        assert_eq!(seq.size(), 5);
+        assert_eq!(seq.len(), 6);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.buffer_left(), 0);
+        assert_eq!(seq.str(), b"hell");
+    }
+    {
+        let mut seq = SeqBuf::init_append(&mut buf[..0]);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.used(), 0);
+        assert_eq!(seq.str(), b"");
+    }
+    assert_eq!(buf[0], b'h');
+}
+
+#[test]
+fn seq_buf_puts_putc_and_pop_match_kunit() {
+    let mut buf = [0u8; 16];
+    {
+        let mut seq = SeqBuf::declare(&mut buf);
+        assert_eq!(seq.puts(b"hello\0"), 0);
+        assert_eq!(seq.used(), 5);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"hello");
+        assert_eq!(seq.puts(b" world\0"), 0);
+        assert_eq!(seq.used(), 11);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"hello world");
+    }
+
+    let mut overflow = [0u8; 10];
+    {
+        let mut seq = SeqBuf::declare(&mut overflow);
+        assert_eq!(seq.puts(b"123456789\0"), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), 9);
+        assert_eq!(seq.puts(b"0\0"), -1);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.used(), 10);
+        assert_eq!(seq.str(), b"123456789");
+        seq.clear();
+        assert_eq!(seq.len(), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"");
+    }
+
+    let mut chars = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut chars);
+        assert_eq!(seq.putc(b'a'), 0);
+        assert_eq!(seq.putc(b'b'), 0);
+        assert_eq!(seq.putc(b'c'), 0);
+        assert_eq!(seq.used(), 3);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"abc");
+        assert_eq!(seq.putc(b'd'), 0);
+        assert_eq!(seq.used(), 4);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"abc");
+        assert_eq!(seq.putc(b'e'), -1);
+        assert_eq!(seq.used(), 4);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.str(), b"abc");
+        seq.clear();
+        assert_eq!(seq.len(), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"");
+    }
+
+    let mut pop_buf = [0u8; 8];
+    {
+        let mut seq = SeqBuf::declare(&mut pop_buf);
+        assert_eq!(seq.pop(), -1);
+        assert_eq!(seq.len(), 0);
+        assert_eq!(seq.puts(b"hello\0"), 0);
+        assert_eq!(seq.pop(), i32::from(b'o'));
+        assert_eq!(seq.used(), 4);
+        assert_eq!(seq.str(), b"hell");
+        assert_eq!(seq.putc(0xff), 0);
+        assert_eq!(seq.pop(), 0xff);
+        assert_eq!(seq.puts(b"abc\0"), 0);
+        assert_eq!(seq.putc(b'd'), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), 8);
+        assert_eq!(seq.pop(), i32::from(b'd'));
+        assert_eq!(seq.used(), 7);
+        assert_eq!(seq.str(), b"hellabc");
+    }
+
+    let mut full = [0u8; 16];
+    let mut seq = SeqBuf::init(&mut full);
+    assert_eq!(seq.puts(b"longer than sixteen\0"), -1);
+    assert_eq!(seq.pop(), -1);
+    assert!(seq.has_overflowed());
+}
+
+#[test]
+fn seq_buf_get_buf_commit_and_putmem_match_kunit() {
+    let mut buf = [0u8; 16];
+    {
+        let mut seq = SeqBuf::declare(&mut buf);
+        {
+            let room = seq.get_buf().expect("room");
+            assert_eq!(room.len(), 16);
+            room[..5].copy_from_slice(b"hello");
+        }
+        seq.commit(5);
+        assert_eq!(seq.used(), 5);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"hello");
+        {
+            let room = seq.get_buf().expect("room");
+            assert_eq!(room.len(), 11);
+            room[..8].copy_from_slice(b" worlds!");
+        }
+        seq.commit(6);
+        assert_eq!(seq.used(), 11);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"hello world");
+        assert_eq!(seq.get_buf().expect("room").len(), 5);
+        seq.commit(-1);
+        assert!(seq.has_overflowed());
+    }
+
+    let data = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut hex_buf = [0u8; 24];
+    {
+        let mut seq = SeqBuf::declare(&mut hex_buf);
+        let expected = if cfg!(target_endian = "big") {
+            &b"0001020304050607 0809 "[..]
+        } else {
+            &b"0706050403020100 0908 "[..]
+        };
+        assert_eq!(seq.putmem_hex(&data), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), expected.len());
+        assert_eq!(seq.str(), expected);
+    }
+
+    let mut hex_short = [0u8; 20];
+    let mut seq = SeqBuf::declare(&mut hex_short);
+    let expected = if cfg!(target_endian = "big") {
+        &b"0001020304050607 08"[..]
+    } else {
+        &b"0706050403020100 09"[..]
+    };
+    assert_eq!(seq.putmem_hex(&data), -1);
+    assert!(seq.has_overflowed());
+    assert_eq!(seq.used(), 20);
+    assert_eq!(seq.str(), expected);
+}
+
+#[test]
+fn seq_buf_partial_overflow_and_strlen_match_kunit() {
+    let mut buf = [0u8; 16];
+    {
+        let mut seq = SeqBuf::declare(&mut buf);
+        assert_eq!(seq.puts(b"hello\0"), 0);
+        assert_eq!(seq.puts(b" world, again\0"), -1);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.used(), 16);
+        assert_eq!(seq.str(), b"hello world, ag");
+    }
+
+    let mut stale = [b'X'; 8];
+    {
+        let mut seq = SeqBuf::init(&mut stale);
+        assert_eq!(seq.putc(b'a'), 0);
+        assert_eq!(seq.puts(b"bcdefghij\0"), -1);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.buffer(), b"abcdefg\0");
+        assert_eq!(seq.str(), b"abcdefg");
+    }
+
+    let data = [1u8, 2, 3, 4, 5, 6, 7];
+    let mut mem = [b'X'; 8];
+    {
+        let mut seq = SeqBuf::init(&mut mem);
+        assert_eq!(seq.putmem(b"ab"), 0);
+        assert_eq!(seq.putmem(&data), -1);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.buffer(), b"ab\x01\x02\x03\x04\x05\x06");
+    }
+
+    let hex_data = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut hex_buf = [b'X'; 20];
+    {
+        let mut seq = SeqBuf::init(&mut hex_buf);
+        assert_eq!(seq.putmem_hex(&hex_data), -1);
+        assert!(seq.has_overflowed());
+        let raw = if cfg!(target_endian = "big") {
+            &b"0001020304050607 080"[..]
+        } else {
+            &b"0706050403020100 090"[..]
+        };
+        let shown = if cfg!(target_endian = "big") {
+            &b"0001020304050607 08"[..]
+        } else {
+            &b"0706050403020100 09"[..]
+        };
+        assert_eq!(seq.buffer(), raw);
+        assert_eq!(seq.str(), shown);
+    }
+
+    let mut len_buf = [0u8; 16];
+    {
+        let mut seq = SeqBuf::declare(&mut len_buf);
+        assert_eq!(seq.strlen(), 0);
+        assert_eq!(seq.str(), b"");
+        assert_eq!(seq.puts(b"hello\0"), 0);
+        assert_eq!(seq.strlen(), 5);
+        assert_eq!(seq.strlen(), cstr(seq.str()).len());
+        assert_eq!(seq.puts(b" world\0"), 0);
+        assert_eq!(seq.strlen(), 11);
+        assert_eq!(seq.strlen(), seq.str().len());
+    }
+
+    let mut puts_over = [0u8; 16];
+    {
+        let mut seq = SeqBuf::declare(&mut puts_over);
+        assert_eq!(seq.puts(b"hello\0"), 0);
+        assert_eq!(seq.puts(b" this does not fit\0"), -1);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.strlen(), 15);
+        assert_eq!(seq.str(), b"hello this does");
+        assert_eq!(seq.strlen(), seq.str().len());
+    }
+
+    let mut nul_buf = [0u8; 16];
+    {
+        let mut seq = SeqBuf::declare(&mut nul_buf);
+        assert_eq!(seq.putmem(b"ab\0cd"), 0);
+        assert_eq!(seq.strlen(), 5);
+        assert_eq!(cstr(seq.str()).len(), 2);
+    }
+
+    let mut untouched = *b"untouched";
+    {
+        let mut seq = SeqBuf::init(&mut untouched[..0]);
+        assert_eq!(seq.strlen(), 0);
+        assert_eq!(seq.str(), b"");
+    }
+    assert_eq!(&untouched, b"untouched");
+}
+
+#[test]
+fn seq_buf_terminate_matches_kunit() {
+    let mut buf = [b'z'; 16];
+    buf[15] = 0;
+    {
+        let mut seq = SeqBuf::init(&mut buf);
+        assert_eq!(seq.putmem(b"ab"), 0);
+        seq.terminate();
+        assert_eq!(cstr(seq.buffer()), b"ab");
+    }
+
+    let mut buf = [b'z'; 16];
+    buf[15] = 0;
+    {
+        let mut seq = SeqBuf::init(&mut buf[..4]);
+        assert_eq!(seq.putmem(b"abcdef"), -1);
+        assert!(seq.has_overflowed());
+        seq.terminate();
+        assert_eq!(cstr(seq.buffer()), b"abc");
+    }
+
+    let mut buf = *b"untouched\0\0\0\0\0\0\0";
+    {
+        let mut seq = SeqBuf::init(&mut buf[..0]);
+        seq.terminate();
+    }
+    assert_eq!(cstr(&buf), b"untouched");
+
+    let mut full = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut full);
+        assert_eq!(seq.putmem(b"abcd"), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.str(), b"abc");
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.used(), 4);
+        assert_eq!(seq.pop(), -1);
+    }
+
+    let mut full = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut full);
+        assert_eq!(seq.putmem(b"abcd"), 0);
+        assert_eq!(seq.strlen(), 3);
+        assert!(seq.has_overflowed());
+    }
+
+    let mut full = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut full);
+        assert_eq!(seq.putmem(b"abcd"), 0);
+        seq.terminate();
+        assert!(seq.has_overflowed());
+        assert_eq!(cstr(seq.buffer()), b"abc");
+    }
+
+    let mut room = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut room);
+        assert_eq!(seq.putmem(b"abc"), 0);
+        assert_eq!(seq.str(), b"abc");
+        assert_eq!(seq.strlen(), 3);
+        seq.terminate();
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.pop(), i32::from(b'c'));
+    }
+
+    let mut written = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut written);
+        assert_eq!(seq.putmem(b"abc\0"), 0);
+        assert_eq!(seq.str(), b"abc");
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), 4);
+    }
+
+    let mut written = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut written);
+        assert_eq!(seq.putmem(b"abc\0"), 0);
+        assert_eq!(seq.strlen(), 3);
+        assert!(!seq.has_overflowed());
+    }
+
+    let mut written = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut written);
+        assert_eq!(seq.putmem(b"abc\0"), 0);
+        seq.terminate();
+        assert!(!seq.has_overflowed());
+        assert_eq!(cstr(seq.buffer()), b"abc");
+    }
+
+    let mut written = [0u8; 8];
+    {
+        let mut seq = SeqBuf::declare(&mut written);
+        assert_eq!(seq.putmem(b"abc\0"), 0);
+        assert_eq!(seq.strlen(), 3);
+        assert_eq!(seq.str(), b"abc");
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), 4);
+    }
+
+    let mut full = [0u8; 4];
+    {
+        let mut seq = SeqBuf::declare(&mut full);
+        assert_eq!(seq.putc(b'a'), 0);
+        assert_eq!(seq.putc(b'b'), 0);
+        assert_eq!(seq.putc(b'c'), 0);
+        assert_eq!(seq.putc(b'd'), 0);
+        assert!(!seq.has_overflowed());
+        assert_eq!(seq.used(), 4);
+        assert_eq!(seq.strlen(), 3);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.buffer()[3], 0);
+        assert_eq!(seq.str(), b"abc");
+        assert_eq!(seq.puts(b"x\0"), -1);
+        assert!(seq.has_overflowed());
+        assert_eq!(seq.strlen(), 3);
+        assert_eq!(seq.str(), b"abc");
+    }
+
+    let mut filled = [0u8; 8];
+    let mut seq = SeqBuf::declare(&mut filled);
+    {
+        let room = seq.get_buf().expect("room");
+        assert_eq!(room.len(), 8);
+        room.fill(b'z');
+    }
+    seq.commit(8);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.strlen(), 7);
+    assert!(seq.has_overflowed());
+    assert_eq!(seq.buffer()[7], 0);
+    assert_eq!(seq.str(), b"zzzzzzz");
+}
