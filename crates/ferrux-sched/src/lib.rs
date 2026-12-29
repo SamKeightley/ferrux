@@ -188,15 +188,27 @@ impl Scheduler {
 
     pub fn hash_state(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u32(self.next_pid_num);
+        if let Some(curr) = self.current {
+            hasher.write_u32(1);
+            hasher.write_u32(curr.index());
+            hasher.write_u32(curr.generation());
+        } else {
+            hasher.write_u32(0);
+        }
+        hasher.write_u32(u32::try_from(self.tasks.len()).unwrap_or(0));
         for (_id, task) in self.tasks.iter() {
             hasher.write_u32(task.pid.0);
+            hasher.write_u32(task.uid.0);
+            hasher.write_u32(task.gid.0);
             hasher.write_u64(task.vruntime_ns);
-            let state_tag = match task.state {
-                TaskState::Runnable => 1u32,
-                TaskState::Running => 2u32,
-                TaskState::Exited(_) => 3u32,
-            };
-            hasher.write_u32(state_tag);
+            match task.state {
+                TaskState::Runnable => hasher.write_u32(1),
+                TaskState::Running => hasher.write_u32(2),
+                TaskState::Exited(status) => {
+                    hasher.write_u32(3);
+                    hasher.write_bytes(&status.to_le_bytes());
+                }
+            }
         }
     }
 }
