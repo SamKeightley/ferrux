@@ -3,9 +3,10 @@
 //!
 //! `SeqBuf` appends bytes into a caller buffer. Overflow sets `len` to
 //! `size + 1`. `printf` and `scnprintf` cover the conversions in this crate.
-//! `bprintf`, `path`, `print_seq`, `to_user`, and `do_printk`
-//! wait for binary printf, VFS, or a console.
+//! `path`, `print_seq`, `to_user`, and `do_printk`
+//! wait for VFS or a console.
 
+use crate::bprintf::bstr_printf;
 use crate::hex::{DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET, hex_dump_to_buffer};
 use crate::string::{sized_strscpy, strnlen};
 use crate::vsprintf::{PrintfArg, vscnprintf, vsnprintf};
@@ -155,6 +156,26 @@ impl<'a> SeqBuf<'a> {
             let start = self.len;
             let room = self.size() - start;
             match vsnprintf(&mut self.buffer[start..start + room], fmt, args) {
+                Ok(written) if self.len + written < self.size() => {
+                    self.len += written;
+                    return 0;
+                }
+                Ok(_) => {
+                    self.len = self.size();
+                }
+                Err(_) => {}
+            }
+        }
+        self.set_overflow();
+        -1
+    }
+
+    /// Linux `seq_buf_bprintf`.
+    pub fn bprintf(&mut self, fmt: &[u8], binary: &[u32]) -> i32 {
+        if self.len < self.size() {
+            let start = self.len;
+            let room = self.size() - start;
+            match bstr_printf(&mut self.buffer[start..start + room], fmt, binary) {
                 Ok(written) if self.len + written < self.size() => {
                     self.len += written;
                     return 0;
