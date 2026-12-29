@@ -1,8 +1,8 @@
-# rlinux-nrp
+# ferrux
 
 > Native `#![no_std]` `#![forbid(unsafe_code)]` zero-dependency Rust port of the Linux kernel. Rewrite semantics; do not bind to or vendor the C tree.
 
-- **Stack:** Rust 2024 (`rlinux` crate, zero crates.io deps, `unsafe_code = forbid`), Linux 7.4 semantics as the oracle.
+- **Stack:** Rust 2024 (`ferrux` crate, zero crates.io deps, `unsafe_code = forbid`), Linux 7.4 semantics as the oracle.
 - **Single Source of Truth:** This file and `.agents/` govern all coding agents. Check `.agents/handoff.md` (if present) and any local `AGENTS.md` in subdirectories you touch.
 
 ## Commands
