@@ -178,6 +178,33 @@ fn vsnprintf_matches_null_and_error_pointers() {
 }
 
 #[test]
+fn vsnprintf_matches_uuid_kunit() {
+    let uuid = [
+        0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf,
+    ];
+    check(
+        b"00010203-0405-0607-0809-0a0b0c0d0e0f",
+        b"%pUb\0",
+        &[PrintfArg::Str(&uuid)],
+    );
+    check(
+        b"00010203-0405-0607-0809-0A0B0C0D0E0F",
+        b"%pUB\0",
+        &[PrintfArg::Str(&uuid)],
+    );
+    check(
+        b"03020100-0504-0706-0809-0a0b0c0d0e0f",
+        b"%pUl\0",
+        &[PrintfArg::Str(&uuid)],
+    );
+    check(
+        b"03020100-0504-0706-0809-0A0B0C0D0E0F",
+        b"%pUL\0",
+        &[PrintfArg::Str(&uuid)],
+    );
+}
+
+#[test]
 fn vsnprintf_matches_ip6_kunit() {
     let addr = [
         0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00, 0x05, 0x00, 0x06, 0x00, 0x07, 0x00,

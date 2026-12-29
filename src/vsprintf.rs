@@ -9,6 +9,7 @@
 //! an escaped string. `%ph` prints a hex string. `%pM` and `%pm` print
 //! MAC addresses. `%pi4`, `%pI4`, `%piS`, and `%pIS` print IPv4
 //! addresses. `%pi6`, `%pI6`, and `%pI6c` print IPv6 addresses.
+//! `%pUb`, `%pUB`, `%pUl`, and `%pUL` print UUID addresses.
 //! Other `%p` extensions are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -258,6 +259,34 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                         _ => Some(b' '),
                     };
                     write_hex_string(&mut out, args, &mut arg, spec, separator)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'U' {
+                    i += 1;
+                    let mut little = false;
+                    let mut upper = false;
+                    if i < fmt.len() {
+                        match fmt[i] {
+                            b'L' => {
+                                little = true;
+                                upper = true;
+                                i += 1;
+                            }
+                            b'l' => {
+                                little = true;
+                                i += 1;
+                            }
+                            b'B' => {
+                                upper = true;
+                                i += 1;
+                            }
+                            b'b' => {
+                                i += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    write_uuid(&mut out, args, &mut arg, spec, little, upper)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'E' {
@@ -791,6 +820,50 @@ struct MacFmt {
     separator: u8,
     reversed: bool,
     upper: bool,
+}
+
+const UUID_INDEX: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const GUID_INDEX: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+
+fn write_uuid(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    little: bool,
+    upper: bool,
+) -> Result<(), u8> {
+    match args.get(*arg) {
+        Some(PrintfArg::Ptr(0)) | Some(PrintfArg::Int(0)) => {
+            *arg += 1;
+            write_str(out, b"(null)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Ptr(ptr)) if is_err_or_null(*ptr) || *ptr < 4096 => {
+            *arg += 1;
+            write_str(out, b"(efault)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Str(bytes)) if bytes.len() >= 16 => {
+            *arg += 1;
+            let index = if little { &GUID_INDEX } else { &UUID_INDEX };
+            let mut uuid = [0u8; 36];
+            let mut at = 0usize;
+            for (i, slot) in index.iter().enumerate() {
+                let byte = bytes[*slot];
+                uuid[at] = hex_nibble_case(byte >> 4, upper);
+                uuid[at + 1] = hex_nibble_case(byte & 0xf, upper);
+                at += 2;
+                if matches!(i, 3 | 5 | 7 | 9) {
+                    uuid[at] = b'-';
+                    at += 1;
+                }
+            }
+            write_str(out, &uuid[..at], spec);
+            Ok(())
+        }
+        _ => Err(b'U'),
+    }
 }
 
 fn write_mac(
