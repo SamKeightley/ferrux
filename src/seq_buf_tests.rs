@@ -277,6 +277,9 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"4294967296");
+    seq.clear();
+    assert_eq!(seq.scnprintf(b"hello\0", &[]), 5);
+    assert_eq!(seq.str(), b"hello");
 }
 
 #[test]

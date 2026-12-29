@@ -84,6 +84,19 @@ const SPECIAL: u8 = 8;
 const ZEROPAD: u8 = 16;
 const SIGN: u8 = 32;
 const SMALL: u8 = 64;
+/// Linux `vscnprintf`. Returns the written length, not counting the NUL.
+pub fn vscnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<usize, u8> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    let n = vsnprintf(buf, fmt, args)?;
+    if n < buf.len() {
+        Ok(n)
+    } else {
+        Ok(buf.len() - 1)
+    }
+}
+
 /// Linux `vsnprintf`. Returns the would-be length, not counting the NUL.
 pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<usize, u8> {
     let mut out = Writer { buf, written: 0 };

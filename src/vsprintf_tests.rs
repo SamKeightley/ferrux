@@ -159,9 +159,27 @@ fn vsnprintf_truncates_and_rejects_pointer_formats() {
     assert_eq!(&buf[..7], b"hello w");
     assert_eq!(buf[7], 0);
 
+    let mut buf = [b'$'; 8];
+    let n = vscnprintf(&mut buf, b"hello world\0", &[]).expect("format");
+    assert_eq!(n, 7);
+    assert_eq!(&buf[..7], b"hello w");
+    assert_eq!(buf[7], 0);
+
+    let mut full = [0u8; 16];
+    let n = vscnprintf(&mut full, b"hello\0", &[]).expect("format");
+    assert_eq!(n, 5);
+    assert_eq!(&full[..5], b"hello");
+
+    let n = vscnprintf(&mut [], b"hello\0", &[]).expect("format");
+    assert_eq!(n, 0);
+
     let mut buf = [0u8; 16];
     assert_eq!(
         vsnprintf(&mut buf, b"%n\0", &[PrintfArg::Ptr(0)]),
+        Err(b'n')
+    );
+    assert_eq!(
+        vscnprintf(&mut buf, b"%n\0", &[PrintfArg::Ptr(0)]),
         Err(b'n')
     );
     assert_eq!(
