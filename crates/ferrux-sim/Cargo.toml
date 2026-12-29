@@ -1,0 +1,15 @@
+[package]
+name = "ferrux-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+ferrux-abi = { path = "../ferrux-abi" }
+ferrux-kernel = { path = "../ferrux-kernel" }
+ferrux-hal-tcb = { path = "../ferrux-hal-tcb" }
+
+[lints]
+workspace = true
