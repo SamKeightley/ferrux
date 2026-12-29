@@ -1471,6 +1471,21 @@ fn highbit32(value: u32) -> u32 {
     31 - value.leading_zeros()
 }
 
+/// Dictionary bytes that matches may reference. Formatted dictionaries skip
+/// the entropy header; raw dictionaries are used as-is.
+pub(crate) fn zstd_dict_content(dict: &[u8]) -> &[u8] {
+    let mut state = BlockState::new();
+    match load_dictionary(dict, &mut state) {
+        Ok(content) => content,
+        Err(_) => &[],
+    }
+}
+
+/// Dictionary id stored in a formatted dictionary, or 0 for raw content.
+pub(crate) fn zstd_dict_id(dict: &[u8]) -> u32 {
+    dict_id(dict)
+}
+
 #[cfg(test)]
 #[path = "zstd_tests.rs"]
 mod tests;
