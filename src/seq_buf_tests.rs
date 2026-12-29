@@ -792,3 +792,99 @@ fn seq_buf_scnprintf_appends_hello() {
     assert_eq!(seq.scnprintf(b"hello\0", &[]), 5);
     assert_eq!(seq.str(), b"hello");
 }
+
+#[test]
+fn seq_buf_hex_dump_matches_seq_buf_c() {
+    let data = [
+        0x40u8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e,
+        0x4f,
+    ];
+    let mut buf = [0u8; 96];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(
+        seq.hex_dump(
+            b"\0",
+            crate::hex::DUMP_PREFIX_OFFSET,
+            16,
+            1,
+            &data,
+            16,
+            true,
+            0
+        ),
+        0
+    );
+    assert_eq!(
+        seq.str(),
+        b"00000000: 40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f  @ABCDEFGHIJKLMNO\n"
+    );
+
+    let data_b = [
+        0xbeu8, 0x32, 0xdb, 0x7b, 0x0a, 0x18, 0x93, 0xb2, 0x70, 0xba, 0xc4, 0x24, 0x7d, 0x83, 0x34,
+        0x9b, 0xa6, 0x9c, 0x31, 0xad, 0x9c, 0x0f, 0xac, 0xe9, 0x4c, 0xd1, 0x19, 0x99, 0x43, 0xb1,
+        0xaf, 0x0c,
+    ];
+    let mut two = [0u8; 192];
+    let mut seq = SeqBuf::declare(&mut two);
+    assert_eq!(
+        seq.hex_dump(
+            b"raw data: \0",
+            crate::hex::DUMP_PREFIX_OFFSET,
+            16,
+            1,
+            &data_b,
+            32,
+            true,
+            0
+        ),
+        0
+    );
+    let text = seq.str();
+    assert!(text.starts_with(
+        b"raw data: 00000000: be 32 db 7b 0a 18 93 b2 70 ba c4 24 7d 83 34 9b  .2.{....p..$}.4.\n"
+    ));
+    assert!(text.windows(12).any(|w| w == b"00000010: a6"));
+
+    crate::vsprintf::set_no_hash_pointers(true);
+    let mut addr = [0u8; 96];
+    let mut seq = SeqBuf::declare(&mut addr);
+    assert_eq!(
+        seq.hex_dump(
+            b"\0",
+            crate::hex::DUMP_PREFIX_ADDRESS,
+            16,
+            4,
+            &data_b,
+            16,
+            true,
+            0xffff_ffff_8808_9af0
+        ),
+        0
+    );
+    crate::vsprintf::set_no_hash_pointers(false);
+    assert!(
+        seq.str()
+            .starts_with(b"ffffffff88089af0: 7bdb32be b293180a 24c4ba70 9b34837d  ")
+    );
+}
+
+#[test]
+fn seq_buf_hex_dump_overflows_a_short_buffer() {
+    let data = [0x40u8, 0x41, 0x42, 0x43];
+    let mut buf = [0u8; 8];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(
+        seq.hex_dump(
+            b"\0",
+            crate::hex::DUMP_PREFIX_NONE,
+            16,
+            1,
+            &data,
+            4,
+            false,
+            0
+        ),
+        -1
+    );
+    assert!(seq.has_overflowed());
+}
