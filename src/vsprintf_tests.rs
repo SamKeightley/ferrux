@@ -282,6 +282,28 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_bdev_name() {
+    check(b"sda", b"%pg\0", &[PrintfArg::Str(b"sda")]);
+    check(
+        b"sda1",
+        b"%pg\0",
+        &[PrintfArg::Str(b"sda"), PrintfArg::Int(1)],
+    );
+    check(
+        b"loop0p1",
+        b"%pg\0",
+        &[PrintfArg::Str(b"loop0"), PrintfArg::Int(1)],
+    );
+    check(
+        b"sda",
+        b"%pg\0",
+        &[PrintfArg::Str(b"sda"), PrintfArg::Int(0)],
+    );
+    check(b"(null)", b"%pg\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pg\0", &[PrintfArg::Ptr(0xab)]);
+}
+
+#[test]
 fn vsnprintf_matches_va_format() {
     check(
         b"hello 7",
