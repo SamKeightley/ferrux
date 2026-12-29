@@ -181,6 +181,15 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
     assert_eq!(hashed.len(), 16);
     assert_eq!(&hashed[..8], b"00000000");
     assert_ne!(hashed, b"ffff0123456789ab");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pa\0",
+            &[crate::vsprintf::PrintfArg::Int(0x0123_4567_89ab_cdef)]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"0x0123456789abcdef");
 }
 
 #[test]
