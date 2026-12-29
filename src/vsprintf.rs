@@ -5,7 +5,12 @@
 //! `%d`, `%i`, `%u`, `%o`, `%x`, and `%X`, and the pointer conversions
 //! `%p` and `%px`. Flags, width, precision, `*` width and precision,
 //! and the `hh`, `h`, `l`, `ll`, `z`, and `t` length modifiers are
-//! included. Other `%p` extensions are not implemented yet.
+//! included. Plain `%p` hashes a real address with SipHash. Other `%p`
+//! extensions are not implemented yet.
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use crate::siphash::{SiphashKey, siphash_1u64};
 
 /// One `vsnprintf` argument.
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +27,22 @@ pub enum PrintfArg<'a> {
 
 const PTR_WIDTH: i32 = 16;
 const MAX_ERRNO: u64 = 4095;
+const DEFAULT_PTR_KEY: SiphashKey = SiphashKey::new(0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908);
+
+static PTR_KEY0: AtomicU64 = AtomicU64::new(DEFAULT_PTR_KEY.key[0]);
+static PTR_KEY1: AtomicU64 = AtomicU64::new(DEFAULT_PTR_KEY.key[1]);
+static NO_HASH_POINTERS: AtomicBool = AtomicBool::new(false);
+
+/// Replace the SipHash key used by plain `%p`.
+pub fn set_ptr_hash_key(key: SiphashKey) {
+    PTR_KEY0.store(key.key[0], Ordering::Relaxed);
+    PTR_KEY1.store(key.key[1], Ordering::Relaxed);
+}
+
+/// Linux `no_hash_pointers`. When set, plain `%p` prints the raw address.
+pub fn set_no_hash_pointers(disabled: bool) {
+    NO_HASH_POINTERS.store(disabled, Ordering::Relaxed);
+}
 
 const LEFT: u8 = 1;
 const PLUS: u8 = 2;
@@ -175,10 +196,10 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 } else if i < fmt.len() && fmt[i].is_ascii_alphanumeric() {
                     out.finish();
                     return Err(fmt[i]);
-                } else if is_err_or_null(ptr) {
+                } else if is_err_or_null(ptr) || NO_HASH_POINTERS.load(Ordering::Relaxed) {
                     write_pointer(&mut out, ptr, spec);
                 } else {
-                    write_str(&mut out, b"(____ptrval____)", spec);
+                    write_pointer(&mut out, hash_pointer(ptr), spec);
                 }
             }
             other => {
@@ -264,6 +285,14 @@ fn next_ptr(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u64, u8> {
 
 fn is_err_or_null(ptr: u64) -> bool {
     ptr == 0 || ptr > u64::MAX - MAX_ERRNO
+}
+
+fn hash_pointer(ptr: u64) -> u64 {
+    let key = SiphashKey::new(
+        PTR_KEY0.load(Ordering::Relaxed),
+        PTR_KEY1.load(Ordering::Relaxed),
+    );
+    siphash_1u64(ptr, &key) & 0xffff_ffff
 }
 
 fn write_pointer(out: &mut Writer<'_>, ptr: u64, mut spec: Spec) {

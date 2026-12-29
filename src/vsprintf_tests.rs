@@ -176,3 +176,15 @@ fn vsnprintf_matches_null_and_error_pointers() {
         &[PrintfArg::Ptr(0xffff_0123_4567_89ab)],
     );
 }
+
+#[test]
+fn vsnprintf_hashes_a_real_plain_pointer() {
+    let ptr = 0xffff_0123_4567_89ab;
+    let mut buf = [0u8; 64];
+    let n = vsnprintf(&mut buf, b"%p\0", &[PrintfArg::Ptr(ptr)]).expect("format");
+    assert_eq!(n, 16);
+    assert_eq!(&buf[..8], b"00000000");
+    assert_ne!(&buf[..16], b"ffff0123456789ab");
+    assert_eq!(buf[16], 0);
+    assert_ne!(&buf[..16], b"(____ptrval____)");
+}
