@@ -1144,4 +1144,25 @@ fn vsnprintf_hashes_a_real_plain_pointer() {
     assert_ne!(&buf[..16], b"ffff0123456789ab");
     assert_eq!(buf[16], 0);
     assert_ne!(&buf[..16], b"(____ptrval____)");
+
+    let mut hashed = [0u8; 64];
+    let n = vsnprintf(&mut hashed, b"%pF\0", &[PrintfArg::Ptr(ptr)]).expect("format");
+    assert_eq!(n, 16);
+    assert_eq!(&hashed[..16], &buf[..16]);
+    assert_ne!(&hashed[..16], b"ffff0123456789ab");
+
+    let mut other = [0u8; 64];
+    let n = vsnprintf(&mut other, b"%pZxy\0", &[PrintfArg::Ptr(ptr)]).expect("format");
+    assert_eq!(n, 16);
+    assert_eq!(&other[..16], &buf[..16]);
+}
+
+#[test]
+fn vsnprintf_unknown_pointer_letters_match_plain_p() {
+    check(b"0000000000000000", b"%pF\0", &[PrintfArg::Ptr(0)]);
+    check(
+        b"fffffffffffffff5",
+        b"%pF\0",
+        &[PrintfArg::Ptr((-11i64) as u64)],
+    );
 }
