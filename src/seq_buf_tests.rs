@@ -73,6 +73,15 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"2d:48:d6:fc:7a:05");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pI4\0",
+            &[crate::vsprintf::PrintfArg::Str(&[127, 0, 0, 1])]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"127.0.0.1");
 }
 
 #[test]

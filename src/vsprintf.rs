@@ -7,7 +7,8 @@
 //! and the `hh`, `h`, `l`, `ll`, `z`, and `t` length modifiers are
 //! included. Plain `%p` hashes a real address with SipHash. `%pE` prints
 //! an escaped string. `%ph` prints a hex string. `%pM` and `%pm` print
-//! MAC addresses. Other `%p` extensions are not implemented yet.
+//! MAC addresses. `%pi4`, `%pI4`, `%piS`, and `%pIS` print IPv4
+//! addresses. Other `%p` extensions are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -194,6 +195,12 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 write_number(&mut out, num, spec);
             }
             b'p' => {
+                if i < fmt.len() && (fmt[i] == b'i' || fmt[i] == b'I') {
+                    let kind = fmt[i];
+                    i += 1;
+                    write_ip(&mut out, args, &mut arg, spec, fmt, &mut i, kind)?;
+                    continue;
+                }
                 if i < fmt.len() && (fmt[i] == b'M' || fmt[i] == b'm') {
                     let colon = fmt[i] == b'M';
                     i += 1;
@@ -354,6 +361,199 @@ fn next_ptr(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u64, u8> {
 
 fn is_err_or_null(ptr: u64) -> bool {
     ptr == 0 || ptr > u64::MAX - MAX_ERRNO
+}
+
+const AF_INET: u16 = 2;
+
+struct IpFmt {
+    leading: bool,
+    sockaddr: bool,
+    port: bool,
+    endian: u8,
+}
+
+fn write_ip(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    fmt: &[u8],
+    i: &mut usize,
+    kind: u8,
+) -> Result<(), u8> {
+    let leading = kind == b'i';
+    if *i >= fmt.len() || fmt[*i] == 0 {
+        return write_ip_arg(out, args, arg, spec, kind, None);
+    }
+    match fmt[*i] {
+        b'4' => {
+            *i += 1;
+            let endian = take_ip_endian(fmt, i);
+            write_ip_arg(
+                out,
+                args,
+                arg,
+                spec,
+                kind,
+                Some(IpFmt {
+                    leading,
+                    sockaddr: false,
+                    port: false,
+                    endian,
+                }),
+            )
+        }
+        b'S' => {
+            *i += 1;
+            let mut port = false;
+            let mut endian = 0u8;
+            while *i < fmt.len() && fmt[*i].is_ascii_alphabetic() {
+                match fmt[*i] {
+                    b'p' => port = true,
+                    b'h' | b'l' | b'n' | b'b' => endian = fmt[*i],
+                    _ => {}
+                }
+                *i += 1;
+            }
+            write_ip_arg(
+                out,
+                args,
+                arg,
+                spec,
+                kind,
+                Some(IpFmt {
+                    leading,
+                    sockaddr: true,
+                    port,
+                    endian,
+                }),
+            )
+        }
+        b'6' => Err(b'6'),
+        _ => write_ip_arg(out, args, arg, spec, kind, None),
+    }
+}
+
+fn take_ip_endian(fmt: &[u8], i: &mut usize) -> u8 {
+    if *i < fmt.len() && matches!(fmt[*i], b'h' | b'l' | b'n' | b'b') {
+        let endian = fmt[*i];
+        *i += 1;
+        endian
+    } else {
+        0
+    }
+}
+
+fn write_ip_arg(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    kind: u8,
+    fmt: Option<IpFmt>,
+) -> Result<(), u8> {
+    match args.get(*arg) {
+        Some(PrintfArg::Ptr(0)) | Some(PrintfArg::Int(0)) => {
+            *arg += 1;
+            write_str(out, b"(null)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Ptr(ptr)) if is_err_or_null(*ptr) || *ptr < 4096 => {
+            *arg += 1;
+            write_str(out, b"(efault)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Str(bytes)) => {
+            *arg += 1;
+            let Some(fmt) = fmt else {
+                let msg = if kind == b'i' { b"(%pi?)" } else { b"(%pI?)" };
+                write_str(out, msg, spec);
+                return Ok(());
+            };
+            let mut text = [0u8; 22];
+            let len = format_ip(bytes, fmt, &mut text)?;
+            write_str(out, &text[..len], spec);
+            Ok(())
+        }
+        _ => Err(b'i'),
+    }
+}
+
+fn format_ip(bytes: &[u8], fmt: IpFmt, out: &mut [u8]) -> Result<usize, u8> {
+    if fmt.sockaddr {
+        if bytes.len() < 8 {
+            return Err(b'S');
+        }
+        let family = u16::from_le_bytes([bytes[0], bytes[1]]);
+        if family != AF_INET {
+            out[..8].copy_from_slice(b"(einval)");
+            return Ok(8);
+        }
+        let mut len = format_ip4(&bytes[4..8], fmt.leading, fmt.endian, out);
+        if fmt.port {
+            out[len] = b':';
+            len += 1;
+            let port = u16::from_be_bytes([bytes[2], bytes[3]]);
+            len += write_u16_dec(&mut out[len..], port);
+        }
+        Ok(len)
+    } else if bytes.len() >= 4 {
+        Ok(format_ip4(&bytes[..4], fmt.leading, fmt.endian, out))
+    } else {
+        Err(b'4')
+    }
+}
+
+fn format_ip4(addr: &[u8], leading: bool, endian: u8, out: &mut [u8]) -> usize {
+    let (mut index, step) = if endian == b'h' || endian == b'l' {
+        (3isize, -1isize)
+    } else {
+        (0, 1)
+    };
+    let mut at = 0usize;
+    for quad in 0..4 {
+        at += write_octet(&mut out[at..], addr[index as usize], leading);
+        if quad != 3 {
+            out[at] = b'.';
+            at += 1;
+        }
+        index += step;
+    }
+    at
+}
+
+fn write_octet(out: &mut [u8], value: u8, leading: bool) -> usize {
+    if leading || value >= 100 {
+        out[0] = b'0' + value / 100;
+        out[1] = b'0' + (value / 10) % 10;
+        out[2] = b'0' + value % 10;
+        3
+    } else if value >= 10 {
+        out[0] = b'0' + value / 10;
+        out[1] = b'0' + value % 10;
+        2
+    } else {
+        out[0] = b'0' + value;
+        1
+    }
+}
+
+fn write_u16_dec(out: &mut [u8], mut value: u16) -> usize {
+    if value == 0 {
+        out[0] = b'0';
+        return 1;
+    }
+    let mut tmp = [0u8; 5];
+    let mut n = 0usize;
+    while value > 0 {
+        tmp[n] = b'0' + (value % 10) as u8;
+        value /= 10;
+        n += 1;
+    }
+    for i in 0..n {
+        out[i] = tmp[n - 1 - i];
+    }
+    n
 }
 
 struct MacFmt {

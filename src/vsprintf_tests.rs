@@ -178,6 +178,30 @@ fn vsnprintf_matches_null_and_error_pointers() {
 }
 
 #[test]
+fn vsnprintf_matches_ip4_kunit() {
+    let loopback = [127, 0, 0, 1];
+    let sa_loopback = [2, 0, 0x30, 0x39, 127, 0, 0, 1];
+    let sa_mapped = [2, 0, 0x30, 0x39, 1, 2, 3, 4];
+    check(
+        b"127.000.000.001|127.0.0.1",
+        b"%pi4|%pI4\0",
+        &[PrintfArg::Str(&loopback), PrintfArg::Str(&loopback)],
+    );
+    check(
+        b"127.000.000.001|127.0.0.1",
+        b"%piS|%pIS\0",
+        &[PrintfArg::Str(&sa_loopback), PrintfArg::Str(&sa_loopback)],
+    );
+    check(
+        b"001.002.003.004:12345|1.2.3.4:12345",
+        b"%piSp|%pISp\0",
+        &[PrintfArg::Str(&sa_mapped), PrintfArg::Str(&sa_mapped)],
+    );
+    check(b"(null)", b"%pI4\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%piS\0", &[PrintfArg::Ptr((-11i64) as u64)]);
+}
+
+#[test]
 fn vsnprintf_matches_mac_kunit() {
     let addr = [0x2d, 0x48, 0xd6, 0xfc, 0x7a, 0x05];
     check(b"2d:48:d6:fc:7a:05", b"%pM\0", &[PrintfArg::Str(&addr)]);
