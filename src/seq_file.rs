@@ -149,6 +149,14 @@ impl<'a> SeqFile<'a> {
         res
     }
 
+    /// Linux `seq_dentry` from a caller-supplied path.
+    ///
+    /// Uses the same remaining-buffer placement and mangling as [`Self::path`].
+    /// Returns the written length, or `-1` on overflow.
+    pub fn dentry(&mut self, path: &[u8], esc: &[u8]) -> i32 {
+        self.path(path, esc)
+    }
+
     /// Linux `seq_hex_dump`.
     #[allow(clippy::too_many_arguments)]
     pub fn hex_dump(
@@ -582,6 +590,22 @@ pub fn seq_hlist_next_percpu<T>(
     }
     *cpu = heads.len();
     Ok(None)
+}
+
+/// Token returned by `single_start` at position 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeqStartToken;
+
+/// Linux `single_start`.
+#[must_use]
+pub fn single_start(pos: i64) -> Option<SeqStartToken> {
+    if pos == 0 { Some(SeqStartToken) } else { None }
+}
+
+/// Linux `single_next`.
+pub fn single_next(pos: &mut i64) -> Option<SeqStartToken> {
+    *pos += 1;
+    None
 }
 
 /// Linux `num_to_str`. Returns `0` when the buffer cannot hold the digits.
