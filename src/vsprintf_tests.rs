@@ -151,8 +151,8 @@ fn vsnprintf_truncates_and_rejects_pointer_formats() {
 
     let mut buf = [0u8; 16];
     assert_eq!(
-        vsnprintf(&mut buf, b"%pE\0", &[PrintfArg::Ptr(0)]),
-        Err(b'E')
+        vsnprintf(&mut buf, b"%pK\0", &[PrintfArg::Ptr(0)]),
+        Err(b'K')
     );
 }
 
@@ -175,6 +175,15 @@ fn vsnprintf_matches_null_and_error_pointers() {
         b"%px\0",
         &[PrintfArg::Ptr(0xffff_0123_4567_89ab)],
     );
+}
+
+#[test]
+fn vsnprintf_matches_escaped_string_pointer_cases() {
+    check(b"(null)", b"%pE\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pE\0", &[PrintfArg::Ptr((-11i64) as u64)]);
+    check(b"(efault)", b"%pE\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"\\n", b"%pE\0", &[PrintfArg::Str(b"\nhello")]);
+    check(b"\\nhel", b"%4pE\0", &[PrintfArg::Str(b"\nhello")]);
 }
 
 #[test]
