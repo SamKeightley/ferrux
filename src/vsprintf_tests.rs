@@ -282,6 +282,18 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_probed_strings() {
+    check(b"hello", b"%pks\0", &[PrintfArg::Str(b"hello")]);
+    check(b"hello", b"%pus\0", &[PrintfArg::Str(b"hello")]);
+    check(b"  hello", b"%7pks\0", &[PrintfArg::Str(b"hello")]);
+    check(b"hel", b"%.3pus\0", &[PrintfArg::Str(b"hello")]);
+    check(b"(null)", b"%pks\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pus\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"(einval)", b"%pk\0", &[PrintfArg::Str(b"hello")]);
+    check(b"(einval)", b"%pu\0", &[PrintfArg::Str(b"hello")]);
+}
+
+#[test]
 fn vsnprintf_matches_device_node_string() {
     let node = b"/foo/bar@0";
     check(b"/foo/bar@0", b"%pOF\0", &[PrintfArg::Str(node)]);

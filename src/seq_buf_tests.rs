@@ -196,6 +196,12 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"/foo/bar@0");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%pks\0", &[crate::vsprintf::PrintfArg::Str(b"hello")]),
+        0
+    );
+    assert_eq!(seq.str(), b"hello");
 }
 
 #[test]
