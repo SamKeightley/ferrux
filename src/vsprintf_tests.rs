@@ -151,8 +151,8 @@ fn vsnprintf_truncates_and_rejects_pointer_formats() {
 
     let mut buf = [0u8; 16];
     assert_eq!(
-        vsnprintf(&mut buf, b"%pK\0", &[PrintfArg::Ptr(0)]),
-        Err(b'K')
+        vsnprintf(&mut buf, b"%pS\0", &[PrintfArg::Ptr(0)]),
+        Err(b'S')
     );
 }
 
@@ -279,6 +279,39 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
         n += 1;
     }
     &buf[..n]
+}
+
+#[test]
+fn vsnprintf_matches_kernel_ptr_kunit() {
+    let ptr = 0xffff_0123_4567_89ab;
+    set_kptr_restrict(0);
+    set_kptr_capable(false);
+    set_in_irq(false);
+    set_no_hash_pointers(false);
+
+    let mut hashed = [0u8; 64];
+    let n = vsnprintf(&mut hashed, b"%pK\0", &[PrintfArg::Ptr(ptr)]).expect("format");
+    assert_eq!(n, 16);
+    assert_eq!(&hashed[..8], b"00000000");
+    assert_ne!(&hashed[..16], b"ffff0123456789ab");
+
+    let mut plain = [0u8; 64];
+    vsnprintf(&mut plain, b"%p\0", &[PrintfArg::Ptr(ptr)]).expect("format");
+    assert_eq!(&hashed[..16], &plain[..16]);
+
+    set_no_hash_pointers(true);
+    check(b"ffff0123456789ab", b"%pK\0", &[PrintfArg::Ptr(ptr)]);
+    set_no_hash_pointers(false);
+
+    set_kptr_restrict(1);
+    set_kptr_capable(true);
+    check(b"ffff0123456789ab", b"%pK\0", &[PrintfArg::Ptr(ptr)]);
+    set_kptr_capable(false);
+    check(b"0000000000000000", b"%pK\0", &[PrintfArg::Ptr(ptr)]);
+
+    set_kptr_restrict(2);
+    check(b"0000000000000000", b"%pK\0", &[PrintfArg::Ptr(ptr)]);
+    set_kptr_restrict(0);
 }
 
 #[test]
