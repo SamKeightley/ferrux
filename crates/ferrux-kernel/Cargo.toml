@@ -1,0 +1,16 @@
+[package]
+name = "ferrux-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+ferrux-abi = { path = "../ferrux-abi" }
+ferrux-mm = { path = "../ferrux-mm" }
+ferrux-sched = { path = "../ferrux-sched" }
+ferrux-vfs = { path = "../ferrux-vfs" }
+
+[lints]
+workspace = true

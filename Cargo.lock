@@ -5,3 +5,68 @@ version = 4
 [[package]]
 name = "ferrux"
 version = "0.1.0"
+
+[[package]]
+name = "ferrux-abi"
+version = "0.1.0"
+dependencies = [
+ "ferrux-types",
+]
+
+[[package]]
+name = "ferrux-hal-tcb"
+version = "0.1.0"
+dependencies = [
+ "ferrux-abi",
+ "ferrux-types",
+]
+
+[[package]]
+name = "ferrux-kernel"
+version = "0.1.0"
+dependencies = [
+ "ferrux-abi",
+ "ferrux-mm",
+ "ferrux-sched",
+ "ferrux-types",
+ "ferrux-vfs",
+]
+
+[[package]]
+name = "ferrux-mm"
+version = "0.1.0"
+dependencies = [
+ "ferrux-abi",
+ "ferrux-types",
+]
+
+[[package]]
+name = "ferrux-sched"
+version = "0.1.0"
+dependencies = [
+ "ferrux-mm",
+ "ferrux-types",
+ "ferrux-vfs",
+]
+
+[[package]]
+name = "ferrux-sim"
+version = "0.1.0"
+dependencies = [
+ "ferrux-abi",
+ "ferrux-hal-tcb",
+ "ferrux-kernel",
+ "ferrux-types",
+]
+
+[[package]]
+name = "ferrux-types"
+version = "0.1.0"
+
+[[package]]
+name = "ferrux-vfs"
+version = "0.1.0"
+dependencies = [
+ "ferrux-abi",
+ "ferrux-types",
+]
