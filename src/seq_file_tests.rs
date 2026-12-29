@@ -118,3 +118,70 @@ fn seq_put_decimal_and_hex_match_seq_file() {
     assert_eq!(seq.written(), b" 42  7,-15 0000002a");
     assert!(!seq.has_overflowed());
 }
+
+#[test]
+fn seq_bprintf_matches_printf() {
+    let mut bin = [0u32; 8];
+    let words = crate::bprintf::vbin_printf(
+        &mut bin,
+        b"%s %d\0",
+        &[PrintfArg::Str(b"hello"), PrintfArg::Int(7)],
+    );
+    let mut buf = [0u8; 32];
+    let mut seq = SeqFile::new(&mut buf);
+    seq.bprintf(b"%s %d\0", &bin[..words]);
+    assert_eq!(seq.written(), b"hello 7");
+    assert!(!seq.has_overflowed());
+}
+
+#[test]
+fn seq_path_writes_caller_path() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqFile::new(&mut buf);
+    assert_eq!(seq.path(b"/tmp/file\0", b"\n"), 9);
+    assert_eq!(seq.written(), b"/tmp/file");
+
+    let mut tiny = [0u8; 8];
+    let mut seq = SeqFile::new(&mut tiny);
+    assert_eq!(seq.path(b"/seq_file_path_name\0", b"\n"), -1);
+    assert!(seq.has_overflowed());
+}
+
+#[test]
+fn seq_hex_dump_writes_offset_rows() {
+    let data = [
+        0x40u8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e,
+        0x4f,
+    ];
+    let mut buf = [0u8; 96];
+    let mut seq = SeqFile::new(&mut buf);
+    seq.hex_dump(
+        b"\0",
+        crate::hex::DUMP_PREFIX_OFFSET,
+        16,
+        1,
+        &data,
+        16,
+        true,
+        0,
+    );
+    assert_eq!(
+        seq.written(),
+        b"00000000: 40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f  @ABCDEFGHIJKLMNO\n"
+    );
+    assert!(!seq.has_overflowed());
+
+    let mut tiny = [0u8; 8];
+    let mut seq = SeqFile::new(&mut tiny);
+    seq.hex_dump(
+        b"\0",
+        crate::hex::DUMP_PREFIX_NONE,
+        16,
+        1,
+        &data,
+        4,
+        false,
+        0,
+    );
+    assert!(seq.has_overflowed());
+}
