@@ -199,6 +199,165 @@ fn bitmap_bytes(word: u64) -> [u8; 8] {
     word.to_le_bytes()
 }
 
+fn page_flags_expect(
+    section: u64,
+    node: u64,
+    zone: u64,
+    last_cpupid: u64,
+    kasan_tag: u64,
+    mut flags: u64,
+    name: &[u8],
+) -> [u8; 128] {
+    let _ = (section, node, last_cpupid, kasan_tag);
+    flags |= (zone & 0x7) << 61;
+    let mut out = [0u8; 128];
+    let mut n = 0usize;
+    n = push_hex_flag(&mut out, n, flags);
+    out[n] = b'(';
+    n += 1;
+    let mut append = false;
+    if flags & ((1 << 24) - 1) != 0 {
+        for byte in name {
+            out[n] = *byte;
+            n += 1;
+        }
+        append = true;
+    }
+    if append {
+        out[n] = b'|';
+        n += 1;
+    }
+    for byte in b"zone=" {
+        out[n] = *byte;
+        n += 1;
+    }
+    let zone_val = (flags >> 61) & 0x7;
+    if zone_val >= 10 {
+        out[n] = b'0' + (zone_val / 10) as u8;
+        n += 1;
+    }
+    out[n] = b'0' + (zone_val % 10) as u8;
+    n += 1;
+    out[n] = b')';
+    n += 1;
+    out[n] = 0;
+    out
+}
+
+fn push_hex_flag(out: &mut [u8], mut n: usize, value: u64) -> usize {
+    out[n] = b'0';
+    out[n + 1] = b'x';
+    n += 2;
+    let mut digits = [0u8; 16];
+    let mut count = 0usize;
+    let mut value = value;
+    if value == 0 {
+        out[n] = b'0';
+        return n + 1;
+    }
+    while value > 0 {
+        let nibble = (value & 0xf) as u8;
+        digits[count] = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + (nibble - 10)
+        };
+        value >>= 4;
+        count += 1;
+    }
+    while count > 0 {
+        count -= 1;
+        out[n] = digits[count];
+        n += 1;
+    }
+    n
+}
+
+fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
+    let mut n = 0usize;
+    while n < buf.len() && buf[n] != 0 {
+        n += 1;
+    }
+    &buf[..n]
+}
+
+#[test]
+fn vsnprintf_matches_flags_kunit() {
+    let expect = page_flags_expect(0, 0, 0, 0, 0, 0, b"");
+    check(expect_bytes(&expect), b"%pGp\0", &[PrintfArg::Int(0)]);
+
+    let flags = 1u64 << 24;
+    let expect = page_flags_expect(0, 0, 0, 0, 0, flags, b"");
+    check(
+        expect_bytes(&expect),
+        b"%pGp\0",
+        &[PrintfArg::Int(flags as i64)],
+    );
+
+    let flags = (1u64 << 24) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 8) | (1 << 17);
+    let expect = page_flags_expect(
+        1,
+        1,
+        1,
+        0x1fffff,
+        1,
+        flags,
+        b"uptodate|dirty|lru|active|swapbacked",
+    );
+    check(
+        expect_bytes(&expect),
+        b"%pGp\0",
+        &[PrintfArg::Int(flags as i64 | (1 << 61))],
+    );
+
+    let vma = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6);
+    check(
+        b"read|exec|mayread|maywrite|mayexec",
+        b"%pGv\0",
+        &[PrintfArg::Int(vma)],
+    );
+
+    let transhuge = {
+        let reclaim = (1 << 10) | (1 << 11);
+        let user = reclaim | (1 << 6) | (1 << 7) | (1 << 20);
+        let highuser = user | (1 << 1);
+        let movable = highuser | (1 << 3);
+        let light = (movable | (1 << 18) | (1 << 19) | (1 << 13)) & !reclaim;
+        light | (1 << 10)
+    };
+    check(
+        b"GFP_TRANSHUGE",
+        b"%pGg\0",
+        &[PrintfArg::Int(transhuge as i64)],
+    );
+    check(
+        b"GFP_ATOMIC|GFP_DMA",
+        b"%pGg\0",
+        &[PrintfArg::Int(((1 << 5) | (1 << 11) | 1) as i64)],
+    );
+    check(b"__GFP_HIGH", b"%pGg\0", &[PrintfArg::Int(1 << 5)]);
+
+    let unknown = !((1u64 << 24) - 1);
+    let mut hex = [0u8; 32];
+    let n = {
+        let mut tmp = [0u8; 32];
+        let len = push_hex_flag(&mut tmp, 0, unknown);
+        tmp[..len].iter().enumerate().for_each(|(i, b)| hex[i] = *b);
+        len
+    };
+    check(&hex[..n], b"%pGg\0", &[PrintfArg::Int(unknown as i64)]);
+
+    let mixed = unknown | (1 << 5);
+    let mut mixed_expect = [0u8; 48];
+    mixed_expect[..11].copy_from_slice(b"__GFP_HIGH|");
+    let n = push_hex_flag(&mut mixed_expect, 11, unknown);
+    check(
+        &mixed_expect[..n],
+        b"%pGg\0",
+        &[PrintfArg::Int(mixed as i64)],
+    );
+}
+
 #[test]
 fn vsnprintf_matches_bitmap_kunit() {
     let zero = bitmap_bytes(0);

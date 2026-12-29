@@ -129,6 +129,12 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"a28ac");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%pGg\0", &[crate::vsprintf::PrintfArg::Int(1 << 5)]),
+        0
+    );
+    assert_eq!(seq.str(), b"__GFP_HIGH");
 }
 
 #[test]
