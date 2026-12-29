@@ -31,20 +31,19 @@ fn decompress_method_matches_linux_magic_table() {
 }
 
 #[test]
-fn decompress_uses_ported_decoders_and_leaves_gzip_lzo_lz4_unimplemented() {
+fn decompress_uses_ported_decoders_and_leaves_lzo_lz4_unimplemented() {
     let mut bzip2 = [0u32; 100_000];
     let mut lzma = [0u16; 8192];
     let mut xz = [0u8; 1];
     let mut out = [0u8; 256];
 
-    assert_eq!(
-        decompress(
-            GZIP,
-            &mut out,
-            &mut workspace(&mut bzip2, &mut lzma, &mut xz)
-        ),
-        Err(-2)
+    let n = decompress(
+        GZIP,
+        &mut out,
+        &mut workspace(&mut bzip2, &mut lzma, &mut xz),
     );
+    assert_eq!(n, Ok(10));
+    assert_eq!(&out[..10], b"hello gzip");
 
     let n = decompress(
         BZIP2,
