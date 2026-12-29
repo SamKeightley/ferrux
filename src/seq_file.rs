@@ -4,7 +4,10 @@
 //! `SeqFile` writes into a caller buffer. Overflow sets `count` to `size`.
 //! `seq_write` succeeds only when a spare byte remains.
 
-use crate::string::{ESCAPE_OCTAL, string_escape_mem, strlen};
+use crate::bprintf::bstr_printf;
+use crate::hex::{DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET, hex_dump_to_buffer};
+use crate::seq_buf::seq_mangle_path;
+use crate::string::{ESCAPE_OCTAL, string_escape_mem, strlen, strnlen};
 use crate::vsprintf::{PrintfArg, vsnprintf};
 
 const HEX_ASC: &[u8; 16] = b"0123456789abcdef";
@@ -95,6 +98,115 @@ impl<'a> SeqFile<'a> {
             }
         }
         self.set_overflow();
+    }
+
+    /// Linux `seq_bprintf`.
+    pub fn bprintf(&mut self, fmt: &[u8], binary: &[u32]) {
+        if self.count < self.size() {
+            let start = self.count;
+            let room = self.size() - start;
+            if let Ok(len) = bstr_printf(&mut self.buf[start..start + room], fmt, binary)
+                && self.count + len < self.size()
+            {
+                self.count += len;
+                return;
+            }
+        }
+        self.set_overflow();
+    }
+
+    /// Linux `seq_path` from a caller-supplied path.
+    ///
+    /// The path is placed at the end of the remaining buffer, then
+    /// [`seq_mangle_path`] copies it forward and octal-escapes bytes in `esc`.
+    /// Returns the written length, or `-1` on overflow.
+    pub fn path(&mut self, path: &[u8], esc: &[u8]) -> i32 {
+        let mut res = -1;
+        let size = self.size().saturating_sub(self.count);
+        if size > 0 {
+            let start = self.count;
+            let path_len = strnlen(path, path.len());
+            if path_len < size {
+                let path_off = size - path_len - 1;
+                self.buf[start + path_off..start + path_off + path_len]
+                    .copy_from_slice(&path[..path_len]);
+                self.buf[start + path_off + path_len] = 0;
+                if let Some(written) =
+                    seq_mangle_path(&mut self.buf[start..start + size], path_off, esc)
+                {
+                    res = written as i32;
+                }
+            }
+        }
+        self.commit(res);
+        res
+    }
+
+    /// Linux `seq_hex_dump`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hex_dump(
+        &mut self,
+        prefix_str: &[u8],
+        prefix_type: i32,
+        mut rowsize: i32,
+        groupsize: i32,
+        buf: &[u8],
+        mut len: usize,
+        ascii: bool,
+        base_addr: u64,
+    ) {
+        if rowsize != 16 && rowsize != 32 {
+            rowsize = 16;
+        }
+        if len > buf.len() {
+            len = buf.len();
+        }
+        let mut i = 0usize;
+        let mut remaining = len;
+        while i < len && !self.has_overflowed() {
+            let linelen = core::cmp::min(remaining, rowsize as usize);
+            remaining = remaining.saturating_sub(rowsize as usize);
+            match prefix_type {
+                DUMP_PREFIX_ADDRESS => self.printf(
+                    b"%s%p: \0",
+                    &[
+                        PrintfArg::Str(prefix_str),
+                        PrintfArg::Ptr(base_addr.wrapping_add(i as u64)),
+                    ],
+                ),
+                DUMP_PREFIX_OFFSET => self.printf(
+                    b"%s%.8x: \0",
+                    &[PrintfArg::Str(prefix_str), PrintfArg::Int(i as i64)],
+                ),
+                _ => self.printf(b"%s\0", &[PrintfArg::Str(prefix_str)]),
+            }
+            let size = self.size().saturating_sub(self.count);
+            if size == 0 {
+                self.set_overflow();
+            } else {
+                let start = self.count;
+                let ret = hex_dump_to_buffer(
+                    &buf[i..],
+                    linelen,
+                    rowsize,
+                    groupsize,
+                    &mut self.buf[start..start + size],
+                    size,
+                    ascii,
+                );
+                self.commit(if ret < size { ret as i32 } else { -1 });
+            }
+            self.putc(b'\n');
+            i += rowsize as usize;
+        }
+    }
+
+    fn commit(&mut self, num: i32) {
+        if num < 0 {
+            self.set_overflow();
+            return;
+        }
+        self.count += num as usize;
     }
 
     /// Linux `seq_setwidth`.
