@@ -107,7 +107,8 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | zlib_inflate | [`src/zlib_inflate.rs`](../src/zlib_inflate.rs) | Linux `zlib_inflate` |
 | zlib_deflate | [`src/zlib_deflate.rs`](../src/zlib_deflate.rs) | Linux `zlib_deflate` |
 | xz_dec | [`src/xz_dec.rs`](../src/xz_dec.rs) | Linux `xz_dec_run`, CRC32/CRC64/SHA-256 checks, and BCJ filters |
-| zstd | [`src/zstd.rs`](../src/zstd.rs) | Linux `ZSTD_decompress`, Huffman and FSE blocks, and xxHash64 checksums |
+| zstd | [`src/zstd.rs`](../src/zstd.rs) | Linux `ZSTD_decompress`, dictionaries, Huffman and FSE blocks, and xxHash64 checksums |
+| zstd_stream | [`src/zstd_stream.rs`](../src/zstd_stream.rs) | Linux `ZSTD_decompressStream` across chunked input and output |
 
 ## Key Invariants & Contracts
 
@@ -280,6 +281,7 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 167. `zlib_deflate` with the default level writes a raw deflate stream when window bits are negative, and `Z_FINISH` returns `Z_STREAM_END` after the last block.
 168. `xz_dec_run` returns `XZ_STREAM_END` after the stream footer. A bad magic returns `XZ_FORMAT_ERROR`. CRC32, CRC64, and SHA-256 checks are verified, and the x86, PowerPC, ARM, ARM-Thumb, SPARC, ARM64, and RISC-V BCJ filters are applied.
 169. `zstd_decompress` returns the decompressed size. A bad magic is an error, and a frame checksum is the low 32 bits of `xxh64`.
+170. `zstd_decompress_using_dict` decodes a frame whose dictionary id matches the supplied dictionary. `zstd_decompress_stream` returns 0 after a frame is fully flushed.
 
 ## External Integrations & Data Stores
 
