@@ -565,7 +565,7 @@ fn arena_exhaustion_enomem_and_slot_reuse_determinism() {
     assert_eq!(arena.create_pipe(), Err(Errno::Enomem));
 
     for &old in [removed_2, removed_5].iter().flatten() {
-        assert_eq!(arena.get(old).is_none(), true);
+        assert!(arena.get(old).is_none());
         assert_eq!(arena.write(old, b"stale"), Err(Errno::Ebadf));
         assert!(recycled
             .iter()
@@ -593,7 +593,7 @@ fn arena_default_max_pipes_capacity_exhaustion_cycle() {
     assert_eq!(arena.create_pipe(), Err(Errno::Enomem));
 
     // Reclaim the first half and verify payloads of the second half remain intact.
-    let half = MAX_PIPES / 2;
+    let half = MAX_PIPES >> 1;
     for &id in handles.iter().take(half) {
         assert_eq!(arena.close_read(id), Ok(()));
         assert_eq!(arena.close_write(id), Ok(()));
