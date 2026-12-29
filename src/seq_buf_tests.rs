@@ -989,3 +989,90 @@ fn seq_buf_path_overflow_matches_kunit() {
     }
     assert_eq!(cstr(seq.str()), expected);
 }
+
+struct PrintkCapture {
+    buf: [u8; 64],
+    len: usize,
+    calls: usize,
+}
+
+impl PrintkCapture {
+    fn new() -> Self {
+        Self {
+            buf: [0u8; 64],
+            len: 0,
+            calls: 0,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        self.calls += 1;
+    }
+
+    fn text(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+#[test]
+fn seq_buf_do_printk_matches_kunit() {
+    const MARKER: &[u8] = b"sbdpkx";
+    let lvl = b"<6>";
+
+    let mut buf = [0u8; 8];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.puts(MARKER), 0);
+    assert_eq!(seq.putc(b'\n'), 0);
+    assert_eq!(seq.putc(b'!'), 0);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.used(), 8);
+
+    let mut cap = PrintkCapture::new();
+    seq.do_printk(lvl, &mut |bytes| cap.push(bytes));
+    assert_eq!(cap.calls, 2);
+    assert_eq!(cap.text(), b"<6>sbdpkx\n");
+    assert_eq!(crate::string::strlen(seq.str()), 7);
+
+    let mut buf = [0u8; 16];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.puts(b"sbdpkx\nsbdpkx\0"), 0);
+    assert!(!seq.has_overflowed());
+
+    let mut cap = PrintkCapture::new();
+    seq.do_printk(lvl, &mut |bytes| cap.push(bytes));
+    assert_eq!(cap.calls, 5);
+    assert_eq!(cap.text(), b"<6>sbdpkx\n<6>sbdpkx\n");
+
+    let mut buf = [0u8; 8];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.puts(b"sbdpkx\n\0"), 0);
+    assert_eq!(seq.puts(b"yy\0"), -1);
+    assert!(seq.has_overflowed());
+    assert_eq!(seq.len(), seq.size() + 1);
+
+    let mut cap = PrintkCapture::new();
+    seq.do_printk(lvl, &mut |bytes| cap.push(bytes));
+    assert_eq!(cap.calls, 2);
+    assert_eq!(cap.text(), b"<6>sbdpkx\n");
+}
+
+#[test]
+fn seq_buf_print_seq_copies_used_bytes() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.puts(b"hello\0"), 0);
+
+    let mut sink = [0u8; 8];
+    assert_eq!(seq.print_seq(&mut sink), 0);
+    assert_eq!(&sink[..5], b"hello");
+
+    let mut tight = [0u8; 5];
+    assert_eq!(seq.print_seq(&mut tight), -1);
+
+    let mut empty_src_buf = [0u8; 4];
+    let empty = SeqBuf::declare(&mut empty_src_buf);
+    let mut empty_sink = [0u8; 1];
+    assert_eq!(empty.print_seq(&mut empty_sink), 0);
+}
