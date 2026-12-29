@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pS`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pA`.
 use crate::siphash::SiphashKey;
 use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
@@ -399,6 +399,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && fmt[i] == b'V' {
                     i += 1;
                     va::write_va(&mut out, args, &mut arg, spec)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'A' {
+                    i += 1;
+                    va::write_args(&mut out, args, &mut arg)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'K' {

@@ -250,6 +250,21 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"versatile_init+0x0/0x110");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pA\0",
+            &[crate::vsprintf::PrintfArg::Nested {
+                fmt: b"%s %d\0",
+                args: &[
+                    crate::vsprintf::PrintfArg::Str(b"hello"),
+                    crate::vsprintf::PrintfArg::Int(7),
+                ],
+            }]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"hello 7");
 }
 
 #[test]

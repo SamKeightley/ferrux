@@ -151,8 +151,24 @@ fn vsnprintf_truncates_and_rejects_pointer_formats() {
 
     let mut buf = [0u8; 16];
     assert_eq!(
-        vsnprintf(&mut buf, b"%pA\0", &[PrintfArg::Ptr(0)]),
-        Err(b'A')
+        vsnprintf(&mut buf, b"%n\0", &[PrintfArg::Ptr(0)]),
+        Err(b'n')
+    );
+    assert_eq!(
+        vsnprintf(&mut buf, b"%e\0", &[PrintfArg::Int(1)]),
+        Err(b'e')
+    );
+    assert_eq!(
+        vsnprintf(&mut buf, b"%f\0", &[PrintfArg::Int(1)]),
+        Err(b'f')
+    );
+    assert_eq!(
+        vsnprintf(&mut buf, b"%g\0", &[PrintfArg::Int(1)]),
+        Err(b'g')
+    );
+    assert_eq!(
+        vsnprintf(&mut buf, b"%a\0", &[PrintfArg::Int(1)]),
+        Err(b'a')
     );
 }
 
@@ -386,6 +402,50 @@ fn vsnprintf_matches_va_format() {
     );
     check(b"(null)", b"%pV\0", &[PrintfArg::Ptr(0)]);
     check(b"(efault)", b"%pV\0", &[PrintfArg::Ptr(0xab)]);
+}
+
+#[test]
+fn vsnprintf_matches_rust_fmt_argument() {
+    check(
+        b"hello 7",
+        b"%pA\0",
+        &[PrintfArg::Nested {
+            fmt: b"%s %d\0",
+            args: &[PrintfArg::Str(b"hello"), PrintfArg::Int(7)],
+        }],
+    );
+    check(
+        b"val=ff",
+        b"val=%pA\0",
+        &[PrintfArg::Nested {
+            fmt: b"%x\0",
+            args: &[PrintfArg::Int(0xff)],
+        }],
+    );
+    check(
+        b"hello 7",
+        b"%10pA\0",
+        &[PrintfArg::Nested {
+            fmt: b"%s %d\0",
+            args: &[PrintfArg::Str(b"hello"), PrintfArg::Int(7)],
+        }],
+    );
+    check(
+        b"hello 7",
+        b"%pV\0",
+        &[PrintfArg::Nested {
+            fmt: b"%pA\0",
+            args: &[PrintfArg::Nested {
+                fmt: b"%s %d\0",
+                args: &[PrintfArg::Str(b"hello"), PrintfArg::Int(7)],
+            }],
+        }],
+    );
+    let mut buf = [0u8; 16];
+    assert_eq!(
+        vsnprintf(&mut buf, b"%pA\0", &[PrintfArg::Ptr(0)]),
+        Err(b'A')
+    );
 }
 
 #[test]
