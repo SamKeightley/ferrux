@@ -2,10 +2,14 @@
 //! Sequential file buffer matching Linux `fs/seq_file.c`.
 //!
 //! `SeqFile` writes into a caller buffer. Overflow sets `count` to `size`.
-//! `seq_write` succeeds only when a spare byte remains.
+//! `seq_write` succeeds only when a spare byte remains. List and hash-list
+//! walk helpers match the `seq_file` iterators.
 
 use crate::bprintf::bstr_printf;
+use crate::errno::Errno;
 use crate::hex::{DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET, hex_dump_to_buffer};
+use crate::hlist::{HlistHead, HlistNode, hlist_next};
+use crate::list::{ListHead, ListNode, list_next};
 use crate::seq_buf::seq_mangle_path;
 use crate::string::{ESCAPE_OCTAL, string_escape_mem, strlen, strnlen};
 use crate::vsprintf::{PrintfArg, vsnprintf};
@@ -356,6 +360,112 @@ impl<'a> SeqFile<'a> {
 
     fn set_overflow(&mut self) {
         self.count = self.size();
+    }
+}
+
+/// Iterator value for `seq_hlist_next`, matching `SEQ_START_TOKEN` or a node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SeqHlistIter {
+    /// Linux `SEQ_START_TOKEN`.
+    StartToken,
+    /// Arena index of the current hash-list node.
+    Node(usize),
+}
+
+/// Linux `seq_list_start`.
+pub fn seq_list_start<T>(
+    nodes: &[ListNode<T>],
+    head: ListHead,
+    mut pos: i64,
+) -> Result<Option<usize>, Errno> {
+    let mut cursor = head.first();
+    while let Some(index) = cursor {
+        if pos == 0 {
+            return Ok(Some(index));
+        }
+        pos -= 1;
+        cursor = list_next(nodes, index)?;
+    }
+    Ok(None)
+}
+
+/// Iterator value for `seq_list_start_head`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SeqListIter {
+    /// The list head, used when a header is printed at position 0.
+    Head,
+    /// Arena index of the current list node.
+    Node(usize),
+}
+
+/// Linux `seq_list_start_head`.
+pub fn seq_list_start_head<T>(
+    nodes: &[ListNode<T>],
+    head: ListHead,
+    pos: i64,
+) -> Result<Option<SeqListIter>, Errno> {
+    if pos == 0 {
+        Ok(Some(SeqListIter::Head))
+    } else {
+        Ok(seq_list_start(nodes, head, pos - 1)?.map(SeqListIter::Node))
+    }
+}
+
+/// Linux `seq_list_next`.
+pub fn seq_list_next<T>(
+    nodes: &[ListNode<T>],
+    head: ListHead,
+    iter: SeqListIter,
+    ppos: &mut i64,
+) -> Result<Option<usize>, Errno> {
+    *ppos += 1;
+    match iter {
+        SeqListIter::Head => Ok(head.first()),
+        SeqListIter::Node(entry) => list_next(nodes, entry),
+    }
+}
+
+/// Linux `seq_hlist_start`.
+pub fn seq_hlist_start<T>(
+    nodes: &[HlistNode<T>],
+    head: HlistHead,
+    mut pos: i64,
+) -> Result<Option<usize>, Errno> {
+    let mut cursor = head.first();
+    while let Some(index) = cursor {
+        if pos == 0 {
+            return Ok(Some(index));
+        }
+        pos -= 1;
+        cursor = hlist_next(nodes, index)?;
+    }
+    Ok(None)
+}
+
+/// Linux `seq_hlist_start_head`.
+pub fn seq_hlist_start_head<T>(
+    nodes: &[HlistNode<T>],
+    head: HlistHead,
+    pos: i64,
+) -> Result<Option<SeqHlistIter>, Errno> {
+    if pos == 0 {
+        Ok(Some(SeqHlistIter::StartToken))
+    } else {
+        Ok(seq_hlist_start(nodes, head, pos - 1)?.map(SeqHlistIter::Node))
+    }
+}
+
+/// Linux `seq_hlist_next`.
+pub fn seq_hlist_next<T>(
+    nodes: &[HlistNode<T>],
+    head: HlistHead,
+    iter: SeqHlistIter,
+    ppos: &mut i64,
+) -> Result<Option<usize>, Errno> {
+    *ppos += 1;
+    match iter {
+        SeqHlistIter::StartToken => Ok(head.first()),
+        SeqHlistIter::Node(index) => hlist_next(nodes, index),
     }
 }
 
