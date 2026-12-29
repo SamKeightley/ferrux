@@ -1,0 +1,429 @@
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+use core::cmp::Ordering;
+use core::fmt;
+use core::hash::{Hash, Hasher};
+use core::marker::PhantomData;
+
+/// Standard 4 KiB architectural page size.
+pub const PAGE_SIZE: u64 = 4096;
+pub const PAGE_MASK: u64 = 4095;
+
+/// Linux UAPI error numbers matching `include/uapi/asm-generic/errno-base.h`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum Errno {
+    Eperm = 1,
+    Enoent = 2,
+    Esrch = 3,
+    Eintr = 4,
+    Eio = 5,
+    Enxio = 6,
+    E2big = 7,
+    Enoexec = 8,
+    Ebadf = 9,
+    Echild = 10,
+    Eagain = 11,
+    Enomem = 12,
+    Eacces = 13,
+    Efault = 14,
+    Ebusy = 16,
+    Eexist = 17,
+    Enodev = 19,
+    Enotdir = 20,
+    Eisdir = 21,
+    Einval = 22,
+    Enfile = 23,
+    Emfile = 24,
+    Enotty = 25,
+    Enospc = 28,
+    Espipe = 29,
+    Erofs = 30,
+    Epipe = 32,
+    Erange = 34,
+    Enosys = 38,
+    Eoverflow = 75,
+}
+
+impl Errno {
+    /// Encodes the `Errno` into a negative Linux ABI syscall return value (`-errno`).
+    #[must_use]
+    pub const fn to_kernel_ret(self) -> isize {
+        match self {
+            Self::Eperm => -1,
+            Self::Enoent => -2,
+            Self::Esrch => -3,
+            Self::Eintr => -4,
+            Self::Eio => -5,
+            Self::Enxio => -6,
+            Self::E2big => -7,
+            Self::Enoexec => -8,
+            Self::Ebadf => -9,
+            Self::Echild => -10,
+            Self::Eagain => -11,
+            Self::Enomem => -12,
+            Self::Eacces => -13,
+            Self::Efault => -14,
+            Self::Ebusy => -16,
+            Self::Eexist => -17,
+            Self::Enodev => -19,
+            Self::Enotdir => -20,
+            Self::Eisdir => -21,
+            Self::Einval => -22,
+            Self::Enfile => -23,
+            Self::Emfile => -24,
+            Self::Enotty => -25,
+            Self::Enospc => -28,
+            Self::Espipe => -29,
+            Self::Erofs => -30,
+            Self::Epipe => -32,
+            Self::Erange => -34,
+            Self::Enosys => -38,
+            Self::Eoverflow => -75,
+        }
+    }
+}
+
+/// Canonical Process / Task Identifier.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pid(pub u32);
+
+/// Per-process File Descriptor index.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Fd(pub u32);
+
+/// POSIX User Identifier.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Uid(pub u32);
+
+/// POSIX Group Identifier.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Gid(pub u32);
+
+/// Validated canonical user/kernel virtual address.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VirtAddr(pub u64);
+
+impl VirtAddr {
+    #[must_use]
+    pub const fn is_page_aligned(self) -> bool {
+        (self.0 & PAGE_MASK) == 0
+    }
+
+    pub const fn checked_add(self, offset: u64) -> Option<Self> {
+        match self.0.checked_add(offset) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
+    }
+
+    /// Aligns the address upward to the next `PAGE_SIZE` boundary using checked arithmetic.
+    pub const fn align_up_page(self) -> Option<Self> {
+        let mask = PAGE_MASK;
+        match self.0.checked_add(mask) {
+            Some(v) => Some(Self(v & !mask)),
+            None => None,
+        }
+    }
+}
+
+/// Monotonic deterministic kernel logical timestamp in nanoseconds.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct LogicalTick(pub u64);
+
+/// Linux ABI `struct timespec` representation.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub struct Timespec {
+    pub tv_sec: u64,
+    pub tv_nsec: u64,
+}
+
+impl Timespec {
+    #[must_use]
+    pub const fn from_nanos(total_ns: u64) -> Self {
+        Self {
+            tv_sec: match total_ns.checked_div(1_000_000_000) {
+                Some(s) => s,
+                None => 0,
+            },
+            tv_nsec: match total_ns.checked_rem(1_000_000_000) {
+                Some(ns) => ns,
+                None => 0,
+            },
+        }
+    }
+}
+
+/// Type-safe generational capability handle into a bounded `Arena<T, N>`.
+/// Uses `PhantomData<fn() -> T>` so `GenId<T>` is unconditionally `Copy + Eq + Ord + Send + Sync`.
+pub struct GenId<T> {
+    index: u32,
+    generation: u32,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> fmt::Debug for GenId<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GenId")
+            .field("index", &self.index)
+            .field("generation", &self.generation)
+            .finish()
+    }
+}
+
+impl<T> Copy for GenId<T> {}
+
+impl<T> Clone for GenId<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> PartialEq for GenId<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index && self.generation == other.generation
+    }
+}
+
+impl<T> Eq for GenId<T> {}
+
+impl<T> PartialOrd for GenId<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for GenId<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match self.index.cmp(&other.index) {
+            Ordering::Equal => self.generation.cmp(&other.generation),
+            ord => ord,
+        }
+    }
+}
+
+impl<T> Hash for GenId<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.index.hash(state);
+        self.generation.hash(state);
+    }
+}
+
+impl<T> GenId<T> {
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.index
+    }
+
+    #[must_use]
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+}
+
+#[derive(Debug)]
+struct Slot<T> {
+    generation: u32,
+    value: Option<T>,
+}
+
+/// Deterministic, fixed-capacity generational arena replacing C pointers and `list_head`.
+/// Allocations scan canonically from lowest free slot index, ensuring reproducible IDs.
+#[derive(Debug)]
+pub struct Arena<T, const N: usize> {
+    slots: [Slot<T>; N],
+    len: usize,
+}
+
+impl<T, const N: usize> Default for Arena<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const N: usize> Arena<T, N> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            slots: core::array::from_fn(|_| Slot {
+                generation: 1,
+                value: None,
+            }),
+            len: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        N
+    }
+
+    /// Inserts `value` into the lowest-index vacant slot, returning its generational handle.
+    pub fn insert(&mut self, value: T) -> Result<GenId<T>, Errno> {
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.value.is_none() {
+                let index_u32 = u32::try_from(idx).map_err(|_| Errno::Enomem)?;
+                slot.value = Some(value);
+                self.len = self.len.saturating_add(1);
+                return Ok(GenId {
+                    index: index_u32,
+                    generation: slot.generation,
+                    _marker: PhantomData,
+                });
+            }
+        }
+        Err(Errno::Enomem)
+    }
+
+    #[must_use]
+    pub fn get(&self, id: GenId<T>) -> Option<&T> {
+        let idx = usize::try_from(id.index).ok()?;
+        let slot = self.slots.get(idx)?;
+        if slot.generation == id.generation {
+            slot.value.as_ref()
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn get_mut(&mut self, id: GenId<T>) -> Option<&mut T> {
+        let idx = usize::try_from(id.index).ok()?;
+        let slot = self.slots.get_mut(idx)?;
+        if slot.generation == id.generation {
+            slot.value.as_mut()
+        } else {
+            None
+        }
+    }
+
+    /// Removes the item associated with `id` and bumps the slot generation so stale handles fail.
+    pub fn remove(&mut self, id: GenId<T>) -> Option<T> {
+        let idx = usize::try_from(id.index).ok()?;
+        let slot = self.slots.get_mut(idx)?;
+        if slot.generation == id.generation && slot.value.is_some() {
+            slot.generation = slot.generation.wrapping_add(1).max(1);
+            self.len = self.len.saturating_sub(1);
+            slot.value.take()
+        } else {
+            None
+        }
+    }
+
+    /// Deterministic canonical iteration ordered strictly by slot index.
+    pub fn iter(&self) -> impl Iterator<Item = (GenId<T>, &T)> {
+        self.slots.iter().enumerate().filter_map(|(idx, slot)| {
+            let index_u32 = u32::try_from(idx).ok()?;
+            let val = slot.value.as_ref()?;
+            Some((
+                GenId {
+                    index: index_u32,
+                    generation: slot.generation,
+                    _marker: PhantomData,
+                },
+                val,
+            ))
+        })
+    }
+
+    /// Deterministic mutable iteration ordered strictly by slot index.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (GenId<T>, &mut T)> {
+        self.slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                let index_u32 = u32::try_from(idx).ok()?;
+                let generation = slot.generation;
+                let val = slot.value.as_mut()?;
+                Some((
+                    GenId {
+                        index: index_u32,
+                        generation,
+                        _marker: PhantomData,
+                    },
+                    val,
+                ))
+            })
+    }
+}
+
+/// Deterministic FNV-1a 64-bit state hasher (zero random seed, reproducible across platforms).
+#[derive(Debug, Clone)]
+pub struct DeterministicHasher {
+    state: u64,
+}
+
+impl Default for DeterministicHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DeterministicHasher {
+    pub const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    pub const PRIME: u64 = 0x0100_0000_01b3;
+
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: Self::OFFSET_BASIS,
+        }
+    }
+
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.state ^= u64::from(b);
+            self.state = self.state.wrapping_mul(Self::PRIME);
+        }
+    }
+
+    pub fn write_u64(&mut self, val: u64) {
+        self.write_bytes(&val.to_le_bytes());
+    }
+
+    pub fn write_u32(&mut self, val: u32) {
+        self.write_bytes(&val.to_le_bytes());
+    }
+
+    #[must_use]
+    pub const fn finish(&self) -> u64 {
+        self.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generational_arena_rejects_stale_handles() {
+        let mut arena: Arena<u64, 4> = Arena::new();
+        let id1 = arena.insert(42).ok();
+        assert!(id1.is_some());
+        if let Some(h1) = id1 {
+            assert_eq!(arena.get(h1), Some(&42));
+            assert_eq!(arena.remove(h1), Some(42));
+            assert_eq!(arena.get(h1), None);
+
+            let id2 = arena.insert(99).ok();
+            assert!(id2.is_some());
+            if let Some(h2) = id2 {
+                assert_eq!(h1.index(), h2.index());
+                assert_ne!(h1.generation(), h2.generation());
+                assert_eq!(arena.get(h1), None);
+                assert_eq!(arena.get(h2), Some(&99));
+            }
+        }
+    }
+}
