@@ -10,6 +10,7 @@
 //! MAC addresses. `%pi4`, `%pI4`, `%piS`, and `%pIS` print IPv4
 //! addresses. `%pi6`, `%pI6`, and `%pI6c` print IPv6 addresses.
 //! `%pUb`, `%pUB`, `%pUl`, and `%pUL` print UUID addresses.
+//! `%pd` and `%pD` print dentry names from a caller-supplied path.
 //! Other `%p` extensions are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -287,6 +288,19 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                         }
                     }
                     write_uuid(&mut out, args, &mut arg, spec, little, upper)?;
+                    continue;
+                }
+                if i < fmt.len() && (fmt[i] == b'd' || fmt[i] == b'D') {
+                    i += 1;
+                    let mut depth = 1usize;
+                    if i < fmt.len() && matches!(fmt[i], b'2' | b'3' | b'4') {
+                        depth = (fmt[i] - b'0') as usize;
+                        i += 1;
+                    }
+                    while i < fmt.len() && fmt[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    write_dentry(&mut out, args, &mut arg, spec, depth)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'E' {
@@ -824,6 +838,85 @@ struct MacFmt {
 
 const UUID_INDEX: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 const GUID_INDEX: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+
+fn write_dentry(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    depth: usize,
+) -> Result<(), u8> {
+    match args.get(*arg) {
+        Some(PrintfArg::Ptr(0)) | Some(PrintfArg::Int(0)) => {
+            *arg += 1;
+            write_str(out, b"(null)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Ptr(ptr)) if is_err_or_null(*ptr) || *ptr < 4096 => {
+            *arg += 1;
+            write_str(out, b"(efault)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Str(path)) => {
+            *arg += 1;
+            let mut text = [0u8; 256];
+            let len = format_dentry(path, depth, &mut text);
+            write_str(out, &text[..len], spec);
+            Ok(())
+        }
+        _ => Err(b'd'),
+    }
+}
+
+fn format_dentry(path: &[u8], depth: usize, out: &mut [u8]) -> usize {
+    let mut end = 0usize;
+    while end < path.len() && path[end] != 0 {
+        end += 1;
+    }
+    let path = &path[..end];
+    if path.is_empty() {
+        return 0;
+    }
+    let mut count = 1usize;
+    for byte in path {
+        if *byte == b'/' {
+            count += 1;
+        }
+    }
+    let take = depth.min(count);
+    let skip = count - take;
+    let omit_root = skip == 0 && take > 1;
+    let mut at = 0usize;
+    let mut comp = 0usize;
+    let mut i = 0usize;
+    while i < path.len() && comp < skip {
+        if path[i] == b'/' {
+            comp += 1;
+        }
+        i += 1;
+    }
+    let mut first = true;
+    while comp < count {
+        if !first && at < out.len() {
+            out[at] = b'/';
+            at += 1;
+        }
+        first = false;
+        let hide = omit_root && comp == 0;
+        while i < path.len() && path[i] != b'/' {
+            if !hide && at < out.len() {
+                out[at] = path[i];
+                at += 1;
+            }
+            i += 1;
+        }
+        if i < path.len() && path[i] == b'/' {
+            i += 1;
+        }
+        comp += 1;
+    }
+    at
+}
 
 fn write_uuid(
     out: &mut Writer<'_>,

@@ -178,6 +178,43 @@ fn vsnprintf_matches_null_and_error_pointers() {
 }
 
 #[test]
+fn vsnprintf_matches_dentry_kunit() {
+    let foo = b"foo";
+    let alfa = b"foo/bravo/alfa";
+    let romeo = b"foo/bravo/alfa/romeo";
+    check(b"foo", b"%pd\0", &[PrintfArg::Str(foo)]);
+    check(b"foo", b"%pd2\0", &[PrintfArg::Str(foo)]);
+    check(b"(null)", b"%pd\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pd\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"(null)", b"%pD\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pD\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"romeo", b"%pd\0", &[PrintfArg::Str(romeo)]);
+    check(b"alfa/romeo", b"%pd2\0", &[PrintfArg::Str(romeo)]);
+    check(b"bravo/alfa/romeo", b"%pd3\0", &[PrintfArg::Str(romeo)]);
+    check(b"/bravo/alfa/romeo", b"%pd4\0", &[PrintfArg::Str(romeo)]);
+    check(b"/bravo/alfa", b"%pd4\0", &[PrintfArg::Str(alfa)]);
+    check(
+        b"bravo/alfa  |bravo/alfa  ",
+        b"%-12pd2|%*pd2\0",
+        &[
+            PrintfArg::Str(alfa),
+            PrintfArg::Int(-12),
+            PrintfArg::Str(alfa),
+        ],
+    );
+    check(
+        b"  bravo/alfa|  bravo/alfa",
+        b"%12pd2|%*pd2\0",
+        &[
+            PrintfArg::Str(alfa),
+            PrintfArg::Int(12),
+            PrintfArg::Str(alfa),
+        ],
+    );
+    check(b"alfa/romeo", b"%pD2\0", &[PrintfArg::Str(romeo)]);
+}
+
+#[test]
 fn vsnprintf_matches_uuid_kunit() {
     let uuid = [
         0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf,
