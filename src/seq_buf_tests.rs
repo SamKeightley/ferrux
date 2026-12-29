@@ -26,6 +26,18 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"fffffffffffffff5");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%p\0",
+            &[crate::vsprintf::PrintfArg::Ptr(0xffff_0123_4567_89ab)]
+        ),
+        0
+    );
+    let hashed = seq.str();
+    assert_eq!(hashed.len(), 16);
+    assert_eq!(&hashed[..8], b"00000000");
+    assert_ne!(hashed, b"ffff0123456789ab");
 }
 
 #[test]
