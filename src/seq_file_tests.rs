@@ -185,3 +185,93 @@ fn seq_hex_dump_writes_offset_rows() {
     );
     assert!(seq.has_overflowed());
 }
+
+#[test]
+fn seq_list_start_and_next_walk_positions() {
+    let mut nodes = [
+        crate::list::ListNode::new(10u32),
+        crate::list::ListNode::new(20),
+        crate::list::ListNode::new(30),
+    ];
+    let mut head = crate::list::ListHead::new();
+    crate::list::list_add_tail(&mut nodes, &mut head, 0).unwrap();
+    crate::list::list_add_tail(&mut nodes, &mut head, 1).unwrap();
+    crate::list::list_add_tail(&mut nodes, &mut head, 2).unwrap();
+
+    assert_eq!(seq_list_start(&nodes, head, 0).unwrap(), Some(0));
+    assert_eq!(seq_list_start(&nodes, head, 1).unwrap(), Some(1));
+    assert_eq!(seq_list_start(&nodes, head, 2).unwrap(), Some(2));
+    assert_eq!(seq_list_start(&nodes, head, 3).unwrap(), None);
+
+    let mut pos = 0i64;
+    let first = seq_list_start(&nodes, head, pos).unwrap().unwrap();
+    assert_eq!(
+        seq_list_next(&nodes, head, SeqListIter::Node(first), &mut pos).unwrap(),
+        Some(1)
+    );
+    assert_eq!(pos, 1);
+    assert_eq!(
+        seq_list_next(&nodes, head, SeqListIter::Node(1), &mut pos).unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        seq_list_next(&nodes, head, SeqListIter::Node(2), &mut pos).unwrap(),
+        None
+    );
+    assert_eq!(pos, 3);
+
+    assert_eq!(
+        seq_list_start_head(&nodes, head, 0).unwrap(),
+        Some(SeqListIter::Head)
+    );
+    let mut head_pos = 0i64;
+    assert_eq!(
+        seq_list_next(&nodes, head, SeqListIter::Head, &mut head_pos).unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        seq_list_start_head(&nodes, head, 1).unwrap(),
+        Some(SeqListIter::Node(0))
+    );
+}
+
+#[test]
+fn seq_hlist_start_and_next_walk_positions() {
+    let mut nodes = [
+        crate::hlist::HlistNode::new(10u32),
+        crate::hlist::HlistNode::new(20),
+        crate::hlist::HlistNode::new(30),
+    ];
+    let mut head = crate::hlist::HlistHead::new();
+    crate::hlist::hlist_add_head(&mut nodes, &mut head, 0).unwrap();
+    crate::hlist::hlist_add_head(&mut nodes, &mut head, 1).unwrap();
+    crate::hlist::hlist_add_head(&mut nodes, &mut head, 2).unwrap();
+
+    assert_eq!(seq_hlist_start(&nodes, head, 0).unwrap(), Some(2));
+    assert_eq!(seq_hlist_start(&nodes, head, 1).unwrap(), Some(1));
+    assert_eq!(seq_hlist_start(&nodes, head, 2).unwrap(), Some(0));
+    assert_eq!(seq_hlist_start(&nodes, head, 3).unwrap(), None);
+
+    let mut pos = 0i64;
+    assert_eq!(
+        seq_hlist_start_head(&nodes, head, 0).unwrap(),
+        Some(SeqHlistIter::StartToken)
+    );
+    assert_eq!(
+        seq_hlist_next(&nodes, head, SeqHlistIter::StartToken, &mut pos).unwrap(),
+        Some(2)
+    );
+    assert_eq!(pos, 1);
+    assert_eq!(
+        seq_hlist_next(&nodes, head, SeqHlistIter::Node(2), &mut pos).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        seq_hlist_next(&nodes, head, SeqHlistIter::Node(1), &mut pos).unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        seq_hlist_next(&nodes, head, SeqHlistIter::Node(0), &mut pos).unwrap(),
+        None
+    );
+}
