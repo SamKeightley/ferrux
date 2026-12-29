@@ -10,6 +10,7 @@
 //! `hex_dump_to_buffer` formats one line of hex plus optional ASCII. Group
 //! sizes 2, 4, and 8 use little-endian words. Truncation still returns the
 //! length that a full buffer would have held, excluding the NUL.
+//! `print_hex_dump` writes every row into a caller buffer.
 //! `mac_pton` parses `xx:xx:xx:xx:xx:xx`. Trailing bytes after those 17
 //! characters are ignored. A short or malformed string returns `EINVAL`.
 
@@ -177,6 +178,105 @@ pub fn hex_dump_to_buffer(
 
     linebuf[lx] = 0;
     lx
+}
+
+/// Linux `DUMP_PREFIX_NONE`.
+pub const DUMP_PREFIX_NONE: i32 = 0;
+/// Linux `DUMP_PREFIX_ADDRESS`.
+pub const DUMP_PREFIX_ADDRESS: i32 = 1;
+/// Linux `DUMP_PREFIX_OFFSET`.
+pub const DUMP_PREFIX_OFFSET: i32 = 2;
+
+/// Linux `print_hex_dump`, writing into `out` instead of the kernel log.
+#[allow(clippy::too_many_arguments)]
+pub fn print_hex_dump(
+    out: &mut [u8],
+    prefix_str: &[u8],
+    prefix_type: i32,
+    mut rowsize: i32,
+    groupsize: i32,
+    buf: &[u8],
+    mut len: usize,
+    ascii: bool,
+    base_addr: u64,
+) -> usize {
+    if rowsize != 16 && rowsize != 32 {
+        rowsize = 16;
+    }
+    if len > buf.len() {
+        len = buf.len();
+    }
+    let mut written = 0usize;
+    let mut i = 0usize;
+    let mut remaining = len;
+    while i < len {
+        let linelen = core::cmp::min(remaining, rowsize as usize);
+        remaining = remaining.saturating_sub(rowsize as usize);
+        let mut linebuf = [0u8; 32 * 3 + 2 + 32 + 1];
+        let linebuflen = linebuf.len();
+        hex_dump_to_buffer(
+            &buf[i..],
+            linelen,
+            rowsize,
+            groupsize,
+            &mut linebuf,
+            linebuflen,
+            ascii,
+        );
+        written = append_bytes(out, written, prefix_bytes(prefix_str));
+        match prefix_type {
+            DUMP_PREFIX_ADDRESS => {
+                written = append_hex_u64(out, written, base_addr.wrapping_add(i as u64), 16);
+                written = append_bytes(out, written, b": ");
+            }
+            DUMP_PREFIX_OFFSET => {
+                written = append_hex_u64(out, written, i as u64, 8);
+                written = append_bytes(out, written, b": ");
+            }
+            _ => {}
+        }
+        written = append_cstr(out, written, &linebuf);
+        written = append_bytes(out, written, b"\n");
+        i += rowsize as usize;
+    }
+    if !out.is_empty() {
+        let end = written.min(out.len() - 1);
+        out[end] = 0;
+    }
+    written
+}
+
+fn prefix_bytes(prefix_str: &[u8]) -> &[u8] {
+    let mut end = 0usize;
+    while end < prefix_str.len() && prefix_str[end] != 0 {
+        end += 1;
+    }
+    &prefix_str[..end]
+}
+
+fn append_bytes(out: &mut [u8], mut written: usize, bytes: &[u8]) -> usize {
+    for byte in bytes {
+        if written + 1 < out.len() {
+            out[written] = *byte;
+        }
+        written += 1;
+    }
+    written
+}
+
+fn append_cstr(out: &mut [u8], written: usize, bytes: &[u8]) -> usize {
+    append_bytes(out, written, prefix_bytes(bytes))
+}
+
+fn append_hex_u64(out: &mut [u8], written: usize, mut value: u64, width: usize) -> usize {
+    let mut digits = [0u8; 16];
+    let mut i = width;
+    while i > 0 {
+        i -= 1;
+        digits[i] = HEX_ASC[(value & 0x0f) as usize];
+        value >>= 4;
+    }
+    append_bytes(out, written, &digits[..width])
 }
 
 fn overflow_nul(linebuf: &mut [u8], lx: usize, ret: usize) -> usize {
@@ -373,6 +473,91 @@ mod tests {
         let mut empty = [0xffu8; 4];
         assert_eq!(hex_dump_to_buffer(&data, 0, 16, 1, &mut empty, 4, true), 0);
         assert_eq!(empty[0], 0);
+    }
+
+    const DATA_B: [u8; 32] = [
+        0xbe, 0x32, 0xdb, 0x7b, 0x0a, 0x18, 0x93, 0xb2, 0x70, 0xba, 0xc4, 0x24, 0x7d, 0x83, 0x34,
+        0x9b, 0xa6, 0x9c, 0x31, 0xad, 0x9c, 0x0f, 0xac, 0xe9, 0x4c, 0xd1, 0x19, 0x99, 0x43, 0xb1,
+        0xaf, 0x0c,
+    ];
+
+    #[test]
+    fn hex_dump_to_buffer_matches_test_hexdump() {
+        let mut line = [0u8; 32 * 3 + 2 + 32 + 1];
+        let line_len = line.len();
+        let n = hex_dump_to_buffer(&DATA_B, 16, 16, 1, &mut line, line_len, true);
+        assert_eq!(
+            core::str::from_utf8(&line[..n]).unwrap(),
+            "be 32 db 7b 0a 18 93 b2 70 ba c4 24 7d 83 34 9b  .2.{....p..$}.4."
+        );
+
+        let n = hex_dump_to_buffer(&DATA_B, 16, 16, 4, &mut line, line_len, false);
+        assert_eq!(
+            core::str::from_utf8(&line[..n]).unwrap(),
+            "7bdb32be b293180a 24c4ba70 9b34837d"
+        );
+    }
+
+    #[test]
+    fn print_hex_dump_matches_hexdump_c_examples() {
+        let data = [
+            0x40u8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
+            0x4e, 0x4f,
+        ];
+        let mut out = [0u8; 96];
+        let n = print_hex_dump(
+            &mut out,
+            b"\0",
+            DUMP_PREFIX_OFFSET,
+            16,
+            1,
+            &data,
+            16,
+            true,
+            0,
+        );
+        assert_eq!(
+            core::str::from_utf8(&out[..n]).unwrap(),
+            "00000000: 40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f  @ABCDEFGHIJKLMNO\n"
+        );
+
+        let mut two = [0u8; 192];
+        let n = print_hex_dump(
+            &mut two,
+            b"raw data: \0",
+            DUMP_PREFIX_OFFSET,
+            16,
+            1,
+            &DATA_B,
+            32,
+            true,
+            0,
+        );
+        let text = core::str::from_utf8(&two[..n]).unwrap();
+        assert!(text.starts_with(
+            "raw data: 00000000: be 32 db 7b 0a 18 93 b2 70 ba c4 24 7d 83 34 9b  .2.{....p..$}.4.\n"
+        ));
+        assert!(text.contains(
+            "raw data: 00000010: a6 9c 31 ad 9c 0f ac e9 4c d1 19 99 43 b1 af 0c  ..1.....L...C...\n"
+        ));
+
+        let mut addr = [0u8; 96];
+        let n = print_hex_dump(
+            &mut addr,
+            b"\0",
+            DUMP_PREFIX_ADDRESS,
+            16,
+            4,
+            &DATA_B,
+            16,
+            true,
+            0xffff_ffff_8808_9af0,
+        );
+        assert!(
+            core::str::from_utf8(&addr[..n])
+                .unwrap()
+                .starts_with("ffffffff88089af0: 7bdb32be b293180a 24c4ba70 9b34837d  ")
+        );
     }
 
     #[test]
