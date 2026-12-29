@@ -282,6 +282,53 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_fourcc_kunit() {
+    check(
+        b"NV12 little-endian (0x3231564e)",
+        b"%p4cc\0",
+        &[PrintfArg::Int(0x3231_564e)],
+    );
+    check(
+        b"NV12 big-endian (0xb231564e)",
+        b"%p4cc\0",
+        &[PrintfArg::Int(0xb231_564e)],
+    );
+    check(
+        b".... little-endian (0x10111213)",
+        b"%p4cc\0",
+        &[PrintfArg::Int(0x1011_1213)],
+    );
+    check(
+        b"Y10  little-endian (0x20303159)",
+        b"%p4cc\0",
+        &[PrintfArg::Int(0x2030_3159)],
+    );
+    check(
+        b"ABCD (0x41424344)",
+        b"%p4ch\0",
+        &[PrintfArg::Int(0x4142_4344)],
+    );
+    check(
+        b"DCBA (0x44434241)",
+        b"%p4chR\0",
+        &[PrintfArg::Int(0x4142_4344)],
+    );
+    check(
+        b"ABCD (0x41424344)",
+        b"%p4cl\0",
+        &[PrintfArg::Int(u32::from_le(0x4142_4344) as i64)],
+    );
+    check(
+        b"ABCD (0x41424344)",
+        b"%p4cb\0",
+        &[PrintfArg::Int(u32::from_be(0x4142_4344) as i64)],
+    );
+    check(b"(null)", b"%p4cc\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%p4cc\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"(%p4?)", b"%p4\0", &[PrintfArg::Int(0x4142_4344)]);
+}
+
+#[test]
 fn vsnprintf_matches_fwnode_kunit() {
     let second = b"first/second";
     let third = b"first/second/third";

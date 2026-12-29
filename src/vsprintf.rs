@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pfw`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%p4cc`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -16,6 +16,8 @@ mod dentry;
 mod err;
 #[path = "vsprintf_flags.rs"]
 mod flags;
+#[path = "vsprintf_fourcc.rs"]
+mod fourcc;
 #[path = "vsprintf_fwnode.rs"]
 mod fwnode;
 #[path = "vsprintf_time.rs"]
@@ -320,6 +322,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && fmt[i] == b't' {
                     i += 1;
                     time::write_time(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'4' {
+                    i += 1;
+                    fourcc::write_fourcc(&mut out, args, &mut arg, spec, fmt, &mut i)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'f' {

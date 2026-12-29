@@ -150,6 +150,12 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"first/second");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%p4cc\0", &[crate::vsprintf::PrintfArg::Int(0x3231_564e)]),
+        0
+    );
+    assert_eq!(seq.str(), b"NV12 little-endian (0x3231564e)");
 }
 
 #[test]
