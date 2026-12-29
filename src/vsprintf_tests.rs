@@ -282,6 +282,20 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_fwnode_kunit() {
+    let second = b"first/second";
+    let third = b"first/second/third";
+    check(b"first/second", b"%pfw\0", &[PrintfArg::Str(second)]);
+    check(b"first/second/third", b"%pfw\0", &[PrintfArg::Str(third)]);
+    check(b"first/second/third", b"%pfwf\0", &[PrintfArg::Str(third)]);
+    check(b"second", b"%pfwP\0", &[PrintfArg::Str(second)]);
+    check(b"third", b"%pfwP\0", &[PrintfArg::Str(third)]);
+    check(b"(null)", b"%pfw\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pfw\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"(%pf?)", b"%pf\0", &[PrintfArg::Str(third)]);
+}
+
+#[test]
 fn vsnprintf_matches_errptr_kunit() {
     check(b"-1234", b"%pe\0", &[PrintfArg::Ptr((-1234i64) as u64)]);
     let ptr = 0xffff_0123_4567_89ab;

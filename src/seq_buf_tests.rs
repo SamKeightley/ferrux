@@ -141,6 +141,15 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"-EIO");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pfw\0",
+            &[crate::vsprintf::PrintfArg::Str(b"first/second")]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"first/second");
 }
 
 #[test]
