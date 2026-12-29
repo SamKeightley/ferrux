@@ -195,6 +195,94 @@ fn timespec_bytes(sec: i64, nsec: i64) -> [u8; 16] {
     bytes
 }
 
+fn bitmap_bytes(word: u64) -> [u8; 8] {
+    word.to_le_bytes()
+}
+
+#[test]
+fn vsnprintf_matches_bitmap_kunit() {
+    let zero = bitmap_bytes(0);
+    check(
+        b"00000|00000",
+        b"%20pb|%*pb\0",
+        &[
+            PrintfArg::Str(&zero),
+            PrintfArg::Int(20),
+            PrintfArg::Str(&zero),
+        ],
+    );
+    check(
+        b"|",
+        b"%20pbl|%*pbl\0",
+        &[
+            PrintfArg::Str(&zero),
+            PrintfArg::Int(20),
+            PrintfArg::Str(&zero),
+        ],
+    );
+
+    let mut primes = 0u64;
+    for bit in [2usize, 3, 5, 7, 11, 13, 17, 19] {
+        primes |= 1u64 << bit;
+    }
+    let primes = bitmap_bytes(primes);
+    check(
+        b"a28ac|a28ac",
+        b"%20pb|%*pb\0",
+        &[
+            PrintfArg::Str(&primes),
+            PrintfArg::Int(20),
+            PrintfArg::Str(&primes),
+        ],
+    );
+    check(
+        b"2-3,5,7,11,13,17,19|2-3,5,7,11,13,17,19",
+        b"%20pbl|%*pbl\0",
+        &[
+            PrintfArg::Str(&primes),
+            PrintfArg::Int(20),
+            PrintfArg::Str(&primes),
+        ],
+    );
+
+    let full = bitmap_bytes(0xfffff);
+    check(
+        b"fffff|fffff",
+        b"%20pb|%*pb\0",
+        &[
+            PrintfArg::Str(&full),
+            PrintfArg::Int(20),
+            PrintfArg::Str(&full),
+        ],
+    );
+    check(
+        b"0-19|0-19",
+        b"%20pbl|%*pbl\0",
+        &[
+            PrintfArg::Str(&full),
+            PrintfArg::Int(20),
+            PrintfArg::Str(&full),
+        ],
+    );
+
+    let mut large = [0u8; 8192];
+    for bit in (1..21).chain(60000..60015) {
+        let word = bit / 64;
+        let at = word * 8;
+        let mut value = 0u64;
+        for (i, byte) in large[at..at + 8].iter().enumerate() {
+            value |= u64::from(*byte) << (8 * i);
+        }
+        value |= 1u64 << (bit % 64);
+        large[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    check(
+        b"1-20,60000-60014",
+        b"%*pbl\0",
+        &[PrintfArg::Int(1 << 16), PrintfArg::Str(&large)],
+    );
+}
+
 #[test]
 fn vsnprintf_matches_time_and_date_kunit() {
     let tm = rtc_bytes();

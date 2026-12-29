@@ -12,7 +12,8 @@
 //! `%pUb`, `%pUB`, `%pUl`, and `%pUL` print UUID addresses.
 //! `%pd` and `%pD` print dentry names from a caller-supplied path.
 //! `%pt`, `%ptR`, `%ptT`, and `%ptS` print times and dates.
-//! Other `%p` extensions are not implemented yet.
+//! `%pb` and `%pbl` print bitmaps. Other `%p` extensions are not
+//! implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -304,6 +305,15 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                         i += 1;
                     }
                     write_dentry(&mut out, args, &mut arg, spec, depth)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'b' {
+                    i += 1;
+                    let list = i < fmt.len() && fmt[i] == b'l';
+                    if list {
+                        i += 1;
+                    }
+                    write_bitmap(&mut out, args, &mut arg, spec, list)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b't' {
@@ -835,6 +845,163 @@ fn write_u16_dec(out: &mut [u8], mut value: u16) -> usize {
         out[i] = tmp[n - 1 - i];
     }
     n
+}
+
+fn write_bitmap(
+    out: &mut Writer<'_>,
+    args: &[PrintfArg<'_>],
+    arg: &mut usize,
+    spec: Spec,
+    list: bool,
+) -> Result<(), u8> {
+    let nbits = spec.width.max(0) as usize;
+    match args.get(*arg) {
+        Some(PrintfArg::Ptr(0)) | Some(PrintfArg::Int(0)) => {
+            *arg += 1;
+            write_str(out, b"(null)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Ptr(ptr)) if is_err_or_null(*ptr) || *ptr < 4096 => {
+            *arg += 1;
+            write_str(out, b"(efault)", spec_without_width(spec));
+            Ok(())
+        }
+        Some(PrintfArg::Str(bytes)) => {
+            let words = nbits.div_ceil(64);
+            if bytes.len() < words.saturating_mul(8) {
+                return Err(b'b');
+            }
+            *arg += 1;
+            if list {
+                write_bitmap_list(out, bytes, nbits);
+            } else {
+                write_bitmap_hex(out, bytes, nbits);
+            }
+            Ok(())
+        }
+        _ => Err(b'b'),
+    }
+}
+
+fn bitmap_word(bytes: &[u8], index: usize) -> u64 {
+    let at = index * 8;
+    u64::from_le_bytes([
+        bytes[at],
+        bytes[at + 1],
+        bytes[at + 2],
+        bytes[at + 3],
+        bytes[at + 4],
+        bytes[at + 5],
+        bytes[at + 6],
+        bytes[at + 7],
+    ])
+}
+
+fn write_bitmap_hex(out: &mut Writer<'_>, bytes: &[u8], nbits: usize) {
+    if nbits == 0 {
+        return;
+    }
+    let mut chunksz = nbits & 31;
+    if chunksz == 0 {
+        chunksz = 32;
+    }
+    let mut i = nbits.div_ceil(32) * 32 - 32;
+    let mut first = true;
+    loop {
+        let mask = if chunksz == 32 {
+            u32::MAX
+        } else {
+            (1u32 << chunksz) - 1
+        };
+        let word = i / 64;
+        let bit = i % 64;
+        let val = ((bitmap_word(bytes, word) >> bit) as u32) & mask;
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        let width = chunksz.div_ceil(4);
+        write_hex_pad(out, val, width);
+        if i == 0 {
+            break;
+        }
+        i -= 32;
+        chunksz = 32;
+    }
+}
+
+fn write_bitmap_list(out: &mut Writer<'_>, bytes: &[u8], nbits: usize) {
+    let mut first = true;
+    let mut bit = 0usize;
+    while bit < nbits {
+        if !bitmap_bit(bytes, bit) {
+            bit += 1;
+            continue;
+        }
+        let start = bit;
+        bit += 1;
+        while bit < nbits && bitmap_bit(bytes, bit) {
+            bit += 1;
+        }
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        write_usize_dec(out, start);
+        if bit != start + 1 {
+            out.push(b'-');
+            write_usize_dec(out, bit - 1);
+        }
+    }
+}
+
+fn bitmap_bit(bytes: &[u8], bit: usize) -> bool {
+    let word = bitmap_word(bytes, bit / 64);
+    (word >> (bit % 64)) & 1 != 0
+}
+
+fn write_hex_pad(out: &mut Writer<'_>, mut value: u32, width: usize) {
+    let mut digits = [b'0'; 8];
+    let mut n = 0usize;
+    if value == 0 {
+        n = 1;
+    } else {
+        while value > 0 {
+            let nibble = (value & 0xf) as u8;
+            digits[n] = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + (nibble - 10)
+            };
+            value >>= 4;
+            n += 1;
+        }
+    }
+    for _ in n..width {
+        out.push(b'0');
+    }
+    while n > 0 {
+        n -= 1;
+        out.push(digits[n]);
+    }
+}
+
+fn write_usize_dec(out: &mut Writer<'_>, mut value: usize) {
+    let mut digits = [0u8; 20];
+    let mut n = 0usize;
+    if value == 0 {
+        out.push(b'0');
+        return;
+    }
+    while value > 0 {
+        digits[n] = b'0' + (value % 10) as u8;
+        value /= 10;
+        n += 1;
+    }
+    while n > 0 {
+        n -= 1;
+        out.push(digits[n]);
+    }
 }
 
 struct MacFmt {

@@ -120,6 +120,15 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"2019-01-04T15:32:23");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%20pb\0",
+            &[crate::vsprintf::PrintfArg::Str(&0xa28acu64.to_le_bytes())]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"a28ac");
 }
 
 #[test]
