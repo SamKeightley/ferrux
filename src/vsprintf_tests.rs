@@ -151,7 +151,28 @@ fn vsnprintf_truncates_and_rejects_pointer_formats() {
 
     let mut buf = [0u8; 16];
     assert_eq!(
-        vsnprintf(&mut buf, b"%p\0", &[PrintfArg::Int(0)]),
-        Err(b'p')
+        vsnprintf(&mut buf, b"%pE\0", &[PrintfArg::Ptr(0)]),
+        Err(b'E')
+    );
+}
+
+#[test]
+fn vsnprintf_matches_null_and_error_pointers() {
+    check(b"0000000000000000", b"%p\0", &[PrintfArg::Ptr(0)]);
+    check(b"0000000000000000", b"%px\0", &[PrintfArg::Ptr(0)]);
+    check(
+        b"fffffffffffffff5",
+        b"%p\0",
+        &[PrintfArg::Ptr((-11i64) as u64)],
+    );
+    check(
+        b"fffffffffffffff5",
+        b"%px\0",
+        &[PrintfArg::Ptr((-11i64) as u64)],
+    );
+    check(
+        b"ffff0123456789ab",
+        b"%px\0",
+        &[PrintfArg::Ptr(0xffff_0123_4567_89ab)],
     );
 }

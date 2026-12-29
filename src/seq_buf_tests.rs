@@ -9,6 +9,26 @@ fn cstr(bytes: &[u8]) -> &[u8] {
 }
 
 #[test]
+fn seq_buf_printf_prints_null_and_error_pointers() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(
+        seq.printf(b"%p\0", &[crate::vsprintf::PrintfArg::Ptr(0)]),
+        0
+    );
+    assert_eq!(seq.str(), b"0000000000000000");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%px\0",
+            &[crate::vsprintf::PrintfArg::Ptr((-11i64) as u64)]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"fffffffffffffff5");
+}
+
+#[test]
 fn seq_buf_printf_matches_kunit_for_implemented_conversions() {
     let mut buf = [0u8; 32];
     let mut seq = SeqBuf::declare(&mut buf);
