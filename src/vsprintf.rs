@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pV`.
-
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pg`.
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::siphash::{SiphashKey, siphash_1u64};
@@ -12,6 +11,8 @@ use crate::string::{
 };
 #[path = "vsprintf_addr.rs"]
 mod addr;
+#[path = "vsprintf_bdev.rs"]
+mod bdev;
 #[path = "vsprintf_dentry.rs"]
 mod dentry;
 #[path = "vsprintf_err.rs"]
@@ -378,6 +379,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && (fmt[i] == b'u' || fmt[i] == b'k') {
                     i += 1;
                     probe::write_probe(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'g' {
+                    i += 1;
+                    bdev::write_bdev(&mut out, args, &mut arg, spec)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'V' {

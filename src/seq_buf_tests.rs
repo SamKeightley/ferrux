@@ -217,6 +217,18 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"hello 7");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pg\0",
+            &[
+                crate::vsprintf::PrintfArg::Str(b"sda"),
+                crate::vsprintf::PrintfArg::Int(1),
+            ]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"sda1");
 }
 
 #[test]
