@@ -1,13 +1,13 @@
 {
-  "project": "rlinux-nrp",
-  "repository": "https://github.com/SamKeightley/rlinux-nrp",
+  "project": "ferrux",
+  "repository": "https://github.com/SamKeightley/ferrux",
   "upstream_reference": "https://github.com/torvalds/linux",
   "architecture_baseline": "x86_64",
   "safety_policy": {
     "ring_a_core_lint": "#![forbid(unsafe_code)]",
     "panic_policy": "deny(unwrap_used, expect_used, panic, indexing_slicing)",
     "arithmetic_policy": "deny(arithmetic_side_effects)",
-    "ring_b_substrate_trait": "rlinux_hal_tcb::HardwareSubstrate"
+    "ring_b_substrate_trait": "ferrux_hal_tcb::HardwareSubstrate"
   },
   "determinism_invariants": [
     "No direct hardware clock reads (RDTSC/RTC); time advances strictly via KernelEvent::TimerTick and fixed syscall fuel.",
@@ -20,91 +20,91 @@
       "nr_x86_64": 0,
       "name": "read",
       "linux_source": "fs/read_write.c",
-      "crate": "rlinux-vfs",
+      "crate": "ferrux-vfs",
       "error_codes": ["EBADF", "EISDIR", "EIO"]
     },
     {
       "nr_x86_64": 1,
       "name": "write",
       "linux_source": "fs/read_write.c",
-      "crate": "rlinux-vfs",
+      "crate": "ferrux-vfs",
       "error_codes": ["EBADF", "EISDIR", "ENOSPC", "EIO"]
     },
     {
       "nr_x86_64": 3,
       "name": "close",
       "linux_source": "fs/open.c",
-      "crate": "rlinux-vfs",
+      "crate": "ferrux-vfs",
       "error_codes": ["EBADF"]
     },
     {
       "nr_x86_64": 8,
       "name": "lseek",
       "linux_source": "fs/read_write.c",
-      "crate": "rlinux-vfs",
+      "crate": "ferrux-vfs",
       "error_codes": ["EBADF", "EINVAL", "ESPIPE", "EOVERFLOW"]
     },
     {
       "nr_x86_64": 9,
       "name": "mmap",
       "linux_source": "mm/mmap.c",
-      "crate": "rlinux-mm",
+      "crate": "ferrux-mm",
       "error_codes": ["EINVAL", "ENOMEM", "ESRCH"]
     },
     {
       "nr_x86_64": 11,
       "name": "munmap",
       "linux_source": "mm/mmap.c",
-      "crate": "rlinux-mm",
+      "crate": "ferrux-mm",
       "error_codes": ["EINVAL", "ESRCH"]
     },
     {
       "nr_x86_64": 12,
       "name": "brk",
       "linux_source": "mm/mmap.c",
-      "crate": "rlinux-mm",
+      "crate": "ferrux-mm",
       "error_codes": ["ENOMEM", "ESRCH"]
     },
     {
       "nr_x86_64": 24,
       "name": "sched_yield",
       "linux_source": "kernel/sched/core.c",
-      "crate": "rlinux-sched",
+      "crate": "ferrux-sched",
       "error_codes": []
     },
     {
       "nr_x86_64": 39,
       "name": "getpid",
       "linux_source": "kernel/sys.c",
-      "crate": "rlinux-sched",
+      "crate": "ferrux-sched",
       "error_codes": ["ESRCH"]
     },
     {
       "nr_x86_64": 60,
       "name": "exit",
       "linux_source": "kernel/exit.c",
-      "crate": "rlinux-sched",
+      "crate": "ferrux-sched",
       "error_codes": ["ESRCH"]
     },
     {
       "nr_x86_64": 63,
       "name": "uname",
       "linux_source": "kernel/sys.c",
-      "crate": "rlinux-abi",
+      "crate": "ferrux-abi",
       "error_codes": []
     },
     {
       "nr_x86_64": 228,
       "name": "clock_gettime",
       "linux_source": "kernel/time/posix-timers.c",
-      "crate": "rlinux-kernel",
+      "crate": "ferrux-kernel",
       "error_codes": ["EINVAL"]
     },
     {
       "nr_x86_64": 257,
       "name": "openat",
       "linux_source": "fs/open.c",
-      "crate": "rlinux-vfs",
+      "crate": "ferrux-vfs",
       "error_codes": ["ENOENT", "EISDIR", "EMFILE", "ENOMEM", "EINVAL"]
     }
   ]

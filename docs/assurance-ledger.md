@@ -1,4 +1,4 @@
-# Assurance Ledger — rlinux-nrp
+# Assurance Ledger — ferrux
 
 > Finite coverage record for bounded, convergent security and fault audits (`convergent-audit`). Keep this file concise: agents skip `Accepted Risk` entries and unchanged `Verified` surfaces instead of re-auditing from scratch.
 

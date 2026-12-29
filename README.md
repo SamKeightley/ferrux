@@ -1,4 +1,4 @@
-# rlinux-nrp
+# ferrux
 
 Native `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency Rust port of the Linux kernel.
 
