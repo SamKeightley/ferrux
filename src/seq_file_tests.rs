@@ -335,3 +335,59 @@ fn seq_list_and_hlist_rcu_walks_match_single_threaded() {
         Some(1)
     );
 }
+
+#[test]
+fn seq_hlist_percpu_walks_across_cpus() {
+    let mut nodes = [
+        crate::hlist::HlistNode::new(10u32),
+        crate::hlist::HlistNode::new(20),
+        crate::hlist::HlistNode::new(30),
+    ];
+    let mut heads = [
+        crate::hlist::HlistHead::new(),
+        crate::hlist::HlistHead::new(),
+        crate::hlist::HlistHead::new(),
+    ];
+    crate::hlist::hlist_add_head(&mut nodes, &mut heads[0], 0).unwrap();
+    crate::hlist::hlist_add_head(&mut nodes, &mut heads[0], 1).unwrap();
+    crate::hlist::hlist_add_head(&mut nodes, &mut heads[2], 2).unwrap();
+
+    let mut cpu = 0usize;
+    assert_eq!(
+        seq_hlist_start_percpu(&nodes, &heads, &mut cpu, 0).unwrap(),
+        Some(1)
+    );
+    assert_eq!(cpu, 0);
+    assert_eq!(
+        seq_hlist_start_percpu(&nodes, &heads, &mut cpu, 1).unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        seq_hlist_start_percpu(&nodes, &heads, &mut cpu, 2).unwrap(),
+        Some(2)
+    );
+    assert_eq!(cpu, 2);
+    assert_eq!(
+        seq_hlist_start_percpu(&nodes, &heads, &mut cpu, 3).unwrap(),
+        None
+    );
+    assert_eq!(cpu, 3);
+
+    cpu = 0;
+    let mut pos = 0i64;
+    assert_eq!(
+        seq_hlist_next_percpu(&nodes, &heads, 1, &mut cpu, &mut pos).unwrap(),
+        Some(0)
+    );
+    assert_eq!(pos, 1);
+    assert_eq!(
+        seq_hlist_next_percpu(&nodes, &heads, 0, &mut cpu, &mut pos).unwrap(),
+        Some(2)
+    );
+    assert_eq!(cpu, 2);
+    assert_eq!(
+        seq_hlist_next_percpu(&nodes, &heads, 2, &mut cpu, &mut pos).unwrap(),
+        None
+    );
+    assert_eq!(cpu, 3);
+}

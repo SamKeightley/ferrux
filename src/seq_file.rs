@@ -5,7 +5,8 @@
 //! `seq_write` succeeds only when a spare byte remains. List and hash-list
 //! walk helpers match the `seq_file` iterators. The RCU walk helpers follow
 //! the same links for a single-threaded caller. This crate has no
-//! `rcu_read_lock` or `rcu_dereference` yet.
+//! `rcu_read_lock` or `rcu_dereference` yet. Percpu hash-list walks use a
+//! caller-supplied array of heads.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
@@ -531,6 +532,56 @@ pub fn seq_hlist_next_rcu<T>(
     ppos: &mut i64,
 ) -> Result<Option<usize>, Errno> {
     seq_hlist_next(nodes, head, iter, ppos)
+}
+
+/// Linux `seq_hlist_start_percpu`.
+///
+/// `heads` is a caller-supplied array of hash-list heads, one per possible CPU.
+/// On success `cpu` is the CPU of the returned node. When no node remains,
+/// `cpu` is `heads.len()`.
+pub fn seq_hlist_start_percpu<T>(
+    nodes: &[HlistNode<T>],
+    heads: &[HlistHead],
+    cpu: &mut usize,
+    mut pos: i64,
+) -> Result<Option<usize>, Errno> {
+    for (index, head) in heads.iter().enumerate() {
+        *cpu = index;
+        let mut cursor = head.first();
+        while let Some(entry) = cursor {
+            if pos == 0 {
+                return Ok(Some(entry));
+            }
+            pos -= 1;
+            cursor = hlist_next(nodes, entry)?;
+        }
+    }
+    *cpu = heads.len();
+    Ok(None)
+}
+
+/// Linux `seq_hlist_next_percpu`.
+pub fn seq_hlist_next_percpu<T>(
+    nodes: &[HlistNode<T>],
+    heads: &[HlistHead],
+    entry: usize,
+    cpu: &mut usize,
+    pos: &mut i64,
+) -> Result<Option<usize>, Errno> {
+    *pos += 1;
+    if let Some(next) = hlist_next(nodes, entry)? {
+        return Ok(Some(next));
+    }
+    let mut next_cpu = cpu.saturating_add(1);
+    while next_cpu < heads.len() {
+        *cpu = next_cpu;
+        if let Some(first) = heads[next_cpu].first() {
+            return Ok(Some(first));
+        }
+        next_cpu += 1;
+    }
+    *cpu = heads.len();
+    Ok(None)
 }
 
 /// Linux `num_to_str`. Returns `0` when the buffer cannot hold the digits.
