@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! This slice formats `%%`, `%c`, `%s`, the integer conversions
-//! `%d`, `%i`, `%u`, `%o`, `%x`, and `%X`, and the pointer conversions
-//! `%p` and `%px`. Flags, width, precision, `*` width and precision,
-//! and the `hh`, `h`, `l`, `ll`, `z`, and `t` length modifiers are
-//! included. Plain `%p` hashes a real address with SipHash. `%pE` prints
-//! an escaped string. `%ph` prints a hex string. `%pM` and `%pm` print
-//! MAC addresses. `%pi4`, `%pI4`, `%piS`, and `%pIS` print IPv4
-//! addresses. `%pi6`, `%pI6`, and `%pI6c` print IPv6 addresses.
-//! `%pUb`, `%pUB`, `%pUl`, and `%pUL` print UUID addresses.
-//! `%pd` and `%pD` print dentry names from a caller-supplied path.
-//! `%pt`, `%ptR`, `%ptT`, and `%ptS` print times and dates.
-//! `%pb` and `%pbl` print bitmaps. Other `%p` extensions are not
-//! implemented yet.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and the pointer extensions
+//! implemented so far, including `%pGp`, `%pGv`, and `%pGg`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -22,6 +11,8 @@ use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
     ESCAPE_SPECIAL, string_escape_mem,
 };
+#[path = "vsprintf_flags.rs"]
+mod flags;
 #[path = "vsprintf_time.rs"]
 mod time;
 
@@ -305,6 +296,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                         i += 1;
                     }
                     write_dentry(&mut out, args, &mut arg, spec, depth)?;
+                    continue;
+                }
+                if i < fmt.len() && fmt[i] == b'G' {
+                    i += 1;
+                    flags::write_flags(&mut out, args, &mut arg, spec, fmt, &mut i)?;
                     continue;
                 }
                 if i < fmt.len() && fmt[i] == b'b' {
