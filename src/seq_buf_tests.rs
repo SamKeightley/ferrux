@@ -905,3 +905,32 @@ fn seq_buf_bprintf_matches_printf() {
     assert_eq!(seq.bprintf(b"%s %d\0", &bin[..words]), 0);
     assert_eq!(seq.str(), b"hello 7");
 }
+
+#[test]
+fn seq_buf_to_user_copies_used_bytes() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.puts(b"hello\0"), 0);
+
+    let mut out = [0u8; 8];
+    assert_eq!(seq.to_user(&mut out, 0, 8).unwrap(), 5);
+    assert_eq!(&out[..5], b"hello");
+
+    let mut part = [0u8; 8];
+    assert_eq!(seq.to_user(&mut part, 2, 10).unwrap(), 3);
+    assert_eq!(&part[..3], b"llo");
+
+    assert_eq!(seq.to_user(&mut out, 0, 0).unwrap(), 0);
+    assert_eq!(
+        seq.to_user(&mut out, 5, 4).unwrap_err(),
+        crate::errno::Errno::Busy
+    );
+    assert_eq!(
+        seq.to_user(&mut [], 0, 4).unwrap_err(),
+        crate::errno::Errno::Fault
+    );
+
+    let mut short = [0u8; 2];
+    assert_eq!(seq.to_user(&mut short, 0, 5).unwrap(), 2);
+    assert_eq!(&short, b"he");
+}
