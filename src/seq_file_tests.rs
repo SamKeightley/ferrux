@@ -275,3 +275,63 @@ fn seq_hlist_start_and_next_walk_positions() {
         None
     );
 }
+
+#[test]
+fn seq_list_and_hlist_rcu_walks_match_single_threaded() {
+    let mut nodes = [
+        crate::list::ListNode::new(10u32),
+        crate::list::ListNode::new(20),
+        crate::list::ListNode::new(30),
+    ];
+    let mut head = crate::list::ListHead::new();
+    crate::list::list_add_tail(&mut nodes, &mut head, 0).unwrap();
+    crate::list::list_add_tail(&mut nodes, &mut head, 1).unwrap();
+    crate::list::list_add_tail(&mut nodes, &mut head, 2).unwrap();
+
+    assert_eq!(
+        seq_list_start_rcu(&nodes, head, 1).unwrap(),
+        seq_list_start(&nodes, head, 1).unwrap()
+    );
+    assert_eq!(
+        seq_list_start_head_rcu(&nodes, head, 0).unwrap(),
+        Some(SeqListIter::Head)
+    );
+    let mut pos = 0i64;
+    assert_eq!(
+        seq_list_next_rcu(&nodes, head, SeqListIter::Head, &mut pos).unwrap(),
+        Some(0)
+    );
+    assert_eq!(pos, 1);
+    assert_eq!(
+        seq_list_next_rcu(&nodes, head, SeqListIter::Node(0), &mut pos).unwrap(),
+        Some(1)
+    );
+
+    let mut hnodes = [
+        crate::hlist::HlistNode::new(10u32),
+        crate::hlist::HlistNode::new(20),
+        crate::hlist::HlistNode::new(30),
+    ];
+    let mut hhead = crate::hlist::HlistHead::new();
+    crate::hlist::hlist_add_head(&mut hnodes, &mut hhead, 0).unwrap();
+    crate::hlist::hlist_add_head(&mut hnodes, &mut hhead, 1).unwrap();
+    crate::hlist::hlist_add_head(&mut hnodes, &mut hhead, 2).unwrap();
+
+    assert_eq!(
+        seq_hlist_start_rcu(&hnodes, hhead, 0).unwrap(),
+        seq_hlist_start(&hnodes, hhead, 0).unwrap()
+    );
+    assert_eq!(
+        seq_hlist_start_head_rcu(&hnodes, hhead, 0).unwrap(),
+        Some(SeqHlistIter::StartToken)
+    );
+    let mut hpos = 0i64;
+    assert_eq!(
+        seq_hlist_next_rcu(&hnodes, hhead, SeqHlistIter::StartToken, &mut hpos).unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        seq_hlist_next_rcu(&hnodes, hhead, SeqHlistIter::Node(2), &mut hpos).unwrap(),
+        Some(1)
+    );
+}
