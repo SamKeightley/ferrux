@@ -11,6 +11,7 @@
 //! addresses. `%pi6`, `%pI6`, and `%pI6c` print IPv6 addresses.
 //! `%pUb`, `%pUB`, `%pUl`, and `%pUL` print UUID addresses.
 //! `%pd` and `%pD` print dentry names from a caller-supplied path.
+//! `%pt`, `%ptR`, `%ptT`, and `%ptS` print times and dates.
 //! Other `%p` extensions are not implemented yet.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +21,8 @@ use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
     ESCAPE_SPECIAL, string_escape_mem,
 };
+#[path = "vsprintf_time.rs"]
+mod time;
 
 /// One `vsnprintf` argument.
 #[derive(Clone, Copy, Debug)]
@@ -303,6 +306,11 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                     write_dentry(&mut out, args, &mut arg, spec, depth)?;
                     continue;
                 }
+                if i < fmt.len() && fmt[i] == b't' {
+                    i += 1;
+                    time::write_time(&mut out, args, &mut arg, spec, fmt, &mut i)?;
+                    continue;
+                }
                 if i < fmt.len() && fmt[i] == b'E' {
                     i += 1;
                     let flags = escape_flags(fmt, &mut i);
@@ -333,13 +341,13 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
     Ok(total)
 }
 
-struct Writer<'a> {
+pub(crate) struct Writer<'a> {
     buf: &'a mut [u8],
     written: usize,
 }
 
 impl Writer<'_> {
-    fn push(&mut self, byte: u8) {
+    pub(crate) fn push(&mut self, byte: u8) {
         if !self.buf.is_empty() && self.written + 1 < self.buf.len() {
             self.buf[self.written] = byte;
         }
@@ -356,7 +364,7 @@ impl Writer<'_> {
 }
 
 #[derive(Clone, Copy)]
-struct Spec {
+pub(crate) struct Spec {
     flags: u8,
     base: u32,
     precision: i32,
@@ -403,7 +411,7 @@ fn next_ptr(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u64, u8> {
     Ok(value)
 }
 
-fn is_err_or_null(ptr: u64) -> bool {
+pub(crate) fn is_err_or_null(ptr: u64) -> bool {
     ptr == 0 || ptr > u64::MAX - MAX_ERRNO
 }
 
@@ -1123,7 +1131,7 @@ fn hex_nibble(nibble: u8) -> u8 {
     }
 }
 
-fn spec_without_width(mut spec: Spec) -> Spec {
+pub(crate) fn spec_without_width(mut spec: Spec) -> Spec {
     spec.width = -1;
     spec.precision = -1;
     spec
@@ -1204,7 +1212,7 @@ fn write_char(out: &mut Writer<'_>, ch: u8, spec: Spec) {
     }
 }
 
-fn write_str(out: &mut Writer<'_>, text: &[u8], spec: Spec) {
+pub(crate) fn write_str(out: &mut Writer<'_>, text: &[u8], spec: Spec) {
     let mut len = 0usize;
     while len < text.len() && text[len] != 0 {
         if spec.precision >= 0 && len >= spec.precision as usize {
