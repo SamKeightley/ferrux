@@ -282,6 +282,21 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_netdev_bits() {
+    check(b"0x000000000000c000", b"%pNF\0", &[PrintfArg::Int(0xc000)]);
+    check(b"0x0000000000000000", b"%pNF\0", &[PrintfArg::Int(0)]);
+    check(b"0xffffffffffffffff", b"%pNF\0", &[PrintfArg::Int(-1)]);
+    check(
+        b"0x000000000000c000",
+        b"%pNF\0",
+        &[PrintfArg::Str(&0xc000u64.to_le_bytes())],
+    );
+    check(b"(null)", b"%pNF\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pNF\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"(%pN?)", b"%pN\0", &[PrintfArg::Int(0xc000)]);
+}
+
+#[test]
 fn vsnprintf_matches_bdev_name() {
     check(b"sda", b"%pg\0", &[PrintfArg::Str(b"sda")]);
     check(
