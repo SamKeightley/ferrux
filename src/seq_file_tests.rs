@@ -1,4 +1,5 @@
 use super::*;
+use crate::errno::Errno;
 use crate::vsprintf::PrintfArg;
 
 #[test]
@@ -213,6 +214,45 @@ fn seq_read_partial_then_remainder() {
     assert_eq!(&rest[..3], b"llo");
     assert_eq!(pos, 5);
     assert_eq!(seq.count(), 0);
+}
+
+#[test]
+fn seq_lseek_repositions_buffered_bytes() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqFile::new(&mut buf);
+    seq.puts(b"hello");
+
+    let mut f_pos = 0i64;
+    assert_eq!(seq.lseek(2, SEEK_SET, &mut f_pos).unwrap(), 2);
+    assert_eq!(f_pos, 2);
+    assert_eq!(seq.unread(), b"llo");
+
+    let mut out = [0u8; 8];
+    let mut pos = f_pos;
+    assert_eq!(seq.read(&mut out, &mut pos).unwrap(), 3);
+    assert_eq!(&out[..3], b"llo");
+
+    assert_eq!(seq.lseek(0, SEEK_SET, &mut f_pos).unwrap(), 0);
+    assert_eq!(seq.unread(), b"hello");
+
+    f_pos = 2;
+    assert_eq!(seq.lseek(-1, SEEK_CUR, &mut f_pos).unwrap(), 1);
+    assert_eq!(seq.unread(), b"ello");
+
+    assert_eq!(
+        seq.lseek(-1, SEEK_SET, &mut f_pos).unwrap_err(),
+        Errno::Inval
+    );
+    assert_eq!(seq.lseek(0, 2, &mut f_pos).unwrap_err(), Errno::Inval);
+
+    assert_eq!(seq.lseek(9, SEEK_SET, &mut f_pos).unwrap(), 9);
+    assert_eq!(seq.unread(), b"");
+    let mut empty = [0u8; 4];
+    let mut past = 9i64;
+    assert_eq!(seq.read(&mut empty, &mut past).unwrap(), 0);
+
+    assert_eq!(seq.lseek(0, SEEK_SET, &mut f_pos).unwrap(), 0);
+    assert_eq!(seq.unread(), b"hello");
 }
 
 #[test]
