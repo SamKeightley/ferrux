@@ -200,6 +200,20 @@ impl VfsState {
         path: &[u8],
         flags: OpenFlags,
     ) -> Result<Fd, Errno> {
+        let has_free_slot = self
+            .fd_tables
+            .get(table_id)
+            .ok_or(Errno::Ebadf)?
+            .slots
+            .iter()
+            .any(Option::is_none);
+        if !has_free_slot {
+            return Err(Errno::Emfile);
+        }
+        if self.open_files.len() >= self.open_files.capacity() {
+            return Err(Errno::Enomem);
+        }
+
         let inode_id = match self.find_inode(path) {
             Some(id) => id,
             None if flags.create => self.create_static_file(path, &[])?,
@@ -218,17 +232,6 @@ impl VfsState {
                 data.fill(0);
                 *len = 0;
             }
-        }
-
-        let has_free_slot = self
-            .fd_tables
-            .get(table_id)
-            .ok_or(Errno::Ebadf)?
-            .slots
-            .iter()
-            .any(Option::is_none);
-        if !has_free_slot {
-            return Err(Errno::Emfile);
         }
 
         let open_id = self.open_files.insert(OpenFile {
@@ -350,13 +353,18 @@ impl VfsState {
                 for (dst, &b) in console_buf.iter_mut().zip(src.iter().take(take_len)) {
                     *dst = b;
                 }
-                effects.push(HardwareEffect::ConsoleWrite {
-                    bytes: console_buf,
-                    len: take_len,
-                })?;
+                effects
+                    .push(HardwareEffect::ConsoleWrite {
+                        bytes: console_buf,
+                        len: take_len,
+                    })
+                    .map_err(|_| Errno::Eio)?;
                 take_len
             }
             InodeKind::Regular { data, len } => {
+                if src.is_empty() {
+                    return Ok(0);
+                }
                 let write_pos = if append { *len } else { offset };
                 if write_pos >= MAX_FILE_BYTES {
                     return Err(Errno::Enospc);
@@ -459,12 +467,53 @@ impl VfsState {
     }
 
     pub fn hash_state(&self, hasher: &mut DeterministicHasher) {
-        for (_id, inode) in self.inodes.iter() {
+        hasher.write_u32(u32::try_from(self.inodes.len()).unwrap_or(0));
+        for (id, inode) in self.inodes.iter() {
+            hasher.write_u32(id.index());
+            hasher.write_u32(id.generation());
             hasher.write_bytes(inode.path_bytes());
+            let kind_tag = match &inode.kind {
+                InodeKind::Directory => 1u32,
+                InodeKind::Regular { .. } => 2u32,
+                InodeKind::DevNull => 3u32,
+                InodeKind::DevZero => 4u32,
+                InodeKind::DevConsole => 5u32,
+            };
+            hasher.write_u32(kind_tag);
             if let InodeKind::Regular { data, len } = &inode.kind {
                 hasher.write_u32(u32::try_from(*len).unwrap_or(0));
                 if let Some(slice) = data.get(..*len) {
                     hasher.write_bytes(slice);
+                }
+            }
+        }
+        hasher.write_u32(u32::try_from(self.open_files.len()).unwrap_or(0));
+        for (id, of) in self.open_files.iter() {
+            hasher.write_u32(id.index());
+            hasher.write_u32(id.generation());
+            hasher.write_u32(of.inode.index());
+            hasher.write_u32(of.inode.generation());
+            hasher.write_bytes(&[
+                u8::from(of.flags.readable),
+                u8::from(of.flags.writable),
+                u8::from(of.flags.create),
+                u8::from(of.flags.truncate),
+                u8::from(of.flags.append),
+            ]);
+            hasher.write_u64(u64::try_from(of.offset).unwrap_or(0));
+            hasher.write_u32(of.ref_count);
+        }
+        hasher.write_u32(u32::try_from(self.fd_tables.len()).unwrap_or(0));
+        for (id, table) in self.fd_tables.iter() {
+            hasher.write_u32(id.index());
+            hasher.write_u32(id.generation());
+            for (slot_idx, slot) in table.slots.iter().enumerate() {
+                if let Some(file_id) = slot {
+                    hasher.write_u32(u32::try_from(slot_idx).unwrap_or(0));
+                    hasher.write_u32(file_id.index());
+                    hasher.write_u32(file_id.generation());
+                } else {
+                    hasher.write_u32(u32::MAX);
                 }
             }
         }
