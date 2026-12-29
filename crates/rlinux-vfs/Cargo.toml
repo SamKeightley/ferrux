@@ -1,0 +1,12 @@
+[package]
+name = "rlinux-vfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rlinux-types = { path = "../rlinux-types" }
+rlinux-abi = { path = "../rlinux-abi" }
+
+[lints]
+workspace = true
