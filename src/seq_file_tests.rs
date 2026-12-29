@@ -148,6 +148,35 @@ fn seq_path_writes_caller_path() {
 }
 
 #[test]
+fn seq_dentry_writes_caller_path() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqFile::new(&mut buf);
+    assert_eq!(seq.dentry(b"/fs/file\0", b"\n"), 8);
+    assert_eq!(seq.written(), b"/fs/file");
+
+    let mut escaped = [0u8; 32];
+    let mut seq = SeqFile::new(&mut escaped);
+    assert_eq!(seq.dentry(b"/a b\0", b" "), 7);
+    assert_eq!(seq.written(), b"/a\\040b");
+
+    let mut tiny = [0u8; 8];
+    let mut seq = SeqFile::new(&mut tiny);
+    assert_eq!(seq.dentry(b"/seq_file_dentry_name\0", b"\n"), -1);
+    assert!(seq.has_overflowed());
+}
+
+#[test]
+fn single_start_and_next_cover_one_record() {
+    assert_eq!(single_start(0), Some(SeqStartToken));
+    assert_eq!(single_start(1), None);
+
+    let mut pos = 0i64;
+    assert_eq!(single_next(&mut pos), None);
+    assert_eq!(pos, 1);
+    assert_eq!(single_start(pos), None);
+}
+
+#[test]
 fn seq_hex_dump_writes_offset_rows() {
     let data = [
         0x40u8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e,
