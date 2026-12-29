@@ -3,6 +3,9 @@
   "repository": "https://github.com/SamKeightley/ferrux",
   "upstream_reference": "https://github.com/torvalds/linux",
   "architecture_baseline": "x86_64",
+  "utsname_release": "7.4.0-ferrux",
+  "errno_naming": "E-prefixed (e.g., Errno::Einval, Errno::Enospc)",
+  "workspace_adr": "docs/adr/0001-canonical-crate-workspace.md",
   "safety_policy": {
     "ring_a_core_lint": "#![forbid(unsafe_code)]",
     "panic_policy": "deny(unwrap_used, expect_used, panic, indexing_slicing)",
@@ -13,7 +16,8 @@
     "No direct hardware clock reads (RDTSC/RTC); time advances strictly via KernelEvent::TimerTick and fixed syscall fuel.",
     "Canonical scheduler tie-breaking: runnable tasks ordered strictly by (vruntime_ns, pid).",
     "Canonical resource allocation: Arena<T, N>, FD tables, and anonymous VMA gaps allocate lowest-index / lowest-address free slot.",
-    "Reproducible FNV-1a 64-bit full-kernel state digest verified after every simulation transition."
+    "Reproducible FNV-1a 64-bit full-kernel state digest verified after every simulation transition.",
+    "state_digest() covers clock, sched, mm, and vfs via DeterministicHasher; Phase 1 subsystems (ipc, signal, process-group/zombie state) must implement hash_state(&mut DeterministicHasher) with canonical slot-index iteration and zero pointer-address leakage."
   ],
   "bootstrapped_phase0_syscalls": [
     {
@@ -106,6 +110,120 @@
       "linux_source": "fs/open.c",
       "crate": "ferrux-vfs",
       "error_codes": ["ENOENT", "EISDIR", "EMFILE", "ENOMEM", "EINVAL"]
+    }
+  ],
+  "planned_phase1_syscalls": [
+    {
+      "nr_x86_64": 10,
+      "name": "mprotect",
+      "linux_source": "mm/mprotect.c",
+      "crate": "ferrux-mm",
+      "error_codes": ["EINVAL", "ENOMEM", "EACCES", "ESRCH"]
+    },
+    {
+      "nr_x86_64": 13,
+      "name": "rt_sigaction",
+      "linux_source": "kernel/signal.c",
+      "crate": "ferrux-signal",
+      "error_codes": ["EINVAL", "EFAULT"]
+    },
+    {
+      "nr_x86_64": 14,
+      "name": "rt_sigprocmask",
+      "linux_source": "kernel/signal.c",
+      "crate": "ferrux-signal",
+      "error_codes": ["EINVAL", "EFAULT"]
+    },
+    {
+      "nr_x86_64": 32,
+      "name": "dup",
+      "linux_source": "fs/file.c",
+      "crate": "ferrux-vfs",
+      "error_codes": ["EBADF", "EMFILE"]
+    },
+    {
+      "nr_x86_64": 33,
+      "name": "dup2",
+      "linux_source": "fs/file.c",
+      "crate": "ferrux-vfs",
+      "error_codes": ["EBADF", "EBUSY", "EMFILE"]
+    },
+    {
+      "nr_x86_64": 56,
+      "name": "clone",
+      "linux_source": "kernel/fork.c",
+      "crate": "ferrux-sched",
+      "error_codes": ["EAGAIN", "EINVAL", "ENOMEM", "EPERM"]
+    },
+    {
+      "nr_x86_64": 57,
+      "name": "fork",
+      "linux_source": "kernel/fork.c",
+      "crate": "ferrux-sched",
+      "error_codes": ["EAGAIN", "ENOMEM"]
+    },
+    {
+      "nr_x86_64": 59,
+      "name": "execve",
+      "linux_source": "fs/exec.c",
+      "crate": "ferrux-elf",
+      "error_codes": ["ENOENT", "ENOEXEC", "EACCES", "ENOMEM", "E2BIG", "EINVAL"]
+    },
+    {
+      "nr_x86_64": 61,
+      "name": "wait4",
+      "linux_source": "kernel/exit.c",
+      "crate": "ferrux-sched",
+      "error_codes": ["ECHILD", "EINVAL", "EINTR"]
+    },
+    {
+      "nr_x86_64": 62,
+      "name": "kill",
+      "linux_source": "kernel/signal.c",
+      "crate": "ferrux-signal",
+      "error_codes": ["EINVAL", "EPERM", "ESRCH"]
+    },
+    {
+      "nr_x86_64": 109,
+      "name": "setpgid",
+      "linux_source": "kernel/sys.c",
+      "crate": "ferrux-sched",
+      "error_codes": ["EACCES", "EINVAL", "EPERM", "ESRCH"]
+    },
+    {
+      "nr_x86_64": 110,
+      "name": "getppid",
+      "linux_source": "kernel/sys.c",
+      "crate": "ferrux-sched",
+      "error_codes": ["ESRCH"]
+    },
+    {
+      "nr_x86_64": 121,
+      "name": "getpgid",
+      "linux_source": "kernel/sys.c",
+      "crate": "ferrux-sched",
+      "error_codes": ["EINVAL", "ESRCH"]
+    },
+    {
+      "nr_x86_64": 231,
+      "name": "exit_group",
+      "linux_source": "kernel/exit.c",
+      "crate": "ferrux-sched",
+      "error_codes": ["ESRCH"]
+    },
+    {
+      "nr_x86_64": 292,
+      "name": "dup3",
+      "linux_source": "fs/file.c",
+      "crate": "ferrux-vfs",
+      "error_codes": ["EBADF", "EBUSY", "EINVAL", "EMFILE"]
+    },
+    {
+      "nr_x86_64": 293,
+      "name": "pipe2",
+      "linux_source": "fs/pipe.c",
+      "crate": "ferrux-ipc",
+      "error_codes": ["EFAULT", "EINVAL", "EMFILE", "ENFILE"]
     }
   ]
 }
