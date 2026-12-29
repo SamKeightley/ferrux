@@ -3,8 +3,8 @@
 //!
 //! `SeqBuf` appends bytes into a caller buffer. Overflow sets `len` to
 //! `size + 1`. `printf` and `scnprintf` cover the conversions in this crate.
-//! `path` writes a caller-supplied path. `print_seq` and `do_printk` wait
-//! for a seq_file or a console.
+//! `path` writes a caller-supplied path. `print_seq` and `do_printk` write
+//! into a caller-supplied sink.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
@@ -144,6 +144,55 @@ impl<'a> SeqBuf<'a> {
         }
         self.commit(res);
         res
+    }
+
+    /// Linux `seq_buf_print_seq`, copying used bytes into a caller sink.
+    ///
+    /// Matches `seq_write`: the copy succeeds only when `used < sink.len()`.
+    /// Returns `0` on success and `-1` when the sink cannot hold the bytes.
+    pub fn print_seq(&self, sink: &mut [u8]) -> i32 {
+        let len = self.used();
+        if len < sink.len() {
+            sink[..len].copy_from_slice(&self.buffer[..len]);
+            0
+        } else {
+            -1
+        }
+    }
+
+    /// Linux `seq_buf_do_printk`, writing each line to a caller-supplied sink.
+    ///
+    /// The buffer is NUL-terminated first. Each complete line, including its
+    /// newline, is passed to `sink` after `lvl`. A final line without a
+    /// newline is passed, then a newline. Empty buffers and a zero-size
+    /// buffer write nothing.
+    pub fn do_printk(&mut self, lvl: &[u8], sink: &mut impl FnMut(&[u8])) {
+        if self.size() == 0 || self.len == 0 {
+            return;
+        }
+        let end = self.terminate_at();
+        let mut start = 0usize;
+        while start < end {
+            let mut nl = None;
+            let mut i = start;
+            while i < end {
+                if self.buffer[i] == b'\n' {
+                    nl = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            if let Some(lf) = nl {
+                sink(lvl);
+                sink(&self.buffer[start..lf + 1]);
+                start = lf + 1;
+            } else {
+                sink(lvl);
+                sink(&self.buffer[start..end]);
+                sink(b"\n");
+                break;
+            }
+        }
     }
 
     /// Linux `seq_buf_to_user`, copying into `ubuf`.
