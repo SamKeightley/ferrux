@@ -105,6 +105,15 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"00010203-0405-0607-0809-0a0b0c0d0e0f");
+    seq.clear();
+    assert_eq!(
+        seq.printf(
+            b"%pd2\0",
+            &[crate::vsprintf::PrintfArg::Str(b"foo/bravo/alfa/romeo")]
+        ),
+        0
+    );
+    assert_eq!(seq.str(), b"alfa/romeo");
 }
 
 #[test]
