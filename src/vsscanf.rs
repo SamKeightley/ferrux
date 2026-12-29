@@ -286,7 +286,12 @@ fn store_number(arg: Option<&mut ScanArg<'_>>, qualifier: u8, signed: bool, valu
     }
 }
 
-fn simple_strntoull(buf: &[u8], start: usize, mut base: u32, max_chars: usize) -> (u64, usize) {
+pub(crate) fn simple_strntoull(
+    buf: &[u8],
+    start: usize,
+    mut base: u32,
+    max_chars: usize,
+) -> (u64, usize) {
     let (digit_at, base) = fixup_radix(buf, start, &mut base);
     let prefix = digit_at - start;
     if prefix < max_chars {
@@ -297,7 +302,12 @@ fn simple_strntoull(buf: &[u8], start: usize, mut base: u32, max_chars: usize) -
     }
 }
 
-fn simple_strntoll(buf: &[u8], start: usize, base: u32, max_chars: usize) -> (i64, usize) {
+pub(crate) fn simple_strntoll(
+    buf: &[u8],
+    start: usize,
+    base: u32,
+    max_chars: usize,
+) -> (i64, usize) {
     if at(buf, start) == b'-' && max_chars > 0 {
         let (value, next) = simple_strntoull(buf, start + 1, base, max_chars - 1);
         ((value as i64).wrapping_neg(), next)
@@ -345,9 +355,17 @@ fn parse_integer(buf: &[u8], start: usize, base: u32, max_chars: usize) -> (u64,
         if val >= base {
             break;
         }
-        res = res
-            .wrapping_mul(u64::from(base))
-            .wrapping_add(u64::from(val));
+        if res & (!0u64 << 60) != 0 {
+            match res
+                .checked_mul(u64::from(base))
+                .and_then(|v| v.checked_add(u64::from(val)))
+            {
+                Some(next) => res = next,
+                None => res = u64::MAX,
+            }
+        } else {
+            res = res * u64::from(base) + u64::from(val);
+        }
         rv += 1;
     }
     (res, rv)
