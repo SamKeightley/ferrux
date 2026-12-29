@@ -235,6 +235,12 @@ fn seq_buf_printf_prints_null_and_error_pointers() {
         0
     );
     assert_eq!(seq.str(), b"0x000000000000c000");
+    seq.clear();
+    assert_eq!(
+        seq.printf(b"%pC\0", &[crate::vsprintf::PrintfArg::Str(b"pll1")]),
+        0
+    );
+    assert_eq!(seq.str(), b"pll1");
 }
 
 #[test]

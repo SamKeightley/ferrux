@@ -282,6 +282,15 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_clock() {
+    check(b"pll1", b"%pC\0", &[PrintfArg::Str(b"pll1")]);
+    check(b"  pll1", b"%6pC\0", &[PrintfArg::Str(b"pll1")]);
+    check(b"pl", b"%.2pC\0", &[PrintfArg::Str(b"pll1")]);
+    check(b"(null)", b"%pC\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pC\0", &[PrintfArg::Ptr(0xab)]);
+}
+
+#[test]
 fn vsnprintf_matches_netdev_bits() {
     check(b"0x000000000000c000", b"%pNF\0", &[PrintfArg::Int(0xc000)]);
     check(b"0x0000000000000000", b"%pNF\0", &[PrintfArg::Int(0)]);
