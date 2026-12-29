@@ -3,12 +3,13 @@
 //!
 //! `SeqBuf` appends bytes into a caller buffer. Overflow sets `len` to
 //! `size + 1`. `printf` and `scnprintf` cover the conversions in this crate.
-//! `path`, `print_seq`, and `do_printk` wait for VFS or a console.
+//! `path` writes a caller-supplied path. `print_seq` and `do_printk` wait
+//! for a seq_file or a console.
 
 use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
 use crate::hex::{DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET, hex_dump_to_buffer};
-use crate::string::{sized_strscpy, strnlen};
+use crate::string::{sized_strscpy, strchr, strnlen};
 use crate::vsprintf::{PrintfArg, vscnprintf, vsnprintf};
 
 const MAX_MEMHEX_BYTES: usize = 8;
@@ -116,6 +117,33 @@ impl<'a> SeqBuf<'a> {
             return;
         }
         let _ = self.terminate_at();
+    }
+
+    /// Linux `seq_buf_path` from a caller-supplied path.
+    ///
+    /// The path is placed at the end of the remaining buffer, then
+    /// [`seq_mangle_path`] copies it forward and octal-escapes bytes in `esc`.
+    /// Returns the written length, or `-1` on overflow.
+    pub fn path(&mut self, path: &[u8], esc: &[u8]) -> i32 {
+        let mut res = -1;
+        if self.len < self.size() {
+            let start = self.len;
+            let room = self.size() - start;
+            let path_len = strnlen(path, path.len());
+            if path_len < room {
+                let path_off = room - path_len - 1;
+                self.buffer[start + path_off..start + path_off + path_len]
+                    .copy_from_slice(&path[..path_len]);
+                self.buffer[start + path_off + path_len] = 0;
+                if let Some(written) =
+                    seq_mangle_path(&mut self.buffer[start..start + room], path_off, esc)
+                {
+                    res = written as i32;
+                }
+            }
+        }
+        self.commit(res);
+        res
     }
 
     /// Linux `seq_buf_to_user`, copying into `ubuf`.
@@ -418,6 +446,42 @@ fn hex_digit(nibble: u8) -> u8 {
     } else {
         b'a' + (nibble - 10)
     }
+}
+
+/// Linux `seq_mangle_path`.
+///
+/// `buf` holds a NUL-terminated path starting at `path_off`. Each byte listed
+/// in `esc` is replaced with a `\xxx` octal escape. The mangled bytes are
+/// written from the start of `buf`. Returns the written length, or `None` if
+/// the mangled path does not fit.
+pub fn seq_mangle_path(buf: &mut [u8], mut path_off: usize, esc: &[u8]) -> Option<usize> {
+    let mut written = 0usize;
+    while written <= path_off {
+        if path_off >= buf.len() {
+            break;
+        }
+        let c = buf[path_off];
+        path_off += 1;
+        if c == 0 {
+            return Some(written);
+        }
+        if strchr(esc, c).is_none() {
+            if written >= buf.len() {
+                break;
+            }
+            buf[written] = c;
+            written += 1;
+        } else if written + 4 > path_off || written + 4 > buf.len() {
+            break;
+        } else {
+            buf[written] = b'\\';
+            buf[written + 1] = b'0' + ((c & 0o300) >> 6);
+            buf[written + 2] = b'0' + ((c & 0o070) >> 3);
+            buf[written + 3] = b'0' + (c & 0o07);
+            written += 4;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
