@@ -101,6 +101,39 @@ pub struct Uid(pub u32);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Gid(pub u32);
 
+/// Linux UAPI page protection flags (`include/uapi/asm-generic/mman-common.h`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ProtFlags {
+    pub read: bool,
+    pub write: bool,
+    pub exec: bool,
+}
+
+impl ProtFlags {
+    pub const PROT_NONE: u32 = 0x0;
+    pub const PROT_READ: u32 = 0x1;
+    pub const PROT_WRITE: u32 = 0x2;
+    pub const PROT_EXEC: u32 = 0x4;
+
+    /// Constructs `ProtFlags` from a raw Linux `PROT_*` bitmask, rejecting unknown bits.
+    pub const fn from_raw(raw: u32) -> Result<Self, Errno> {
+        if (raw & !0x7) != 0 {
+            return Err(Errno::Einval);
+        }
+        Ok(Self {
+            read: (raw & Self::PROT_READ) != 0,
+            write: (raw & Self::PROT_WRITE) != 0,
+            exec: (raw & Self::PROT_EXEC) != 0,
+        })
+    }
+
+    /// Returns `true` if both write and execute permissions are set (W^X violation).
+    #[must_use]
+    pub const fn is_wx(self) -> bool {
+        self.write && self.exec
+    }
+}
+
 /// Validated canonical user/kernel virtual address.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VirtAddr(pub u64);
@@ -424,5 +457,73 @@ mod tests {
                 assert_eq!(arena.get(h2), Some(&99));
             }
         }
+    }
+
+    #[test]
+    fn prot_flags_from_raw_decodes_known_bits_and_rejects_unknown() {
+        assert_eq!(
+            ProtFlags::from_raw(ProtFlags::PROT_NONE),
+            Ok(ProtFlags {
+                read: false,
+                write: false,
+                exec: false,
+            })
+        );
+        assert_eq!(
+            ProtFlags::from_raw(ProtFlags::PROT_READ | ProtFlags::PROT_WRITE),
+            Ok(ProtFlags {
+                read: true,
+                write: true,
+                exec: false,
+            })
+        );
+        assert_eq!(
+            ProtFlags::from_raw(ProtFlags::PROT_READ | ProtFlags::PROT_EXEC),
+            Ok(ProtFlags {
+                read: true,
+                write: false,
+                exec: true,
+            })
+        );
+        assert_eq!(ProtFlags::from_raw(0x8), Err(Errno::Einval));
+        assert_eq!(ProtFlags::from_raw(u32::MAX), Err(Errno::Einval));
+    }
+
+    #[test]
+    fn prot_flags_is_wx_detects_write_plus_exec() {
+        let rx = ProtFlags {
+            read: true,
+            write: false,
+            exec: true,
+        };
+        let rw = ProtFlags {
+            read: true,
+            write: true,
+            exec: false,
+        };
+        let wx = ProtFlags {
+            read: false,
+            write: true,
+            exec: true,
+        };
+        let rwx = ProtFlags {
+            read: true,
+            write: true,
+            exec: true,
+        };
+        assert!(!rx.is_wx());
+        assert!(!rw.is_wx());
+        assert!(wx.is_wx());
+        assert!(rwx.is_wx());
+    }
+
+    #[test]
+    fn uid_and_gid_preserve_raw_values_and_ordering() {
+        assert_eq!(Uid(0).0, 0);
+        assert_eq!(Gid(0).0, 0);
+        assert!(Uid(0) < Uid(1000));
+        assert!(Gid(0) < Gid(1000));
+        assert_eq!(Uid(1000), Uid(1000));
+        assert_eq!(Gid(1000), Gid(1000));
     }
 }
