@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "rlinux"
+name = "ferrux"
 version = "0.1.0"

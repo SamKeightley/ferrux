@@ -1,6 +1,6 @@
-# rlinux-nrp: Architecture & Formal Verification Specification (RFC-0001)
+# ferrux: Architecture & Formal Verification Specification (RFC-0001)
 
-**Target Repository:** [SamKeightley/rlinux-nrp](https://github.com/SamKeightley/rlinux-nrp)  
+**Target Repository:** [SamKeightley/ferrux](https://github.com/SamKeightley/ferrux)  
 **Reference Upstream Baseline:** [torvalds/linux](https://github.com/torvalds/linux)  
 **Status:** Draft Baseline v0.1.0 (December 2026)  
 **Safety Policy:** `#![forbid(unsafe_code)]` across 100% of kernel logic, subsystems, VFS, memory policies, IPC, networking, and device drivers
@@ -15,9 +15,9 @@
 
 ## 1. Executive Charter & Scope
 
-rlinux-nrp is a clean-room, formal specification-driven rewrite of the Linux kernel ABI and subsystem semantics ([torvalds/linux](https://github.com/torvalds/linux)) into **deterministic, `#![forbid(unsafe_code)]`, idiomatic `#![no_std]` Rust**.
+ferrux is a clean-room, formal specification-driven rewrite of the Linux kernel ABI and subsystem semantics ([torvalds/linux](https://github.com/torvalds/linux)) into **deterministic, `#![forbid(unsafe_code)]`, idiomatic `#![no_std]` Rust**.
 
-Rather than translating C source line-by-line—which preserves pointer aliasing, intrusive linked lists, implicit race conditions, and scattered `unsafe` blocks—rlinux-nrp re-architects Linux around two foundational principles:
+Rather than translating C source line-by-line—which preserves pointer aliasing, intrusive linked lists, implicit race conditions, and scattered `unsafe` blocks—ferrux re-architects Linux around two foundational principles:
 
 1. **Sans-IO Deterministic State-Machine Core ("Functional Core, Hardware Shell"):** All kernel state transitions (system calls, scheduler ticks, page fault resolutions, VFS operations, IPC, and driver state machines) are modeled as pure, deterministic state transitions `Kernel::step(&mut self, event: KernelEvent) -> Result<StepOutcome, Errno>` emitting explicit `HardwareEffect` commands.
 2. **Framekernel Intra-Kernel Privilege Separation:** Drawing on the [Asterinas Framekernel & OSTD architecture](https://asterinas.github.io/book/), all Safe-Rust kernel crates compile under workspace-wide `#![forbid(unsafe_code)]`. Unavoidable Ring-0 CPU/MMU/IOMMU register operations are strictly quarantined behind a minimal, formally verified hardware substrate trait (`HardwareSubstrate`), keeping 100% of OS policy and subsystem crates completely free of `unsafe`.
@@ -28,11 +28,11 @@ The project does not seek bug-for-bug preservation of undefined behaviors or mem
 
 On physical hardware (x86_64, RISC-V64, AArch64), loading page-table root registers (`CR3`, `satp`, `TTBR0_EL1`), executing trap entry/exit instructions (`sysretq`, `sret`), configuring interrupt controllers, and performing volatile MMIO/PIO accesses cannot be proven sound by `rustc` alone. Early Rust kernels allowed `unsafe` throughout device drivers and memory managers, leaving 40% to 65% of their codebases inside the memory-safety Trusted Computing Base (TCB).
 
-rlinux-nrp resolves this paradox by strictly decomposing the operating system into two distinct formal domains:
+ferrux resolves this paradox by strictly decomposing the operating system into two distinct formal domains:
 
 ### Ring A: The Zero-Unsafe Kernel Core (`#![forbid(unsafe_code)]`)
 
-Every crate inside the core workspace (`rlinux-types`, `rlinux-abi`, `rlinux-mm`, `rlinux-sched`, `rlinux-vfs`, `rlinux-ipc`, `rlinux-net`, `rlinux-kernel`, `rlinux-sim`) enforces the absolute prohibition of `unsafe` constructs. Compilation strictly mandates:
+Every crate inside the core workspace (`ferrux-types`, `ferrux-abi`, `ferrux-mm`, `ferrux-sched`, `ferrux-vfs`, `ferrux-ipc`, `ferrux-net`, `ferrux-kernel`, `ferrux-sim`) enforces the absolute prohibition of `unsafe` constructs. Compilation strictly mandates:
 
 - `unsafe_code = "forbid"`
 - `clippy::unwrap_used = "deny"` and `clippy::expect_used = "deny"`
@@ -41,7 +41,7 @@ Every crate inside the core workspace (`rlinux-types`, `rlinux-abi`, `rlinux-mm`
 
 All hardware-bound interactions in Ring A are expressed exclusively through capability tokens (`UntypedFrame`, `UserContext`, `IoMemToken`) granted by the verified substrate.
 
-### Ring B: The Minimal Verified Hardware Substrate (`rlinux-hal-tcb`)
+### Ring B: The Minimal Verified Hardware Substrate (`ferrux-hal-tcb`)
 
 The hardware boundary implements the safe `HardwareSubstrate` trait and encapsulates raw assembly, privileged CSRs, and page-table walking. To prevent privilege leaks, Ring B upholds seven formal soundness invariants adapted from OSTD and seL4 verification principles:
 
@@ -55,9 +55,9 @@ The hardware boundary implements the safe `HardwareSubstrate` trait and encapsul
 
 ## 3. Idiomatic Rust Replacements for Upstream Linux C Idioms
 
-To achieve idiomatic, verifiable Rust without fighting the borrow checker, rlinux-nrp systematically replaces C kernel patterns from [torvalds/linux](https://github.com/torvalds/linux):
+To achieve idiomatic, verifiable Rust without fighting the borrow checker, ferrux systematically replaces C kernel patterns from [torvalds/linux](https://github.com/torvalds/linux):
 
-| Upstream Linux C Pattern | rlinux-nrp Idiomatic Rust Replacement | Formal Safety & Verification Benefit |
+| Upstream Linux C Pattern | ferrux Idiomatic Rust Replacement | Formal Safety & Verification Benefit |
 | --- | --- | --- |
 | **Intrusive `struct list_head` & raw pointers** | **Bounded Generational Arenas (`Arena<T, N>` & `GenId<T>`)** | Eliminates use-after-free, double frees, and cyclic pointer invalidation. Stale handles return `Err(Errno::Esrch)` or `Err(Errno::Ebadf)` deterministically without unmapping traps. |
 | **`container_of()` & `void *private_data`** | **Algebraic Data Types (Closed `enum` Dispatch & Sealed Traits)** | Replaces unsafe type punning and unchecked downcasts with exhaustive pattern matching. Guarantees safe dispatch and statically bounded WCET. |
@@ -86,7 +86,7 @@ When an entity is deleted, the generation counter increments, instantly invalida
 
 ## 4. Determinism Model & Deterministic Simulation Testing (DST)
 
-Standard Linux exhibits pervasive nondeterminism: hardware timer jitter, unseeded pointer addresses, lock contention races, and asynchronous interrupt interleavings. rlinux-nrp guarantees **bit-exact deterministic execution**:
+Standard Linux exhibits pervasive nondeterminism: hardware timer jitter, unseeded pointer addresses, lock contention races, and asynchronous interrupt interleavings. ferrux guarantees **bit-exact deterministic execution**:
 
 ```text
                +--------------------------------------+
@@ -113,13 +113,13 @@ Standard Linux exhibits pervasive nondeterminism: hardware timer jitter, unseede
 ### Determinism Pillars
 
 1. **Logical Clock & Fuel-Bounded Execution:** Time advances strictly through explicit `KernelEvent::TimerTick { delta_ns }` events and deterministic instruction/syscall accounting (`LogicalClock`). No Ring-A crate can read `RDTSC` or wall-clock hardware registers directly.
-2. **Canonical Scheduler Tie-Breaking:** The `rlinux-sched` virtual-deadline scheduler computes virtual runtime using checked 64-bit integer arithmetic (`u64` nanoseconds, zero floating point) and breaks ties deterministically by lowest canonical `Pid`.
+2. **Canonical Scheduler Tie-Breaking:** The `ferrux-sched` virtual-deadline scheduler computes virtual runtime using checked 64-bit integer arithmetic (`u64` nanoseconds, zero floating point) and breaks ties deterministically by lowest canonical `Pid`.
 3. **Deterministic Entropy Injection:** Calls to `getrandom` draw from a ChaCha20 CSPRNG seeded explicitly via `KernelEvent::EntropySeed`—seeded from hardware RNG (`RDRAND`/`virtio-rng`) in production boot, and from a reproducible 64-bit test seed in simulation.
-4. **Deterministic Simulation Testing (`rlinux-sim`):** Inspired by FoundationDB and TigerBeetle DST, multi-process workloads, fault injections (allocation exhaustion, I/O errors), and randomized interrupt schedules run purely in user space via `cargo test` at millions of transitions per second. Any bug is 100% reproducible from a single `u64` seed.
+4. **Deterministic Simulation Testing (`ferrux-sim`):** Inspired by FoundationDB and TigerBeetle DST, multi-process workloads, fault injections (allocation exhaustion, I/O errors), and randomized interrupt schedules run purely in user space via `cargo test` at millions of transitions per second. Any bug is 100% reproducible from a single `u64` seed.
 
 ## 5. Four-Tier Formal Verification Strategy
 
-Because upstream Linux comprises roughly 35+ million lines of code (largely hardware drivers), rlinux-nrp scales verification across four machine-checked tiers:
+Because upstream Linux comprises roughly 35+ million lines of code (largely hardware drivers), ferrux scales verification across four machine-checked tiers:
 
 ```text
 +------------------------------------------------------------------------+
@@ -137,9 +137,9 @@ Because upstream Linux comprises roughly 35+ million lines of code (largely hard
 ```
 
 - **Tier 1 — Rust Type System & Lint Gates (Every Commit):** Workspace-level `#![forbid(unsafe_code)]`, strict panic-free Clippy lints, linear typestate patterns (e.g., transitions between `TaskState<Allocated>`, `TaskState<Runnable>`, and `TaskState<Exited>`), and checked arithmetic across 100% of workspace crates.
-- **Tier 2 — Bounded Model Checking via Kani (Every PR):** `#[kani::proof]` harnesses inside `rlinux-types`, `rlinux-mm`, `rlinux-sched`, and `rlinux-vfs` symbolically verify arena memory safety, VMA non-overlap invariants, file-descriptor bounds, and absence of panics or arithmetic overflows across symbolic inputs.
-- **Tier 3 — Deductive SMT Verification via Verus / Flux (Milestone Gates):** Inductive invariant proofs over the virtual memory address-space manager, capability non-forgery, scheduler liveness/determinism, and the minimal `rlinux-hal-tcb` Ring-0 substrate.
-- **Tier 4 — Differential Conformance Testing Against `torvalds/linux`:** Automated trace replay running Linux Test Project (LTP) syscall traces against both a reference Linux kernel VM and rlinux-nrp, asserting identical `(ret_val, errno, user_memory_digest)` tuples across every ABI profile.
+- **Tier 2 — Bounded Model Checking via Kani (Every PR):** `#[kani::proof]` harnesses inside `ferrux-types`, `ferrux-mm`, `ferrux-sched`, and `ferrux-vfs` symbolically verify arena memory safety, VMA non-overlap invariants, file-descriptor bounds, and absence of panics or arithmetic overflows across symbolic inputs.
+- **Tier 3 — Deductive SMT Verification via Verus / Flux (Milestone Gates):** Inductive invariant proofs over the virtual memory address-space manager, capability non-forgery, scheduler liveness/determinism, and the minimal `ferrux-hal-tcb` Ring-0 substrate.
+- **Tier 4 — Differential Conformance Testing Against `torvalds/linux`:** Automated trace replay running Linux Test Project (LTP) syscall traces against both a reference Linux kernel VM and ferrux, asserting identical `(ret_val, errno, user_memory_digest)` tuples across every ABI profile.
 
 ## 6. Phased Execution Roadmap
 
@@ -160,7 +160,7 @@ The phased delivery plan prioritizes continuous verifiable milestones, starting 
                                        v
 +-----------------------------------------------------------------------------+
 | Phase 2: Bare-Metal Framekernel Boot                                        |
-| - Verified rlinux-hal-tcb on QEMU x86_64/rv64gc, MMU/IOMMU page table isolation |
+| - Verified ferrux-hal-tcb on QEMU x86_64/rv64gc, MMU/IOMMU page table isolation |
 +-----------------------------------------------------------------------------+
                                        |
                                        v
@@ -178,8 +178,8 @@ The phased delivery plan prioritizes continuous verifiable milestones, starting 
 
 ### Milestone Specifications
 
-- **Phase 0 (Bootstrapped Baseline):** Workspace lint gates, `rlinux-types` generational arenas & `Errno`, `rlinux-abi` syscall decoder, `rlinux-mm` deterministic `brk`/`mmap` VMA state machine, `rlinux-sched` deterministic tick/fuel scheduler, `rlinux-vfs` in-memory RamFS + `/dev/{null,zero,console}`, `rlinux-kernel` stepper, Kani harnesses, and `rlinux-sim` deterministic simulation runner.
-- **Phase 1 (Minimal Static Userland):** ELF64 static binary loader (`execve`), `clone3`/`wait4`/`exit_group`, anonymous & file-backed `mmap`, pipes (`pipe2`), signals, and deterministic execution of minimal static `init` + busybox utilities in `rlinux-sim`.
-- **Phase 2 (Bare-Metal Framekernel Boot):** Implement and Verus-verify `rlinux-hal-tcb` on QEMU x86_64 and riscv64gc (page tables, trap frame entry/exit, serial console, VirtIO block, IOMMU DMA guards).
+- **Phase 0 (Bootstrapped Baseline):** Workspace lint gates, `ferrux-types` generational arenas & `Errno`, `ferrux-abi` syscall decoder, `ferrux-mm` deterministic `brk`/`mmap` VMA state machine, `ferrux-sched` deterministic tick/fuel scheduler, `ferrux-vfs` in-memory RamFS + `/dev/{null,zero,console}`, `ferrux-kernel` stepper, Kani harnesses, and `ferrux-sim` deterministic simulation runner.
+- **Phase 1 (Minimal Static Userland):** ELF64 static binary loader (`execve`), `clone3`/`wait4`/`exit_group`, anonymous & file-backed `mmap`, pipes (`pipe2`), signals, and deterministic execution of minimal static `init` + busybox utilities in `ferrux-sim`.
+- **Phase 2 (Bare-Metal Framekernel Boot):** Implement and Verus-verify `ferrux-hal-tcb` on QEMU x86_64 and riscv64gc (page tables, trap frame entry/exit, serial console, VirtIO block, IOMMU DMA guards).
 - **Phase 3 (Persistent Filesystems & Synchronization):** Safe-Rust Ext2/Ext4 read-write VFS driver, page cache, futex wait queues, epoll event loop, and POSIX timers.
 - **Phase 4 (Deterministic SMP & Safe Networking):** Deterministic multi-core message-passing / epoch synchronization and safe-Rust TCP/UDP/Unix socket integration (`smoltcp`-style zero-unsafe packet state machines).

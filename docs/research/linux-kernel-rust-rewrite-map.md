@@ -10,15 +10,15 @@
 
 ## 2. Wave 1 Pushed vs. Wave 2 Staged (`feat/deterministic-kernel-subsystems`)
 
-- **Wave 1 Pushed (commit `b4ad2443`):** `src/uapi.rs` (typed x86_64 syscall numbers, `Pid`/`Fd`/`Uid`/`Gid`/`VirtAddr`, `7.4.0-rlinux-nrp` `UtsName`, `HardwareEffect` batch), `src/hal_tcb.rs` (`UserContext`, `HardwareSubstrate`), `src/elf64.rs` (safe static `ET_EXEC`/`ET_DYN` ELF64 loader), `src/ipc.rs` (bounded 256-byte anonymous Pipe ring buffer).
+- **Wave 1 Pushed (commit `b4ad2443`):** `src/uapi.rs` (typed x86_64 syscall numbers, `Pid`/`Fd`/`Uid`/`Gid`/`VirtAddr`, `7.4.0-ferrux` `UtsName`, `HardwareEffect` batch), `src/hal_tcb.rs` (`UserContext`, `HardwareSubstrate`), `src/elf64.rs` (safe static `ET_EXEC`/`ET_DYN` ELF64 loader), `src/ipc.rs` (bounded 256-byte anonymous Pipe ring buffer).
 - **Wave 2 Planned (Primitives-First):** `src/primitives.rs` (`SlotTable`, `IntervalMap`, `RingChannel`, `Xxh64Hasher`), `src/mm.rs` (`MapleTree` VMA tracking, `brk`/`mmap`/`mprotect`/`munmap`), `src/vfs.rs` (RamFS, `/dev/{null,zero,console}`, lowest-slot FD table), `src/sched.rs` (fuel-bounded virtual-runtime scheduler), and `src/kernel.rs` (`DeterministicKernel::step()` + `verify_all_invariants()`).
 
 ## 3. Linux v7.4 Subsystem Comparison
 
-| Linux Domain | Upstream Linux v7.4 (Rust-for-Linux) | rlinux-nrp Rewrite |
+| Linux Domain | Upstream Linux v7.4 (Rust-for-Linux) | ferrux Rewrite |
 | --- | --- | --- |
 | Syscall ABI & ELF (`include/uapi/`, `fs/binfmt_elf.c`) | bindgen headers; entry & ELF loader in C | Wave 1: `uapi.rs`, `elf64.rs`; dynamic linking & ~450+ syscalls pending |
-| Arch & Hardware TCB (`arch/*`) | Predominantly C/asm; thin arch bindings | Wave 1: `hal_tcb.rs`; bare-metal boot & `rlinux-sim` pending |
+| Arch & Hardware TCB (`arch/*`) | Predominantly C/asm; thin arch bindings | Wave 1: `hal_tcb.rs`; bare-metal boot & `ferrux-sim` pending |
 | Process & Scheduling (`kernel/sched/`) | Wrappers for workqueues/tasks/SRCU; EEVDF in C | Wave 2 staged: `sched.rs`; lacks `fork`/`clone`, `wait4`, signals, `futex`, SMP |
 | Memory Management (`mm/`) | `KBox`/`KVVec`, folio/VMA abstractions; core in C | Wave 2 staged: `mm.rs`; lacks CoW faults, PTE sync, page cache, swap |
 | VFS (`fs/`, `io_uring/`) | Traits for pseudo-FS/debugfs/configfs | Wave 2 staged: `vfs.rs`; lacks mounts, `stat`/`getdents64`, `epoll`, `io_uring`, procfs |
@@ -30,7 +30,7 @@
 
 ## 4. Critical-Path Roadmap Beyond Wave 2
 
-1. Implement `rlinux-sim` deterministic fuzzer and bare-metal x86_64 TCB crate (`hal_tcb.rs` backends).
+1. Implement `ferrux-sim` deterministic fuzzer and bare-metal x86_64 TCB crate (`hal_tcb.rs` backends).
 2. Full POSIX process lifecycle & dynamic ELF (`fork`/`clone`, `execve`, `wait4`, `PT_INTERP`).
 3. VFS–IPC integration (`pipe2`, `dup2`/`fcntl`, `stat`/`getdents64`), `futex`, signals, and `poll`/`epoll`.
 4. Line-disciplined TTY/PTY and `AF_UNIX` sockets with `SCM_RIGHTS`.
