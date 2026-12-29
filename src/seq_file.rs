@@ -4,19 +4,26 @@
 //! `SeqFile` writes into a caller buffer. Overflow sets `count` to `size`.
 //! `seq_write` succeeds only when a spare byte remains.
 
-use crate::string::strlen;
+use crate::string::{ESCAPE_OCTAL, string_escape_mem, strlen};
 use crate::vsprintf::{PrintfArg, vsnprintf};
+
+const HEX_ASC: &[u8; 16] = b"0123456789abcdef";
 
 /// Linux `struct seq_file` over a caller buffer.
 pub struct SeqFile<'a> {
     buf: &'a mut [u8],
     count: usize,
+    pad_until: usize,
 }
 
 impl<'a> SeqFile<'a> {
     /// Bind a sequential file to `buf` with an empty count.
     pub fn new(buf: &'a mut [u8]) -> Self {
-        Self { buf, count: 0 }
+        Self {
+            buf,
+            count: 0,
+            pad_until: 0,
+        }
     }
 
     /// Buffer capacity (`m->size`).
@@ -90,9 +97,178 @@ impl<'a> SeqFile<'a> {
         self.set_overflow();
     }
 
+    /// Linux `seq_setwidth`.
+    pub fn setwidth(&mut self, size: usize) {
+        self.pad_until = self.count + size;
+    }
+
+    /// Linux `seq_pad`. Pads with spaces up to `pad_until`, then appends `c`
+    /// when it is not zero.
+    pub fn pad(&mut self, c: u8) {
+        if self.pad_until > self.count {
+            let pad = self.pad_until - self.count;
+            if pad + self.count > self.size() {
+                self.set_overflow();
+                return;
+            }
+            let start = self.count;
+            self.buf[start..start + pad].fill(b' ');
+            self.count += pad;
+        }
+        if c != 0 {
+            self.putc(c);
+        }
+    }
+
+    /// Linux `seq_escape_mem`.
+    pub fn escape_mem(&mut self, src: &[u8], flags: u32, esc: Option<&[u8]>) {
+        let size = self.size().saturating_sub(self.count);
+        if size == 0 {
+            self.set_overflow();
+            return;
+        }
+        let start = self.count;
+        let ret = string_escape_mem(src, &mut self.buf[start..start + size], flags, esc);
+        if ret < size {
+            self.count += ret;
+        } else {
+            self.set_overflow();
+        }
+    }
+
+    /// Linux `seq_escape`.
+    pub fn escape(&mut self, src: &[u8], esc: &[u8]) {
+        self.escape_mem(&src[..strlen(src)], ESCAPE_OCTAL, Some(esc));
+    }
+
+    /// Linux `seq_put_decimal_ull_width`.
+    pub fn put_decimal_ull_width(&mut self, delimiter: &[u8], num: u64, mut width: u32) {
+        if self.count + 2 >= self.size() {
+            self.set_overflow();
+            return;
+        }
+        self.put_delimiter(delimiter);
+        if width == 0 {
+            width = 1;
+        }
+        if self.count + width as usize >= self.size() {
+            self.set_overflow();
+            return;
+        }
+        let start = self.count;
+        let room = self.size() - start;
+        let len = num_to_str(&mut self.buf[start..start + room], num, width);
+        if len == 0 {
+            self.set_overflow();
+            return;
+        }
+        self.count += len;
+    }
+
+    /// Linux `seq_put_decimal_ull`.
+    pub fn put_decimal_ull(&mut self, delimiter: &[u8], num: u64) {
+        self.put_decimal_ull_width(delimiter, num, 0);
+    }
+
+    /// Linux `seq_put_decimal_ll`.
+    pub fn put_decimal_ll(&mut self, delimiter: &[u8], num: i64) {
+        if self.count + 3 >= self.size() {
+            self.set_overflow();
+            return;
+        }
+        self.put_delimiter(delimiter);
+        if self.count + 2 >= self.size() {
+            self.set_overflow();
+            return;
+        }
+        let mut value = num as u64;
+        if num < 0 {
+            self.buf[self.count] = b'-';
+            self.count += 1;
+            value = num.wrapping_neg() as u64;
+        }
+        if value < 10 {
+            if self.count >= self.size() {
+                self.set_overflow();
+                return;
+            }
+            self.buf[self.count] = b'0' + value as u8;
+            self.count += 1;
+            return;
+        }
+        let start = self.count;
+        let room = self.size() - start;
+        let len = num_to_str(&mut self.buf[start..start + room], value, 0);
+        if len == 0 {
+            self.set_overflow();
+            return;
+        }
+        self.count += len;
+    }
+
+    /// Linux `seq_put_hex_ll`.
+    pub fn put_hex_ll(&mut self, delimiter: &[u8], mut value: u64, width: u32) {
+        self.put_delimiter(delimiter);
+        let mut len = if value == 0 {
+            1
+        } else {
+            (64 - value.leading_zeros() as usize).div_ceil(4)
+        };
+        if len < width as usize {
+            len = width as usize;
+        }
+        if self.count + len > self.size() {
+            self.set_overflow();
+            return;
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            self.buf[self.count + i] = HEX_ASC[(value & 0xf) as usize];
+            value >>= 4;
+        }
+        self.count += len;
+    }
+
+    fn put_delimiter(&mut self, delimiter: &[u8]) {
+        let text = &delimiter[..strlen(delimiter)];
+        if text.is_empty() {
+            return;
+        }
+        if text.len() == 1 {
+            self.putc(text[0]);
+        } else {
+            self.puts(text);
+        }
+    }
+
     fn set_overflow(&mut self) {
         self.count = self.size();
     }
+}
+
+/// Linux `num_to_str`. Returns `0` when the buffer cannot hold the digits.
+fn num_to_str(buf: &mut [u8], mut num: u64, width: u32) -> usize {
+    let mut tmp = [0u8; 20];
+    let mut len = 0usize;
+    loop {
+        tmp[len] = b'0' + (num % 10) as u8;
+        len += 1;
+        num /= 10;
+        if num == 0 {
+            break;
+        }
+    }
+    let width = width as usize;
+    if len > buf.len() || width > buf.len() {
+        return 0;
+    }
+    let pad = width.saturating_sub(len);
+    buf[..pad].fill(b' ');
+    for i in 0..len {
+        buf[pad + i] = tmp[len - i - 1];
+    }
+    len + pad
 }
 
 #[cfg(test)]

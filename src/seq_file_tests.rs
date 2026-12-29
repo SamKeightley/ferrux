@@ -69,3 +69,52 @@ fn seq_printf_formats_and_overflows() {
     assert!(seq.has_overflowed());
     assert_eq!(seq.count(), 16);
 }
+
+#[test]
+fn seq_pad_fills_to_setwidth() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqFile::new(&mut buf);
+
+    seq.setwidth(8);
+    seq.puts(b"hi");
+    seq.pad(b'|');
+    assert_eq!(seq.written(), b"hi      |");
+    assert!(!seq.has_overflowed());
+
+    seq.setwidth(4);
+    seq.puts(b"abcd");
+    seq.pad(0);
+    assert_eq!(seq.written(), b"hi      |abcd");
+}
+
+#[test]
+fn seq_escape_octal_escapes_listed_bytes() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqFile::new(&mut buf);
+
+    seq.escape(b"a b\0", b" ");
+    assert_eq!(seq.written(), b"a\\040b");
+    assert!(!seq.has_overflowed());
+
+    seq.escape(b"\n\0", b"\n");
+    assert_eq!(seq.written(), b"a\\040b\\012");
+}
+
+#[test]
+fn seq_put_decimal_and_hex_match_seq_file() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqFile::new(&mut buf);
+
+    seq.put_decimal_ull(b" ", 42);
+    assert_eq!(seq.written(), b" 42");
+
+    seq.put_decimal_ull_width(b"", 7, 3);
+    assert_eq!(seq.written(), b" 42  7");
+
+    seq.put_decimal_ll(b",", -15);
+    assert_eq!(seq.written(), b" 42  7,-15");
+
+    seq.put_hex_ll(b" ", 0x2a, 8);
+    assert_eq!(seq.written(), b" 42  7,-15 0000002a");
+    assert!(!seq.has_overflowed());
+}
