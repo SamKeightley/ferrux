@@ -2,11 +2,11 @@
 //! Compressed-stream dispatcher matching Linux `lib/decompress.c`.
 //!
 //! `decompress_method` selects a format from the first two magic bytes.
-//! `decompress` calls a decoder already present in this crate. LZ4 is detected
-//! by magic, and its container wrapper is not ported yet.
+//! `decompress` calls a decoder already present in this crate.
 
 use crate::bunzip2::bunzip2;
 use crate::gunzip::gunzip;
+use crate::unlz4::unlz4;
 use crate::unlzma::unlzma;
 use crate::unlzo::unlzo;
 use crate::xz_dec::{XzDec, XzMode, XzRet};
@@ -82,8 +82,7 @@ pub fn decompress_method(input: &[u8]) -> DecompressMatch {
 
 /// Decompress `input` with the decoder selected by `decompress_method`.
 ///
-/// Returns the number of bytes written. LZ4 returns `Err(-2)` because that
-/// container wrapper is not in this crate yet.
+/// Returns the number of bytes written.
 pub fn decompress(
     input: &[u8],
     output: &mut [u8],
@@ -95,8 +94,8 @@ pub fn decompress(
         Some(DecompressFormat::Lzma) => unlzma(input, output, workspace.lzma),
         Some(DecompressFormat::Xz) => unxz(input, output, workspace.xz),
         Some(DecompressFormat::Lzo) => unlzo(input, output),
+        Some(DecompressFormat::Lz4) => unlz4(input, output),
         Some(DecompressFormat::Zstd) => unzstd(input, output),
-        Some(DecompressFormat::Lz4) => Err(-2),
         None => Err(-1),
     }
 }
