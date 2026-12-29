@@ -1,0 +1,157 @@
+use super::*;
+
+fn check(expect: &[u8], fmt: &[u8], args: &[PrintfArg<'_>]) {
+    let mut buf = [0u8; 256];
+    let n = vsnprintf(&mut buf, fmt, args).expect("format");
+    assert_eq!(n, expect.len());
+    assert_eq!(&buf[..expect.len()], expect);
+    assert_eq!(buf[expect.len()], 0);
+
+    let mut tiny = [0u8; 1];
+    let n = vsnprintf(&mut tiny, fmt, args).expect("format");
+    assert_eq!(n, expect.len());
+    assert_eq!(tiny[0], 0);
+
+    let n = vsnprintf(&mut [], fmt, args).expect("format");
+    assert_eq!(n, expect.len());
+}
+
+#[test]
+fn vsnprintf_matches_printf_kunit_basic_number_and_string() {
+    check(b"", b"\0", &[]);
+    check(b"100%", b"100%%\0", &[]);
+    check(b"xxx%yyy", b"xxx%cyyy\0", &[PrintfArg::Char(b'%')]);
+    check(b"xxx\0yyy", b"xxx%cyyy\0", &[PrintfArg::Char(0)]);
+
+    check(b"0x1234abcd  ", b"%#-12x\0", &[PrintfArg::Int(0x1234abcd)]);
+    check(b"  0x1234abcd", b"%#12x\0", &[PrintfArg::Int(0x1234abcd)]);
+    check(
+        b"0|001| 12|+123| 1234|-123|-1234",
+        b"%d|%03d|%3d|%+d|% d|%+d|% d\0",
+        &[
+            PrintfArg::Int(0),
+            PrintfArg::Int(1),
+            PrintfArg::Int(12),
+            PrintfArg::Int(123),
+            PrintfArg::Int(1234),
+            PrintfArg::Int(-123),
+            PrintfArg::Int(-1234),
+        ],
+    );
+    check(
+        b"0|1|1|128|255",
+        b"%hhu|%hhu|%hhu|%hhu|%hhu\0",
+        &[
+            PrintfArg::Int(0),
+            PrintfArg::Int(1),
+            PrintfArg::Int(257),
+            PrintfArg::Int(128),
+            PrintfArg::Int(-1),
+        ],
+    );
+    check(
+        b"0|1|1|-128|-1",
+        b"%hhd|%hhd|%hhd|%hhd|%hhd\0",
+        &[
+            PrintfArg::Int(0),
+            PrintfArg::Int(1),
+            PrintfArg::Int(257),
+            PrintfArg::Int(128),
+            PrintfArg::Int(-1),
+        ],
+    );
+    check(
+        b"2015122420151225",
+        b"%ho%ho%#ho\0",
+        &[
+            PrintfArg::Int(1037),
+            PrintfArg::Int(5282),
+            PrintfArg::Int(-11627),
+        ],
+    );
+    check(
+        b"00|0|0|0|0",
+        b"%.2d|%.1d|%.0d|%.*d|%1.0d\0",
+        &[
+            PrintfArg::Int(0),
+            PrintfArg::Int(0),
+            PrintfArg::Int(0),
+            PrintfArg::Int(0),
+            PrintfArg::Int(0),
+            PrintfArg::Int(0),
+        ],
+    );
+
+    check(
+        b"",
+        b"%s%.0s\0",
+        &[PrintfArg::Str(b"\0"), PrintfArg::Str(b"123\0")],
+    );
+    check(
+        b"ABCD|abc|123",
+        b"%s|%.3s|%.*s\0",
+        &[
+            PrintfArg::Str(b"ABCD\0"),
+            PrintfArg::Str(b"abcdef\0"),
+            PrintfArg::Int(3),
+            PrintfArg::Str(b"123456\0"),
+        ],
+    );
+    check(
+        b"1  |  2|3  |  4|5  ",
+        b"%-3s|%3s|%-*s|%*s|%*s\0",
+        &[
+            PrintfArg::Str(b"1\0"),
+            PrintfArg::Str(b"2\0"),
+            PrintfArg::Int(3),
+            PrintfArg::Str(b"3\0"),
+            PrintfArg::Int(3),
+            PrintfArg::Str(b"4\0"),
+            PrintfArg::Int(-3),
+            PrintfArg::Str(b"5\0"),
+        ],
+    );
+    check(b"1234      ", b"%-10.4s\0", &[PrintfArg::Str(b"123456\0")]);
+    check(b"      1234", b"%10.4s\0", &[PrintfArg::Str(b"123456\0")]);
+    check(
+        b"    ",
+        b"%4.*s\0",
+        &[PrintfArg::Int(-5), PrintfArg::Str(b"123456\0")],
+    );
+    check(b"123456", b"%.s\0", &[PrintfArg::Str(b"123456\0")]);
+    check(
+        b"a||",
+        b"%.s|%.0s|%.*s\0",
+        &[
+            PrintfArg::Str(b"a\0"),
+            PrintfArg::Str(b"b\0"),
+            PrintfArg::Int(0),
+            PrintfArg::Str(b"c\0"),
+        ],
+    );
+    check(
+        b"a  |   |   ",
+        b"%-3.s|%-3.0s|%-3.*s\0",
+        &[
+            PrintfArg::Str(b"a\0"),
+            PrintfArg::Str(b"b\0"),
+            PrintfArg::Int(0),
+            PrintfArg::Str(b"c\0"),
+        ],
+    );
+}
+
+#[test]
+fn vsnprintf_truncates_and_rejects_pointer_formats() {
+    let mut buf = [b'$'; 8];
+    let n = vsnprintf(&mut buf, b"hello world\0", &[]).expect("format");
+    assert_eq!(n, 11);
+    assert_eq!(&buf[..7], b"hello w");
+    assert_eq!(buf[7], 0);
+
+    let mut buf = [0u8; 16];
+    assert_eq!(
+        vsnprintf(&mut buf, b"%p\0", &[PrintfArg::Int(0)]),
+        Err(b'p')
+    );
+}

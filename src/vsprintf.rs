@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
+//!
+//! This slice formats `%%`, `%c`, `%s`, and the integer conversions
+//! `%d`, `%i`, `%u`, `%o`, `%x`, and `%X`, including flags, width,
+//! precision, `*` width and precision, and the `hh`, `h`, `l`, `ll`,
+//! `z`, and `t` length modifiers. `%p` and its pointer extensions are
+//! not implemented yet.
+
+/// One `vsnprintf` argument.
+#[derive(Clone, Copy, Debug)]
+pub enum PrintfArg<'a> {
+    /// A promoted integer argument.
+    Int(i64),
+    /// A character argument.
+    Char(u8),
+    /// A string argument. Printing stops at the first NUL.
+    Str(&'a [u8]),
+}
+
+const LEFT: u8 = 1;
+const PLUS: u8 = 2;
+const SPACE: u8 = 4;
+const SPECIAL: u8 = 8;
+const ZEROPAD: u8 = 16;
+const SIGN: u8 = 32;
+const SMALL: u8 = 64;
+
+/// Linux `vsnprintf` for the conversions this slice implements.
+///
+/// Returns the length the output would have had, not counting the NUL.
+/// A missing conversion returns `Err` and still NUL-terminates `buf`
+/// when `buf` is non-empty.
+pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<usize, u8> {
+    let mut out = Writer { buf, written: 0 };
+    let mut arg = 0usize;
+    let mut i = 0usize;
+    while i < fmt.len() && fmt[i] != 0 {
+        if fmt[i] != b'%' {
+            out.push(fmt[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= fmt.len() || fmt[i] == 0 {
+            break;
+        }
+        if fmt[i] == b'%' {
+            out.push(b'%');
+            i += 1;
+            continue;
+        }
+        let mut spec = Spec::default();
+        while i < fmt.len() {
+            match fmt[i] {
+                b'-' => spec.flags |= LEFT,
+                b'+' => spec.flags |= PLUS,
+                b' ' => spec.flags |= SPACE,
+                b'#' => spec.flags |= SPECIAL,
+                b'0' => spec.flags |= ZEROPAD,
+                _ => break,
+            }
+            i += 1;
+        }
+        if i < fmt.len() && fmt[i] == b'*' {
+            let width = next_int(args, &mut arg)? as i32;
+            spec.width = width;
+            if spec.width < 0 {
+                spec.width = -spec.width;
+                spec.flags |= LEFT;
+            }
+            i += 1;
+        } else {
+            while i < fmt.len() && fmt[i].is_ascii_digit() {
+                spec.width = spec
+                    .width
+                    .saturating_mul(10)
+                    .saturating_add(i32::from(fmt[i] - b'0'));
+                i += 1;
+            }
+        }
+        if i < fmt.len() && fmt[i] == b'.' {
+            i += 1;
+            if i < fmt.len() && fmt[i] == b'*' {
+                spec.precision = (next_int(args, &mut arg)? as i32).max(0);
+                i += 1;
+            } else if i < fmt.len() && fmt[i].is_ascii_digit() {
+                spec.precision = 0;
+                while i < fmt.len() && fmt[i].is_ascii_digit() {
+                    spec.precision = spec
+                        .precision
+                        .saturating_mul(10)
+                        .saturating_add(i32::from(fmt[i] - b'0'));
+                    i += 1;
+                }
+            }
+        }
+        let mut size = 4i32;
+        if i < fmt.len() {
+            match fmt[i] {
+                b'h' => {
+                    size = 2;
+                    i += 1;
+                    if i < fmt.len() && fmt[i] == b'h' {
+                        size = 1;
+                        i += 1;
+                    }
+                }
+                b'l' => {
+                    size = 8;
+                    i += 1;
+                    if i < fmt.len() && fmt[i] == b'l' {
+                        i += 1;
+                    }
+                }
+                b'z' | b't' => {
+                    size = 8;
+                    i += 1;
+                }
+                _ => {}
+            }
+        }
+        if i >= fmt.len() || fmt[i] == 0 {
+            break;
+        }
+        let conv = fmt[i];
+        i += 1;
+        match conv {
+            b'c' => {
+                let ch = next_char(args, &mut arg)?;
+                write_char(&mut out, ch, spec);
+            }
+            b's' => {
+                let text = next_str(args, &mut arg)?;
+                write_str(&mut out, text, spec);
+            }
+            b'd' | b'i' => {
+                spec.flags |= SIGN;
+                spec.base = 10;
+                let num = convert_num(next_int(args, &mut arg)?, size, true);
+                write_number(&mut out, num, spec);
+            }
+            b'u' => {
+                spec.base = 10;
+                let num = convert_num(next_int(args, &mut arg)?, size, false);
+                write_number(&mut out, num, spec);
+            }
+            b'o' => {
+                spec.base = 8;
+                let num = convert_num(next_int(args, &mut arg)?, size, false);
+                write_number(&mut out, num, spec);
+            }
+            b'x' => {
+                spec.flags |= SMALL;
+                spec.base = 16;
+                let num = convert_num(next_int(args, &mut arg)?, size, false);
+                write_number(&mut out, num, spec);
+            }
+            b'X' => {
+                spec.base = 16;
+                let num = convert_num(next_int(args, &mut arg)?, size, false);
+                write_number(&mut out, num, spec);
+            }
+            other => {
+                out.finish();
+                return Err(other);
+            }
+        }
+    }
+    let total = out.written;
+    out.finish();
+    Ok(total)
+}
+
+struct Writer<'a> {
+    buf: &'a mut [u8],
+    written: usize,
+}
+
+impl Writer<'_> {
+    fn push(&mut self, byte: u8) {
+        if !self.buf.is_empty() && self.written + 1 < self.buf.len() {
+            self.buf[self.written] = byte;
+        }
+        self.written = self.written.saturating_add(1);
+    }
+
+    fn finish(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        let end = self.written.min(self.buf.len() - 1);
+        self.buf[end] = 0;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Spec {
+    flags: u8,
+    base: u32,
+    precision: i32,
+    width: i32,
+}
+
+impl Default for Spec {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            base: 10,
+            precision: -1,
+            width: 0,
+        }
+    }
+}
+
+fn next_int(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<i64, u8> {
+    let value = match args.get(*arg) {
+        Some(PrintfArg::Int(value)) => *value,
+        _ => return Err(b'?'),
+    };
+    *arg += 1;
+    Ok(value)
+}
+
+fn next_char(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u8, u8> {
+    let value = match args.get(*arg) {
+        Some(PrintfArg::Char(value)) => *value,
+        Some(PrintfArg::Int(value)) => *value as u8,
+        _ => return Err(b'?'),
+    };
+    *arg += 1;
+    Ok(value)
+}
+
+fn next_str<'a>(args: &[PrintfArg<'a>], arg: &mut usize) -> Result<&'a [u8], u8> {
+    let value = match args.get(*arg) {
+        Some(PrintfArg::Str(value)) => *value,
+        _ => return Err(b'?'),
+    };
+    *arg += 1;
+    Ok(value)
+}
+
+fn convert_num(value: i64, size: i32, signed: bool) -> u64 {
+    match size {
+        1 => {
+            let narrowed = value as u8;
+            if signed {
+                (narrowed as i8) as i64 as u64
+            } else {
+                u64::from(narrowed)
+            }
+        }
+        2 => {
+            let narrowed = value as u16;
+            if signed {
+                (narrowed as i16) as i64 as u64
+            } else {
+                u64::from(narrowed)
+            }
+        }
+        4 => {
+            let narrowed = value as u32;
+            if signed {
+                i64::from(narrowed as i32) as u64
+            } else {
+                u64::from(narrowed)
+            }
+        }
+        _ => value as u64,
+    }
+}
+
+fn write_char(out: &mut Writer<'_>, ch: u8, spec: Spec) {
+    if spec.flags & LEFT == 0 {
+        let mut pad = spec.width;
+        while pad > 1 {
+            out.push(b' ');
+            pad -= 1;
+        }
+    }
+    out.push(ch);
+    if spec.flags & LEFT != 0 {
+        let mut pad = spec.width;
+        while pad > 1 {
+            out.push(b' ');
+            pad -= 1;
+        }
+    }
+}
+
+fn write_str(out: &mut Writer<'_>, text: &[u8], spec: Spec) {
+    let mut len = 0usize;
+    while len < text.len() && text[len] != 0 {
+        if spec.precision >= 0 && len >= spec.precision as usize {
+            break;
+        }
+        len += 1;
+    }
+    let width = spec.width.max(0) as usize;
+    if spec.flags & LEFT == 0 && width > len {
+        for _ in 0..(width - len) {
+            out.push(b' ');
+        }
+    }
+    for byte in text.iter().take(len) {
+        out.push(*byte);
+    }
+    if spec.flags & LEFT != 0 && width > len {
+        for _ in 0..(width - len) {
+            out.push(b' ');
+        }
+    }
+}
+
+fn write_number(out: &mut Writer<'_>, mut num: u64, spec: Spec) {
+    let mut flags = spec.flags;
+    if flags & LEFT != 0 {
+        flags &= !ZEROPAD;
+    }
+    let mut sign = 0u8;
+    let mut width = spec.width;
+    if flags & SIGN != 0 {
+        let signed = num as i64;
+        if signed < 0 {
+            sign = b'-';
+            num = signed.unsigned_abs();
+            width -= 1;
+        } else if flags & PLUS != 0 {
+            sign = b'+';
+            width -= 1;
+        } else if flags & SPACE != 0 {
+            sign = b' ';
+            width -= 1;
+        }
+    }
+    let need_prefix = flags & SPECIAL != 0 && spec.base != 10;
+    let is_zero = num == 0;
+    if need_prefix {
+        if spec.base == 16 {
+            width -= 2;
+        } else if !is_zero {
+            width -= 1;
+        }
+    }
+    let mut digits = [0u8; 32];
+    let mut count = 0usize;
+    if num == 0 {
+        digits[0] = b'0';
+        count = 1;
+    } else {
+        while num > 0 {
+            let digit = (num % u64::from(spec.base)) as u8;
+            digits[count] = if digit < 10 {
+                b'0' + digit
+            } else if flags & SMALL != 0 {
+                b'a' + (digit - 10)
+            } else {
+                b'A' + (digit - 10)
+            };
+            count += 1;
+            num /= u64::from(spec.base);
+        }
+    }
+    let mut precision = spec.precision;
+    if count as i32 > precision {
+        precision = count as i32;
+    }
+    width -= precision;
+    if flags & (ZEROPAD | LEFT) == 0 {
+        while width > 0 {
+            out.push(b' ');
+            width -= 1;
+        }
+    }
+    if sign != 0 {
+        out.push(sign);
+    }
+    if need_prefix && (spec.base == 16 || !is_zero) {
+        out.push(b'0');
+        if spec.base == 16 {
+            out.push(if flags & SMALL != 0 { b'x' } else { b'X' });
+        }
+    }
+    if flags & LEFT == 0 {
+        let pad = if flags & ZEROPAD != 0 { b'0' } else { b' ' };
+        while width > 0 {
+            out.push(pad);
+            width -= 1;
+        }
+    }
+    while (count as i32) < precision {
+        out.push(b'0');
+        precision -= 1;
+    }
+    while count > 0 {
+        count -= 1;
+        out.push(digits[count]);
+    }
+    while width > 0 {
+        out.push(b' ');
+        width -= 1;
+    }
+}
+
+#[cfg(test)]
+#[path = "vsprintf_tests.rs"]
+mod tests;

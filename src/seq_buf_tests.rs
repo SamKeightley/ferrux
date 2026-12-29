@@ -9,6 +9,53 @@ fn cstr(bytes: &[u8]) -> &[u8] {
 }
 
 #[test]
+fn seq_buf_printf_matches_kunit_for_implemented_conversions() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(
+        seq.printf(
+            b"hello %s\0",
+            &[crate::vsprintf::PrintfArg::Str(b"world\0")]
+        ),
+        0
+    );
+    assert_eq!(seq.used(), 11);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.str(), b"hello world");
+    assert_eq!(
+        seq.printf(b" %d\0", &[crate::vsprintf::PrintfArg::Int(123)]),
+        0
+    );
+    assert_eq!(seq.used(), 15);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.str(), b"hello world 123");
+}
+
+#[test]
+fn seq_buf_printf_overflow_matches_kunit_for_implemented_conversions() {
+    let mut buf = [0u8; 16];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(
+        seq.printf(b"%lu\0", &[crate::vsprintf::PrintfArg::Int(1_234_567_890)]),
+        0
+    );
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.used(), 10);
+    assert_eq!(seq.str(), b"1234567890");
+    assert_eq!(
+        seq.printf(b"%s\0", &[crate::vsprintf::PrintfArg::Str(b"abcdefghij\0")]),
+        -1
+    );
+    assert!(seq.has_overflowed());
+    assert_eq!(seq.used(), 16);
+    assert_eq!(seq.str(), b"1234567890abcde");
+    seq.clear();
+    assert_eq!(seq.len(), 0);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.str(), b"");
+}
+
+#[test]
 fn seq_buf_init_declare_and_clear_match_kunit() {
     let mut buf = [0u8; 32];
     let mut seq = SeqBuf::init(&mut buf);

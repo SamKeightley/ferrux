@@ -2,10 +2,12 @@
 //! Sequence buffer matching Linux `lib/seq_buf.c`.
 //!
 //! `SeqBuf` appends bytes into a caller buffer. Overflow sets `len` to
-//! `size + 1`. `printf`, `bprintf`, `path`, `hex_dump`, `print_seq`,
-//! `to_user`, and `do_printk` wait for `vsprintf`, VFS, or a console.
+//! `size + 1`. `printf` covers the `vsnprintf` conversions in this crate.
+//! `bprintf`, `path`, `hex_dump`, `print_seq`, `to_user`, and `do_printk`
+//! wait for binary printf, VFS, or a console.
 
 use crate::string::{sized_strscpy, strnlen};
+use crate::vsprintf::{PrintfArg, vsnprintf};
 
 const MAX_MEMHEX_BYTES: usize = 8;
 const HEX_CHARS: usize = MAX_MEMHEX_BYTES * 2 + 1;
@@ -144,6 +146,26 @@ impl<'a> SeqBuf<'a> {
         }
         self.len -= 1;
         i32::from(self.buffer[self.len])
+    }
+
+    /// Linux `seq_buf_printf` for conversions this crate implements.
+    pub fn printf(&mut self, fmt: &[u8], args: &[PrintfArg<'_>]) -> i32 {
+        if self.len < self.size() {
+            let start = self.len;
+            let room = self.size() - start;
+            match vsnprintf(&mut self.buffer[start..start + room], fmt, args) {
+                Ok(written) if self.len + written < self.size() => {
+                    self.len += written;
+                    return 0;
+                }
+                Ok(_) => {
+                    self.len = self.size();
+                }
+                Err(_) => {}
+            }
+        }
+        self.set_overflow();
+        -1
     }
 
     /// Linux `seq_buf_puts`.
