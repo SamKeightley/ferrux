@@ -11,6 +11,8 @@ ferrux-abi = { path = "../ferrux-abi" }
 ferrux-mm = { path = "../ferrux-mm" }
 ferrux-sched = { path = "../ferrux-sched" }
 ferrux-vfs = { path = "../ferrux-vfs" }
+ferrux-signal = { path = "../ferrux-signal" }
+ferrux-ipc = { path = "../ferrux-ipc" }
 
 [lints]
 workspace = true
