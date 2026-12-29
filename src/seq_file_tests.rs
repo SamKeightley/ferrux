@@ -323,6 +323,71 @@ fn seq_read_show_partial_then_remainder() {
 }
 
 #[test]
+fn seq_lseek_walks_records_through_show() {
+    let mut buf = [0u8; 32];
+    let mut seq = SeqFile::new(&mut buf);
+    let mut ops = RecordShow {
+        records: [b"a\n", b"b\n", b"c\n"],
+    };
+    let mut out = [0u8; 16];
+    let mut pos = 0i64;
+    assert_eq!(seq.read_with(&mut out, &mut pos, &mut ops).unwrap(), 6);
+    assert_eq!(&out[..6], b"a\nb\nc\n");
+
+    let mut f_pos = pos;
+    assert_eq!(
+        seq.lseek_with(3, SEEK_SET, &mut f_pos, &mut ops).unwrap(),
+        3
+    );
+    assert_eq!(f_pos, 3);
+    assert_eq!(seq.unread(), b"\n");
+
+    let mut mid = [0u8; 8];
+    let mut read_pos = f_pos;
+    assert_eq!(seq.read_with(&mut mid, &mut read_pos, &mut ops).unwrap(), 3);
+    assert_eq!(&mid[..3], b"\nc\n");
+    assert_eq!(read_pos, 6);
+
+    f_pos = 6;
+    assert_eq!(
+        seq.lseek_with(-3, SEEK_CUR, &mut f_pos, &mut ops).unwrap(),
+        3
+    );
+    assert_eq!(seq.unread(), b"\n");
+
+    assert_eq!(
+        seq.lseek_with(0, SEEK_SET, &mut f_pos, &mut ops).unwrap(),
+        0
+    );
+    let mut start = [0u8; 16];
+    let mut start_pos = 0i64;
+    assert_eq!(
+        seq.read_with(&mut start, &mut start_pos, &mut ops).unwrap(),
+        6
+    );
+    assert_eq!(&start[..6], b"a\nb\nc\n");
+
+    assert_eq!(
+        seq.lseek_with(-1, SEEK_SET, &mut f_pos, &mut ops)
+            .unwrap_err(),
+        Errno::Inval
+    );
+    assert_eq!(
+        seq.lseek_with(0, 2, &mut f_pos, &mut ops).unwrap_err(),
+        Errno::Inval
+    );
+
+    assert_eq!(
+        seq.lseek_with(9, SEEK_SET, &mut f_pos, &mut ops).unwrap(),
+        9
+    );
+    assert_eq!(seq.unread(), b"");
+    let mut empty = [0u8; 4];
+    let mut past = 9i64;
+    assert_eq!(seq.read_with(&mut empty, &mut past, &mut ops).unwrap(), 0);
+}
+
+#[test]
 fn seq_hex_dump_writes_offset_rows() {
     let data = [
         0x40u8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e,
