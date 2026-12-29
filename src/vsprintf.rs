@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! This slice formats `%%`, `%c`, `%s`, and the integer conversions
-//! `%d`, `%i`, `%u`, `%o`, `%x`, and `%X`, including flags, width,
-//! precision, `*` width and precision, and the `hh`, `h`, `l`, `ll`,
-//! `z`, and `t` length modifiers. `%p` and its pointer extensions are
-//! not implemented yet.
+//! This slice formats `%%`, `%c`, `%s`, the integer conversions
+//! `%d`, `%i`, `%u`, `%o`, `%x`, and `%X`, and the pointer conversions
+//! `%p` and `%px`. Flags, width, precision, `*` width and precision,
+//! and the `hh`, `h`, `l`, `ll`, `z`, and `t` length modifiers are
+//! included. Other `%p` extensions are not implemented yet.
 
 /// One `vsnprintf` argument.
 #[derive(Clone, Copy, Debug)]
@@ -16,7 +16,12 @@ pub enum PrintfArg<'a> {
     Char(u8),
     /// A string argument. Printing stops at the first NUL.
     Str(&'a [u8]),
+    /// A pointer argument, stored as its address.
+    Ptr(u64),
 }
+
+const PTR_WIDTH: i32 = 16;
+const MAX_ERRNO: u64 = 4095;
 
 const LEFT: u8 = 1;
 const PLUS: u8 = 2;
@@ -70,7 +75,8 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 spec.flags |= LEFT;
             }
             i += 1;
-        } else {
+        } else if i < fmt.len() && fmt[i].is_ascii_digit() {
+            spec.width = 0;
             while i < fmt.len() && fmt[i].is_ascii_digit() {
                 spec.width = spec
                     .width
@@ -161,6 +167,20 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 let num = convert_num(next_int(args, &mut arg)?, size, false);
                 write_number(&mut out, num, spec);
             }
+            b'p' => {
+                let ptr = next_ptr(args, &mut arg)?;
+                if i < fmt.len() && fmt[i] == b'x' {
+                    i += 1;
+                    write_pointer(&mut out, ptr, spec);
+                } else if i < fmt.len() && fmt[i].is_ascii_alphanumeric() {
+                    out.finish();
+                    return Err(fmt[i]);
+                } else if is_err_or_null(ptr) {
+                    write_pointer(&mut out, ptr, spec);
+                } else {
+                    write_str(&mut out, b"(____ptrval____)", spec);
+                }
+            }
             other => {
                 out.finish();
                 return Err(other);
@@ -208,7 +228,7 @@ impl Default for Spec {
             flags: 0,
             base: 10,
             precision: -1,
-            width: 0,
+            width: -1,
         }
     }
 }
@@ -230,6 +250,30 @@ fn next_char(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u8, u8> {
     };
     *arg += 1;
     Ok(value)
+}
+
+fn next_ptr(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u64, u8> {
+    let value = match args.get(*arg) {
+        Some(PrintfArg::Ptr(value)) => *value,
+        Some(PrintfArg::Int(value)) => *value as u64,
+        _ => return Err(b'?'),
+    };
+    *arg += 1;
+    Ok(value)
+}
+
+fn is_err_or_null(ptr: u64) -> bool {
+    ptr == 0 || ptr > u64::MAX - MAX_ERRNO
+}
+
+fn write_pointer(out: &mut Writer<'_>, ptr: u64, mut spec: Spec) {
+    spec.base = 16;
+    spec.flags |= SMALL;
+    if spec.width < 0 {
+        spec.width = PTR_WIDTH;
+        spec.flags |= ZEROPAD;
+    }
+    write_number(out, ptr, spec);
 }
 
 fn next_str<'a>(args: &[PrintfArg<'a>], arg: &mut usize) -> Result<&'a [u8], u8> {
