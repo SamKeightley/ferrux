@@ -32,7 +32,7 @@ fn decompress_method_matches_linux_magic_table() {
 }
 
 #[test]
-fn decompress_uses_ported_decoders_and_leaves_lz4_unimplemented() {
+fn decompress_uses_ported_decoders() {
     let mut bzip2 = [0u32; 100_000];
     let mut lzma = [0u16; 8192];
     let mut xz = [0u8; 1];
@@ -87,14 +87,25 @@ fn decompress_uses_ported_decoders_and_leaves_lz4_unimplemented() {
     );
     assert_eq!(n, Ok(35));
     assert_eq!(&out[..35], b"hello lzo payload hello lzo payload");
-    assert_eq!(
-        decompress(
-            b"\x02\x21\x4c\x18",
-            &mut out,
-            &mut workspace(&mut bzip2, &mut lzma, &mut xz)
-        ),
-        Err(-2)
+
+    let plain = b"hello unlz4";
+    let mut packed = [0u8; 64];
+    let packed_len = crate::lz4::lz4_compress_default(
+        plain,
+        &mut packed[..crate::lz4::lz4_compress_bound(plain.len())],
     );
+    assert!(packed_len > 0);
+    let mut lz4 = [0u8; 80];
+    lz4[..4].copy_from_slice(&0x184C_2102u32.to_le_bytes());
+    lz4[4..8].copy_from_slice(&(packed_len as u32).to_le_bytes());
+    lz4[8..8 + packed_len].copy_from_slice(&packed[..packed_len]);
+    let n = decompress(
+        &lz4[..8 + packed_len],
+        &mut out,
+        &mut workspace(&mut bzip2, &mut lzma, &mut xz),
+    );
+    assert_eq!(n, Ok(plain.len()));
+    assert_eq!(&out[..plain.len()], plain);
     assert_eq!(
         decompress(
             b"plain",
