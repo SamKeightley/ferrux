@@ -282,6 +282,39 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_va_format() {
+    check(
+        b"hello 7",
+        b"%pV\0",
+        &[PrintfArg::Nested {
+            fmt: b"%s %d\0",
+            args: &[PrintfArg::Str(b"hello"), PrintfArg::Int(7)],
+        }],
+    );
+    check(
+        b"val=ff",
+        b"val=%pV\0",
+        &[PrintfArg::Nested {
+            fmt: b"%x\0",
+            args: &[PrintfArg::Int(0xff)],
+        }],
+    );
+    check(
+        b"hello 7",
+        b"%pV\0",
+        &[PrintfArg::Nested {
+            fmt: b"%pV\0",
+            args: &[PrintfArg::Nested {
+                fmt: b"%s %d\0",
+                args: &[PrintfArg::Str(b"hello"), PrintfArg::Int(7)],
+            }],
+        }],
+    );
+    check(b"(null)", b"%pV\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pV\0", &[PrintfArg::Ptr(0xab)]);
+}
+
+#[test]
 fn vsnprintf_matches_probed_strings() {
     check(b"hello", b"%pks\0", &[PrintfArg::Str(b"hello")]);
     check(b"hello", b"%pus\0", &[PrintfArg::Str(b"hello")]);
