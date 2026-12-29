@@ -282,6 +282,39 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_errptr_kunit() {
+    check(b"-1234", b"%pe\0", &[PrintfArg::Ptr((-1234i64) as u64)]);
+    let ptr = 0xffff_0123_4567_89ab;
+    let mut buf = [0u8; 64];
+    let n = vsnprintf(&mut buf, b"%pe\0", &[PrintfArg::Ptr(ptr)]).expect("format");
+    assert_eq!(n, 16);
+    assert_eq!(&buf[..8], b"00000000");
+    assert_ne!(&buf[..16], b"ffff0123456789ab");
+
+    check(
+        b"(-ENOTSOCK)",
+        b"(%pe)\0",
+        &[PrintfArg::Ptr((-88i64) as u64)],
+    );
+    check(b"(-EAGAIN)", b"(%pe)\0", &[PrintfArg::Ptr((-11i64) as u64)]);
+    check(
+        b"[-EIO    ]",
+        b"[%-8pe]\0",
+        &[PrintfArg::Ptr((-5i64) as u64)],
+    );
+    check(
+        b"[    -EIO]",
+        b"[%8pe]\0",
+        &[PrintfArg::Ptr((-5i64) as u64)],
+    );
+    check(
+        b"-EPROBE_DEFER",
+        b"%pe\0",
+        &[PrintfArg::Ptr((-517i64) as u64)],
+    );
+}
+
+#[test]
 fn vsnprintf_matches_flags_kunit() {
     let expect = page_flags_expect(0, 0, 0, 0, 0, 0, b"");
     check(expect_bytes(&expect), b"%pGp\0", &[PrintfArg::Int(0)]);
