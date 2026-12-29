@@ -74,7 +74,15 @@ pub fn zstd_get_error_code(code: usize) -> usize {
 
 /// Linux `ZSTD_decompress`.
 pub fn zstd_decompress(dst: &mut [u8], src: &[u8]) -> usize {
-    match decompress(dst, src) {
+    match decompress(dst, src, &[]) {
+        Ok(n) => n,
+        Err(err) => err,
+    }
+}
+
+/// Linux `ZSTD_decompress_usingDict`.
+pub fn zstd_decompress_using_dict(dst: &mut [u8], src: &[u8], dict: &[u8]) -> usize {
+    match decompress(dst, src, dict) {
         Ok(n) => n,
         Err(err) => err,
     }
@@ -90,13 +98,15 @@ const E_WINDOW: u32 = 16;
 const E_CORRUPT: u32 = 20;
 const E_CHECKSUM: u32 = 22;
 const E_LIT_HEADER: u32 = 24;
+const E_DICT_CORRUPT: u32 = 30;
 const E_DICT: u32 = 32;
+const DICT_MAGIC: u32 = 0xEC30_A437;
 const E_TABLELOG: u32 = 44;
 const E_MAXSYM: u32 = 48;
 const E_DST: u32 = 70;
 const E_SRC: u32 = 72;
 
-fn decompress(dst: &mut [u8], src: &[u8]) -> Result<usize, usize> {
+fn decompress(dst: &mut [u8], src: &[u8], dict: &[u8]) -> Result<usize, usize> {
     let mut in_pos = 0usize;
     let mut out_pos = 0usize;
     let mut frames = 0usize;
@@ -114,7 +124,7 @@ fn decompress(dst: &mut [u8], src: &[u8]) -> Result<usize, usize> {
             frames += 1;
             continue;
         }
-        out_pos += decompress_frame(dst, out_pos, src, &mut in_pos)?;
+        out_pos += decompress_frame(dst, out_pos, src, &mut in_pos, dict)?;
         frames += 1;
     }
     if in_pos != src.len() || frames == 0 {
@@ -282,13 +292,15 @@ fn decompress_frame(
     out_start: usize,
     src: &[u8],
     in_pos: &mut usize,
+    dict: &[u8],
 ) -> Result<usize, usize> {
     let header = parse_frame_header(src, *in_pos)?;
-    if header.dict_id != 0 {
+    let mut state = BlockState::new();
+    let dict_content = load_dictionary(dict, &mut state)?;
+    if header.dict_id != 0 && header.dict_id != dict_id(dict) {
         return Err(err(E_DICT));
     }
     *in_pos += header.header_size;
-    let mut state = BlockState::new();
     let mut out_pos = out_start;
     loop {
         if src.len().saturating_sub(*in_pos) < 3 {
@@ -347,8 +359,11 @@ fn decompress_frame(
                     out_start,
                     &mut out_pos,
                     block,
-                    block_max,
-                    header.window_size,
+                    BlockLimits {
+                        block_max,
+                        window_size: header.window_size,
+                        dict: dict_content,
+                    },
                     &mut state,
                 )?
             }
@@ -379,28 +394,35 @@ fn decompress_frame(
     Ok(produced)
 }
 
+struct BlockLimits<'a> {
+    block_max: usize,
+    window_size: usize,
+    dict: &'a [u8],
+}
+
 fn decompress_compressed_block(
     dst: &mut [u8],
     frame_start: usize,
     out_pos: &mut usize,
     block: &[u8],
-    block_max: usize,
-    window_size: usize,
+    limits: BlockLimits<'_>,
     state: &mut BlockState,
 ) -> Result<usize, usize> {
     if block.len() < 2 {
         return Err(err(E_CORRUPT));
     }
     let mut literals = [0u8; BLOCK_MAX];
-    let (lit_len, lit_used) = decode_literals(block, block_max, &mut literals, &mut state.huf)?;
+    let (lit_len, lit_used) =
+        decode_literals(block, limits.block_max, &mut literals, &mut state.huf)?;
     let seq = &block[lit_used..];
     let block_start = *out_pos;
     let mut sink = SeqSink {
         dst,
         frame_start,
         out_pos,
-        block_max,
-        window_size,
+        block_max: limits.block_max,
+        window_size: limits.window_size,
+        dict: limits.dict,
     };
     execute_sequences(&mut sink, &literals[..lit_len], seq, state)?;
     Ok(*out_pos - block_start)
@@ -523,6 +545,7 @@ struct SeqSink<'a> {
     out_pos: &'a mut usize,
     block_max: usize,
     window_size: usize,
+    dict: &'a [u8],
 }
 
 fn execute_sequences(
@@ -686,17 +709,120 @@ fn copy_match(
     sink.dst[out..out + lit_len].copy_from_slice(&literals[*lit_pos..*lit_pos + lit_len]);
     *sink.out_pos += lit_len;
     *lit_pos += lit_len;
-    if offset == 0 || offset > *sink.out_pos - sink.frame_start || offset > sink.window_size {
+    let produced = *sink.out_pos - sink.frame_start;
+    if offset == 0 || offset > produced + sink.dict.len() {
+        return Err(err(E_CORRUPT));
+    }
+    if sink.window_size != 0 && offset > sink.window_size && offset <= produced {
         return Err(err(E_CORRUPT));
     }
     let mut i = 0usize;
     while i < match_len {
         let pos = *sink.out_pos;
-        sink.dst[pos] = sink.dst[pos - offset];
+        let produced_now = pos - sink.frame_start;
+        let byte = if offset <= produced_now {
+            sink.dst[pos - offset]
+        } else {
+            let back = offset - produced_now;
+            sink.dict[sink.dict.len() - back]
+        };
+        sink.dst[pos] = byte;
         *sink.out_pos += 1;
         i += 1;
     }
     Ok(())
+}
+
+fn dict_id(dict: &[u8]) -> u32 {
+    if dict.len() < 8 {
+        return 0;
+    }
+    let magic = u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]);
+    if magic != DICT_MAGIC {
+        return 0;
+    }
+    u32::from_le_bytes([dict[4], dict[5], dict[6], dict[7]])
+}
+
+fn load_dictionary<'a>(dict: &'a [u8], state: &mut BlockState) -> Result<&'a [u8], usize> {
+    let formatted =
+        dict.len() >= 8 && u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]) == DICT_MAGIC;
+    if !formatted {
+        return Ok(dict);
+    }
+    if dict.len() <= 8 {
+        return Err(err(E_DICT_CORRUPT));
+    }
+    let mut cursor = 8usize;
+    cursor += huf_read_table(&dict[cursor..], &mut state.huf).map_err(|_| err(E_DICT_CORRUPT))?;
+    cursor += load_dict_fse(
+        &mut state.of,
+        &OF_BASE,
+        &OF_BITS,
+        MAX_OFF,
+        8,
+        &dict[cursor..],
+    )
+    .map_err(|_| err(E_DICT_CORRUPT))?;
+    cursor += load_dict_fse(
+        &mut state.ml,
+        &ML_BASE,
+        &ML_BITS,
+        MAX_ML,
+        9,
+        &dict[cursor..],
+    )
+    .map_err(|_| err(E_DICT_CORRUPT))?;
+    cursor += load_dict_fse(
+        &mut state.ll,
+        &LL_BASE,
+        &LL_BITS,
+        MAX_LL,
+        9,
+        &dict[cursor..],
+    )
+    .map_err(|_| err(E_DICT_CORRUPT))?;
+    if dict.len().saturating_sub(cursor) < 12 {
+        return Err(err(E_DICT_CORRUPT));
+    }
+    let content = &dict[cursor + 12..];
+    let mut i = 0usize;
+    while i < 3 {
+        let rep = u32::from_le_bytes([
+            dict[cursor],
+            dict[cursor + 1],
+            dict[cursor + 2],
+            dict[cursor + 3],
+        ]);
+        if rep == 0 || rep as usize > content.len() {
+            return Err(err(E_DICT_CORRUPT));
+        }
+        state.rep[i] = rep;
+        cursor += 4;
+        i += 1;
+    }
+    Ok(content)
+}
+
+fn load_dict_fse(
+    table: &mut SeqTable,
+    base: &[u32],
+    bits: &[u8],
+    max_symbol: usize,
+    max_log: u32,
+    src: &[u8],
+) -> Result<usize, usize> {
+    let mut norm = [0i16; MAX_SEQ + 1];
+    let mut max_sv = max_symbol;
+    let mut table_log = 0u32;
+    let used = fse_read_ncount(&mut norm, &mut max_sv, &mut table_log, src)
+        .map_err(|_| err(E_DICT_CORRUPT))?;
+    if table_log > max_log {
+        return Err(err(E_DICT_CORRUPT));
+    }
+    fill_seq_table(table, &norm[..=max_sv], table_log, base, bits)
+        .map_err(|_| err(E_DICT_CORRUPT))?;
+    Ok(used)
 }
 
 fn read_seq_count(seq: &[u8]) -> Result<(usize, usize), usize> {
@@ -1346,73 +1472,5 @@ fn highbit32(value: u32) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PLAIN1: &[u8] = b"The algorithm is zstd. The algorithm is zstd. The algorithm is zstd.";
-    const COMP1: &[u8] = b"\x28\xb5\x2f\xfd\x04\x50\xf5\x00\x00\xb8\x54\x68\x65\x20\x61\x6c\x67\x6f\x72\x69\x74\x68\x6d\x20\x69\x73\x20\x7a\x73\x74\x64\x2e\x20\x01\x00\x55\x73\x36\x01\x6b\xf4\x13\x35";
-    const PLAIN2: &[u8] = b"zstd, short for Zstandard, is a fast lossless compression algorithm, targeting real-time compression scenarios at zlib-level and better compression ratios. The zstd compression library provides in-memory compression and decompression functions.";
-    const COMP2: &[u8] = b"\x28\xb5\x2f\xfd\x04\x50\x75\x04\x00\x42\x4b\x1e\x17\x90\x81\x31\x00\xf2\x2f\xe4\x36\xc9\xef\x92\x88\x32\xc9\xf2\x24\x94\xd8\x68\x9a\x0f\x00\x0c\xc4\x31\x6f\x0d\x0c\x38\xac\x5c\x48\x03\xcd\x63\x67\xc0\xf3\xad\x4e\x90\xaa\x78\xa0\xa4\xc5\x99\xda\x2f\xb6\x24\x60\xe2\x79\x4b\xaa\xb6\x6b\x85\x0b\xc9\xc6\x04\x66\x86\xe2\xcc\xe2\x25\x3f\x4f\x09\xcd\xb8\x9d\xdb\xc1\x90\xa9\x11\xbc\x35\x44\x69\x2d\x9c\x64\x4f\x13\x31\x64\xcc\xfb\x4d\x95\x93\x86\x7f\x33\x7f\x1a\xef\xe9\x30\xf9\x67\xa1\x94\x0a\x69\x0f\x60\xcd\xc3\xab\x99\xdc\x42\xed\x97\x05\x00\x33\xc3\x15\x95\x3a\x06\xa0\x0e\x20\xa9\x0e\x82\xb9\x43\x45\x01\xaa\x6d\xda\x0d";
-    const FOUR: &[u8] = include_bytes!("zstd_four_stream.bin");
-
-    #[test]
-    fn zstd_decompress_matches_linux_testmgr_vectors() {
-        assert_eq!(PLAIN1.len(), 68);
-        assert_eq!(COMP1.len(), 43);
-        assert_eq!(PLAIN2.len(), 244);
-        assert_eq!(COMP2.len(), 155);
-        let mut out = [0u8; 256];
-        let n = zstd_decompress(&mut out, COMP1);
-        assert!(!zstd_is_error(n), "comp1 error {}", zstd_get_error_code(n));
-        assert_eq!(&out[..n], PLAIN1);
-        let n = zstd_decompress(&mut out, COMP2);
-        assert!(!zstd_is_error(n), "comp2 error {}", zstd_get_error_code(n));
-        assert_eq!(&out[..n], PLAIN2);
-    }
-
-    #[test]
-    fn zstd_decompress_four_stream_huffman_frame() {
-        let alphabet = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 32, 65, 66, 67, 90];
-        let mut state = 1u32;
-        let mut plain = [0u8; 8000];
-        for slot in &mut plain {
-            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            *slot = alphabet[((state >> 16) as usize) % alphabet.len()];
-        }
-        let mut out = [0u8; 8000];
-        let n = zstd_decompress(&mut out, FOUR);
-        assert!(!zstd_is_error(n), "four error {}", zstd_get_error_code(n));
-        assert_eq!(&out[..n], &plain);
-    }
-
-    #[test]
-    fn zstd_decompress_raw_rle_and_rejects_bad_input() {
-        let raw = b"\x28\xb5\x2f\xfd\x20\x04\x21\x00\x00zstd";
-        let mut out = [0u8; 16];
-        let n = zstd_decompress(&mut out, raw);
-        assert!(!zstd_is_error(n), "raw error {}", zstd_get_error_code(n));
-        assert_eq!(&out[..n], b"zstd");
-
-        let rle = b"\x28\xb5\x2f\xfd\x20\x03\x1b\x00\x00\x61";
-        let n = zstd_decompress(&mut out, rle);
-        assert!(!zstd_is_error(n), "rle error {}", zstd_get_error_code(n));
-        assert_eq!(&out[..n], b"aaa");
-
-        let bad = zstd_decompress(&mut out, b"not zstd");
-        assert!(zstd_is_error(bad));
-        assert_eq!(zstd_get_error_code(bad), 10);
-
-        let mut short = [0u8; 2];
-        let n = zstd_decompress(&mut short, COMP1);
-        assert!(zstd_is_error(n));
-        assert_eq!(zstd_get_error_code(n), 70);
-
-        let mut bad_sum = [0u8; 43];
-        bad_sum.copy_from_slice(COMP1);
-        bad_sum[42] ^= 0xff;
-        let mut wide = [0u8; 68];
-        let n = zstd_decompress(&mut wide, &bad_sum);
-        assert!(zstd_is_error(n));
-        assert_eq!(zstd_get_error_code(n), 22);
-    }
-}
+#[path = "zstd_tests.rs"]
+mod tests;
