@@ -178,6 +178,44 @@ fn vsnprintf_matches_null_and_error_pointers() {
 }
 
 #[test]
+fn vsnprintf_matches_ip6_kunit() {
+    let addr = [
+        0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00, 0x05, 0x00, 0x06, 0x00, 0x07, 0x00,
+        0x08,
+    ];
+    let single_zero = [
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x05, 0x00, 0x06, 0x00, 0x07, 0x00,
+        0x08,
+    ];
+    let mut sa = [0u8; 28];
+    sa[0] = 10;
+    sa[2] = 0x30;
+    sa[3] = 0x39;
+    sa[8..24].copy_from_slice(&addr);
+    check(
+        b"00010002000300040005000600070008|0001:0002:0003:0004:0005:0006:0007:0008",
+        b"%pi6|%pI6\0",
+        &[PrintfArg::Str(&addr), PrintfArg::Str(&addr)],
+    );
+    check(
+        b"00010002000300040005000600070008|0001:0002:0003:0004:0005:0006:0007:0008",
+        b"%piS|%pIS\0",
+        &[PrintfArg::Str(&sa), PrintfArg::Str(&sa)],
+    );
+    check(b"1:2:3:4:5:6:7:8", b"%pI6c\0", &[PrintfArg::Str(&addr)]);
+    check(
+        b"1:0:3:4:5:6:7:8",
+        b"%pI6c\0",
+        &[PrintfArg::Str(&single_zero)],
+    );
+    check(
+        b"[1:2:3:4:5:6:7:8]:12345",
+        b"%pISpc\0",
+        &[PrintfArg::Str(&sa)],
+    );
+}
+
+#[test]
 fn vsnprintf_matches_ip4_kunit() {
     let loopback = [127, 0, 0, 1];
     let sa_loopback = [2, 0, 0x30, 0x39, 127, 0, 0, 1];
