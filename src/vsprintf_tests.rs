@@ -282,6 +282,37 @@ fn expect_bytes(buf: &[u8; 128]) -> &[u8] {
 }
 
 #[test]
+fn vsnprintf_matches_device_node_string() {
+    let node = b"/foo/bar@0";
+    check(b"/foo/bar@0", b"%pOF\0", &[PrintfArg::Str(node)]);
+    check(b"/foo/bar@0", b"%pOFf\0", &[PrintfArg::Str(node)]);
+    check(b"bar", b"%pOFn\0", &[PrintfArg::Str(node)]);
+    check(b"bar@0", b"%pOFP\0", &[PrintfArg::Str(node)]);
+    check(
+        b"/foo/bar@0:10",
+        b"%pOFfp\0",
+        &[PrintfArg::Str(node), PrintfArg::Int(10)],
+    );
+    check(
+        b"/foo/bar@0:foo,device:--P-",
+        b"%pOFfcF\0",
+        &[
+            PrintfArg::Str(node),
+            PrintfArg::Str(b"foo,device"),
+            PrintfArg::Int(1 << 3),
+        ],
+    );
+    check(
+        b"\"foo,device\",\"bar\"",
+        b"%pOFC\0",
+        &[PrintfArg::Str(node), PrintfArg::Str(b"foo,device\0bar\0")],
+    );
+    check(b"(null)", b"%pOF\0", &[PrintfArg::Ptr(0)]);
+    check(b"(efault)", b"%pOF\0", &[PrintfArg::Ptr(0xab)]);
+    check(b"(%pO?)", b"%pO\0", &[PrintfArg::Str(node)]);
+}
+
+#[test]
 fn vsnprintf_matches_address_val() {
     check(
         b"0x0123456789abcdef",
