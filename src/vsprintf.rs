@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Kernel `vsnprintf` matching Linux `lib/vsprintf.c`.
 //!
-//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pA`.
+//! Formats `%%`, `%c`, `%s`, integers, `%p`, and pointer extensions including `%pF`.
 use crate::siphash::SiphashKey;
 use crate::string::{
     ESCAPE_ANY, ESCAPE_ANY_NP, ESCAPE_HEX, ESCAPE_NP, ESCAPE_NULL, ESCAPE_OCTAL, ESCAPE_SPACE,
@@ -428,13 +428,15 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && fmt[i] == b'x' {
                     i += 1;
                     write_pointer(&mut out, ptr, spec);
-                } else if i < fmt.len() && fmt[i].is_ascii_alphanumeric() {
-                    out.finish();
-                    return Err(fmt[i]);
-                } else if is_err_or_null(ptr) || NO_HASH_POINTERS.load(Ordering::Relaxed) {
-                    write_pointer(&mut out, ptr, spec);
                 } else {
-                    write_pointer(&mut out, hash_pointer(ptr), spec);
+                    while i < fmt.len() && fmt[i].is_ascii_alphanumeric() {
+                        i += 1;
+                    }
+                    if is_err_or_null(ptr) || NO_HASH_POINTERS.load(Ordering::Relaxed) {
+                        write_pointer(&mut out, ptr, spec);
+                    } else {
+                        write_pointer(&mut out, hash_pointer(ptr), spec);
+                    }
                 }
             }
             other => {
