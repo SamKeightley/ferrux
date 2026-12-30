@@ -1658,3 +1658,188 @@ impl<const ARP_CAP: usize, const RX_CAP: usize> TcpIpStack<ARP_CAP, RX_CAP> {
         hasher.write_u64(self.stats.dropped);
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn proof_eth_header_parse_encode_roundtrip() {
+        let buf: [u8; 20] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let Some(slice) = buf.get(..len) else {
+            return;
+        };
+
+        let res = EthHeader::parse(slice);
+        if len < ETH_HDR_LEN {
+            kani::assert(
+                res == Err(TcpIpError::Truncated),
+                "short Ethernet frame must return Truncated",
+            );
+            return;
+        }
+        if let Ok((hdr, payload)) = res {
+            kani::assert(
+                payload.len() == len.saturating_sub(ETH_HDR_LEN),
+                "payload length must equal input length minus ETH_HDR_LEN",
+            );
+            let mut out = [0u8; ETH_HDR_LEN];
+            let enc_res = hdr.encode(&mut out);
+            kani::assert(enc_res == Ok(ETH_HDR_LEN), "encode must write ETH_HDR_LEN bytes");
+            let reparsed = EthHeader::parse(&out);
+            kani::assert(
+                reparsed == Ok((hdr, [].as_slice())),
+                "re-parsing encoded Ethernet header must round-trip",
+            );
+        } else {
+            kani::assert(false, "full-length Ethernet frame must parse");
+        }
+    }
+
+    #[kani::proof]
+    fn proof_ipv4_header_parse_bounds_and_checksum() {
+        let buf: [u8; 32] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let Some(slice) = buf.get(..len) else {
+            return;
+        };
+
+        let res = Ipv4Header::parse(slice);
+        if len < IPV4_MIN_HDR_LEN {
+            kani::assert(
+                res == Err(TcpIpError::Truncated),
+                "short IPv4 buffer must return Truncated",
+            );
+            return;
+        }
+        if let Ok((hdr, payload)) = res {
+            let hlen = hdr.header_len();
+            let total = usize::from(hdr.total_len);
+            kani::assert(hdr.version == IPV4_VERSION, "parsed version must be IPv4");
+            kani::assert(hlen >= IPV4_MIN_HDR_LEN, "header len must be >= 20");
+            kani::assert(total <= len, "total_len must not exceed buffer length");
+            kani::assert(
+                hlen.saturating_add(payload.len()) == total,
+                "header + payload length must equal total_len",
+            );
+            if let Some(hdr_bytes) = slice.get(..hlen) {
+                kani::assert(
+                    internet_checksum(hdr_bytes) == 0,
+                    "parsed IPv4 header must have valid RFC 1071 checksum",
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn proof_arp_cache_insert_remove_invariants() {
+        let mut cache: ArpCache<3> = ArpCache::new();
+        let ips: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        let ops: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        let ticks: [u64; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        let mac = MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+
+        let mut i = 0usize;
+        while i < 4 {
+            let (Some(&ip_b), Some(&op), Some(&tick)) =
+                (ips.get(i), ops.get(i), ticks.get(i))
+            else {
+                break;
+            };
+            let ip = Ipv4Addr([10, 0, 0, ip_b & 3]);
+            match op % 3 {
+                0 => {
+                    let _ = cache.insert(ip, mac, LogicalTick(tick));
+                }
+                1 => {
+                    let _ = cache.remove(ip);
+                }
+                _ => {
+                    let _ = cache.prune_older_than(LogicalTick(tick));
+                }
+            }
+            kani::assert(cache.len() <= cache.capacity(), "cache len must not exceed capacity");
+            kani::assert(
+                cache.verify_invariants().is_ok(),
+                "cache invariants must hold after every operation",
+            );
+            i = i.saturating_add(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod kani_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn eth_header_parse_encode_roundtrip() {
+        let short = [0u8; 13];
+        assert_eq!(EthHeader::parse(&short), Err(TcpIpError::Truncated));
+
+        let hdr = EthHeader {
+            dst: MacAddr([0xff; 6]),
+            src: MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]),
+            ethertype: ETH_TYPE_IPV4,
+        };
+        let mut frame = [0u8; 20];
+        assert_eq!(hdr.encode(&mut frame), Ok(ETH_HDR_LEN));
+        let res = EthHeader::parse(&frame);
+        assert!(res.is_ok());
+        if let Ok((parsed, payload)) = res {
+            assert_eq!(parsed, hdr);
+            assert_eq!(payload.len(), 6);
+        }
+    }
+
+    #[test]
+    fn ipv4_header_parse_bounds_and_checksum() {
+        let short = [0u8; 19];
+        assert_eq!(Ipv4Header::parse(&short), Err(TcpIpError::Truncated));
+
+        let Ok(hdr) = Ipv4Header::new(
+            Ipv4Addr([10, 0, 0, 1]),
+            Ipv4Addr([10, 0, 0, 2]),
+            IP_PROTO_UDP,
+            8,
+            42,
+            64,
+        ) else {
+            return;
+        };
+        let mut pkt = [0u8; 28];
+        assert_eq!(hdr.encode(&mut pkt), Ok(IPV4_MIN_HDR_LEN));
+        if let Ok((parsed, payload)) = Ipv4Header::parse(&pkt) {
+            assert_eq!(parsed.version, IPV4_VERSION);
+            assert_eq!(parsed.header_len(), IPV4_MIN_HDR_LEN);
+            assert_eq!(payload.len(), 8);
+            if let Some(hdr_bytes) = pkt.get(..IPV4_MIN_HDR_LEN) {
+                assert_eq!(internet_checksum(hdr_bytes), 0);
+            }
+        }
+        // Corrupt checksum byte
+        if let Some(b) = pkt.get_mut(10) {
+            *b ^= 0xff;
+        }
+        assert_eq!(Ipv4Header::parse(&pkt), Err(TcpIpError::InvalidChecksum));
+    }
+
+    #[test]
+    fn arp_cache_eviction_and_invariants() {
+        let mut cache: ArpCache<3> = ArpCache::new();
+        let mac = MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        for i in 0u8..5 {
+            let ip = Ipv4Addr([10, 0, 0, i]);
+            assert!(cache.insert(ip, mac, LogicalTick(u64::from(i))).is_ok());
+            assert!(cache.len() <= cache.capacity());
+            assert_eq!(cache.verify_invariants(), Ok(()));
+        }
+        assert_eq!(cache.prune_older_than(LogicalTick(4)), 2);
+        assert_eq!(cache.verify_invariants(), Ok(()));
+        let _ = cache.remove(Ipv4Addr([10, 0, 0, 4]));
+        assert_eq!(cache.verify_invariants(), Ok(()));
+    }
+}
