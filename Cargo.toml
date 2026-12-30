@@ -33,6 +33,11 @@ members = [
     "crates/ferrux-hal-tcb",
     "crates/ferrux-kernel",
     "crates/ferrux-sim",
+    "crates/ferrux-timer",
+    "crates/ferrux-net",
+    "crates/ferrux-futex",
+    "crates/ferrux-epoll",
+    "crates/ferrux-proc",
 ]
 
 [workspace.package]
