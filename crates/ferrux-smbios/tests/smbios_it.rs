@@ -166,4 +166,3 @@ fn structure_iteration_string_lookup_and_truncation_rejection() {
     assert_eq!(bad_res, Err(Errno::Einval));
     assert_eq!(state_hash(&bad_table), Err(Errno::Einval));
 }
-EOF
