@@ -39,6 +39,11 @@ members = [
     "crates/ferrux-epoll",
     "crates/ferrux-proc",
     "crates/ferrux-drivers-virtio",
+    "crates/ferrux-initramfs",
+    "crates/ferrux-tcpip",
+    "crates/ferrux-ext2",
+    "crates/ferrux-tty",
+    "crates/ferrux-eventfd",
 ]
 
 [workspace.package]
