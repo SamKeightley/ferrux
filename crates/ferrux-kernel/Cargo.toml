@@ -13,6 +13,12 @@ ferrux-sched = { path = "../ferrux-sched" }
 ferrux-vfs = { path = "../ferrux-vfs" }
 ferrux-signal = { path = "../ferrux-signal" }
 ferrux-ipc = { path = "../ferrux-ipc" }
+ferrux-elf = { path = "../ferrux-elf" }
+ferrux-timer = { path = "../ferrux-timer" }
+ferrux-net = { path = "../ferrux-net" }
+ferrux-futex = { path = "../ferrux-futex" }
+ferrux-epoll = { path = "../ferrux-epoll" }
+ferrux-proc = { path = "../ferrux-proc" }
 
 [lints]
 workspace = true
