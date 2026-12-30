@@ -52,6 +52,15 @@ members = [
     "crates/ferrux-acpi",
     "crates/ferrux-shm",
     "crates/ferrux-procfs",
+    "crates/ferrux-csprng",
+    "crates/ferrux-cgroup",
+    "crates/ferrux-ns",
+    "crates/ferrux-seccomp",
+    "crates/ferrux-inotify",
+    "crates/ferrux-aio",
+    "crates/ferrux-sysfs",
+    "crates/ferrux-tmpfs",
+    "crates/ferrux-pty",
 ]
 
 [workspace.package]
