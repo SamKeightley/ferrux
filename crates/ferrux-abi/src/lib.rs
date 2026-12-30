@@ -754,6 +754,125 @@ impl EffectBatch {
     }
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn proof_whence_decode_bounds_and_panic_free() {
+        let raw: u32 = kani::any();
+        let res = Whence::decode(raw);
+        match raw {
+            0 => kani::assert(res == Ok(Whence::SeekSet), "0 must decode to SeekSet"),
+            1 => kani::assert(res == Ok(Whence::SeekCur), "1 must decode to SeekCur"),
+            2 => kani::assert(res == Ok(Whence::SeekEnd), "2 must decode to SeekEnd"),
+            3 => kani::assert(res == Ok(Whence::SeekData), "3 must decode to SeekData"),
+            4 => kani::assert(res == Ok(Whence::SeekHole), "4 must decode to SeekHole"),
+            _ => kani::assert(res == Err(Errno::Einval), "out-of-range whence must return Einval"),
+        }
+    }
+
+    #[kani::proof]
+    fn proof_clock_id_decode_bounds_and_panic_free() {
+        let raw: u32 = kani::any();
+        let res = ClockId::decode(raw);
+        match raw {
+            0 => kani::assert(res == Ok(ClockId::Realtime), "0 must decode to Realtime"),
+            1 => kani::assert(res == Ok(ClockId::Monotonic), "1 must decode to Monotonic"),
+            4 => kani::assert(res == Ok(ClockId::MonotonicRaw), "4 must decode to MonotonicRaw"),
+            5 => kani::assert(
+                res == Ok(ClockId::RealtimeCoarse),
+                "5 must decode to RealtimeCoarse",
+            ),
+            6 => kani::assert(
+                res == Ok(ClockId::MonotonicCoarse),
+                "6 must decode to MonotonicCoarse",
+            ),
+            7 => kani::assert(res == Ok(ClockId::Boottime), "7 must decode to Boottime"),
+            _ => kani::assert(res == Err(Errno::Einval), "invalid clockid must return Einval"),
+        }
+    }
+
+    #[kani::proof]
+    fn proof_decode_syscall_panic_free_and_bounds() {
+        let syscall_nr: u64 = kani::any();
+        let args: [u64; 6] = [
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+        ];
+        let res = decode_syscall(syscall_nr, args);
+
+        let is_known = matches!(
+            syscall_nr,
+            nr::SYS_READ
+                | nr::SYS_WRITE
+                | nr::SYS_CLOSE
+                | nr::SYS_LSEEK
+                | nr::SYS_MMAP
+                | nr::SYS_MUNMAP
+                | nr::SYS_BRK
+                | nr::SYS_SCHED_YIELD
+                | nr::SYS_GETPID
+                | nr::SYS_EXIT
+                | nr::SYS_UNAME
+                | nr::SYS_CLOCK_GETTIME
+                | nr::SYS_OPENAT
+        );
+
+        if !is_known {
+            kani::assert(res == Err(Errno::Enosys), "unknown syscall nr must return Enosys");
+            return;
+        }
+
+        if let Ok(req) = res {
+            match req {
+                SyscallReq::Read { fd, .. } => {
+                    kani::assert(u64::from(fd.0) == args[0], "SYS_READ fd must fit u32");
+                }
+                SyscallReq::Write { fd, data } => {
+                    kani::assert(u64::from(fd.0) == args[0], "SYS_WRITE fd must fit u32");
+                    kani::assert(data.is_empty(), "SYS_WRITE must not deref user pointer");
+                }
+                SyscallReq::Close { fd } => {
+                    kani::assert(u64::from(fd.0) == args[0], "SYS_CLOSE fd must fit u32");
+                }
+                SyscallReq::Lseek { fd, whence, .. } => {
+                    kani::assert(u64::from(fd.0) == args[0], "SYS_LSEEK fd must fit u32");
+                    kani::assert(args[2] <= 4, "SYS_LSEEK whence must be bounded");
+                    kani::assert(
+                        u32::try_from(args[2]).ok().and_then(|w| Whence::decode(w).ok())
+                            == Some(whence),
+                        "SYS_LSEEK whence must match Whence::decode",
+                    );
+                }
+                SyscallReq::MmapAnon { .. } => {
+                    kani::assert(args[2] <= 0x7, "SYS_MMAP prot bits must be bounded");
+                }
+                SyscallReq::ClockGetTime { clock } => {
+                    kani::assert(
+                        u32::try_from(args[0]).ok().and_then(|c| ClockId::decode(c).ok())
+                            == Some(clock),
+                        "SYS_CLOCK_GETTIME clock must match ClockId::decode",
+                    );
+                }
+                SyscallReq::OpenAt { path, .. } => {
+                    kani::assert(path.is_empty(), "SYS_OPENAT must not deref user pointer");
+                }
+                SyscallReq::Munmap { .. }
+                | SyscallReq::Brk { .. }
+                | SyscallReq::SchedYield
+                | SyscallReq::GetPid
+                | SyscallReq::Uname
+                | SyscallReq::Exit { .. } => {}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
