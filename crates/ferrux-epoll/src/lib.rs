@@ -810,3 +810,183 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn proof_epoll_flags_masks_and_readiness_invariants() {
+        let raw: u32 = kani::any();
+        let truncated = EpollFlags::from_bits_truncate(raw);
+        assert_eq!(truncated.bits() & !EpollFlags::ALL_MASK, 0);
+
+        match EpollFlags::from_bits(raw) {
+            Some(exact) => {
+                assert_eq!(exact.bits(), raw);
+                assert_eq!(exact.bits() & !EpollFlags::ALL_MASK, 0);
+            }
+            None => {
+                assert_ne!(raw & !EpollFlags::ALL_MASK, 0);
+            }
+        }
+
+        let readiness = truncated.readiness_bits();
+        assert_eq!(readiness.bits() & EpollFlags::MODIFIER_MASK, 0);
+
+        let effective = truncated.effective_interest();
+        assert_eq!(effective.bits() & EpollFlags::MODIFIER_MASK, 0);
+        assert!(effective.contains(EpollFlags::EPOLLERR));
+        assert!(effective.contains(EpollFlags::EPOLLHUP));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn proof_interest_slot_conservation_and_ordering() {
+        let mut ep = EpollInstance::new();
+        let fd1 = Fd(kani::any());
+        let fd2 = Fd(kani::any());
+        let raw1: u32 = kani::any();
+        let raw2: u32 = kani::any();
+        let data1: u64 = kani::any();
+        let data2: u64 = kani::any();
+
+        let ev1 = EpollEvent::new(EpollFlags::from_bits_truncate(raw1), data1);
+        let ev2 = EpollEvent::new(EpollFlags::from_bits_truncate(raw2), data2);
+
+        assert_eq!(ep.ctl_add(fd1, ev1), Ok(()));
+        assert_eq!(ep.len(), 1);
+        assert_eq!(ep.get(fd1), Some(ev1));
+        assert_eq!(ep.is_armed(fd1), Some(true));
+
+        let add2 = ep.ctl_add(fd2, ev2);
+        if fd2 == fd1 {
+            assert_eq!(add2, Err(Errno::Eexist));
+            assert_eq!(ep.len(), 1);
+        } else {
+            assert_eq!(add2, Ok(()));
+            assert_eq!(ep.len(), 2);
+            assert_eq!(ep.get(fd2), Some(ev2));
+        }
+
+        let mod_target = Fd(kani::any());
+        let mod_ev = EpollEvent::new(EpollFlags::from_bits_truncate(kani::any()), kani::any());
+        let mod_res = ep.ctl_mod(mod_target, mod_ev);
+        if mod_target == fd1 || mod_target == fd2 {
+            assert_eq!(mod_res, Ok(()));
+            assert_eq!(ep.get(mod_target), Some(mod_ev));
+            assert_eq!(ep.is_armed(mod_target), Some(true));
+        } else {
+            assert_eq!(mod_res, Err(Errno::Enoent));
+        }
+
+        let len_before_del = ep.len();
+        let del_target = Fd(kani::any());
+        let del_res = ep.ctl_del(del_target);
+        if del_target == fd1 || del_target == fd2 {
+            assert_eq!(del_res, Ok(()));
+            assert_eq!(ep.len().saturating_add(1), len_before_del);
+            assert_eq!(ep.get(del_target), None);
+            assert_eq!(ep.ctl_del(del_target), Err(Errno::Enoent));
+        } else {
+            assert_eq!(del_res, Err(Errno::Enoent));
+            assert_eq!(ep.len(), len_before_del);
+        }
+
+        assert!(ep.len() <= ep.capacity());
+        assert!(ep.verify_invariants().is_ok());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn proof_poll_ready_bounds_edge_and_oneshot_invariants() {
+        let mut ep = EpollInstance::new();
+        let fd1 = Fd(kani::any());
+        let fd2 = Fd(kani::any());
+        kani::assume(fd1 != fd2);
+
+        let flags1 = EpollFlags::from_bits_truncate(kani::any());
+        let flags2 = EpollFlags::from_bits_truncate(kani::any());
+        assert_eq!(ep.ctl_add(fd1, EpollEvent::new(flags1, u64::from(fd1.0))), Ok(()));
+        assert_eq!(ep.ctl_add(fd2, EpollEvent::new(flags2, u64::from(fd2.0))), Ok(()));
+
+        let ready1 = EpollFlags::from_bits_truncate(kani::any());
+        let ready2 = EpollFlags::from_bits_truncate(kani::any());
+        let mut out = [EpollEvent::empty(); 2];
+        let n1 = ep.poll_ready(
+            |fd| if fd == fd1 { ready1 } else { ready2 },
+            &mut out,
+        );
+
+        assert!(n1 <= out.len().min(ep.len()));
+        for idx in 0..n1 {
+            if let Some(ev) = out.get(idx) {
+                assert_eq!(ev.events.bits() & EpollFlags::MODIFIER_MASK, 0);
+            }
+        }
+        if n1 == 2
+            && let (Some(first), Some(second)) = (out.first(), out.get(1))
+        {
+            assert!(first.data < second.data);
+        }
+
+        // Verify oneshot disarm invariant when reported on first poll.
+        if flags1.is_oneshot() {
+            let reported1 = (n1 >= 1 && out.first().is_some_and(|e| e.data == u64::from(fd1.0)))
+                || (n1 >= 2 && out.get(1).is_some_and(|e| e.data == u64::from(fd1.0)));
+            if reported1 {
+                assert_eq!(ep.is_armed(fd1), Some(false));
+            }
+        }
+
+        // A second poll with identical readiness must never re-fire an edge-triggered fd.
+        let mut out2 = [EpollEvent::empty(); 2];
+        let n2 = ep.poll_ready(
+            |fd| if fd == fd1 { ready1 } else { ready2 },
+            &mut out2,
+        );
+        assert!(n2 <= out2.len().min(ep.len()));
+        if flags1.is_edge_triggered() && flags2.is_edge_triggered() && n1 == 2 {
+            assert_eq!(n2, 0);
+        }
+
+        assert!(ep.verify_invariants().is_ok());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn proof_epoll_table_generational_handle_invariants() {
+        let mut table = EpollTable::new();
+        let Ok(id1) = table.create() else {
+            return;
+        };
+        assert_eq!(table.len(), 1);
+        assert!(table.get(id1).is_some());
+
+        let fd = Fd(kani::any());
+        let ev = EpollEvent::new(EpollFlags::from_bits_truncate(kani::any()), kani::any());
+        assert_eq!(table.ctl_add(id1, fd, ev), Ok(()));
+        assert!(table.verify_invariants().is_ok());
+
+        // Removing invalidates the handle and returns the slot to the table.
+        assert!(table.remove(id1).is_some());
+        assert_eq!(table.len(), 0);
+        assert!(table.get(id1).is_none());
+        assert_eq!(table.ctl_add(id1, fd, ev), Err(Errno::Ebadf));
+        assert_eq!(table.ctl_mod(id1, fd, ev), Err(Errno::Ebadf));
+        assert_eq!(table.ctl_del(id1, fd), Err(Errno::Ebadf));
+
+        // Reallocating reuses the slot with a strictly bumped generation.
+        let Ok(id2) = table.create() else {
+            return;
+        };
+        assert_eq!(table.len(), 1);
+        assert_eq!(id1.index(), id2.index());
+        assert_ne!(id1.generation(), id2.generation());
+        assert!(table.get(id1).is_none());
+        assert!(table.get(id2).is_some());
+        assert_eq!(table.ctl_add(id1, fd, ev), Err(Errno::Ebadf));
+        assert_eq!(table.ctl_add(id2, fd, ev), Ok(()));
+        assert!(table.verify_invariants().is_ok());
+    }
+}
