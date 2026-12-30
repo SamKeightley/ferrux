@@ -4,10 +4,13 @@
 
 //! Safe slice-based static ELF64 loader and validator matching `fs/binfmt_elf.c` rules.
 //!
-//! Parses ELF64 little-endian `x86_64` executables without raw pointer casts or `unsafe`.
+//! Parses ELF64 little-endian executables without raw pointer casts or `unsafe`.
+//! [`parse_elf64`] enforces `EM_X86_64`, while [`parse_elf64_for_arch`] accepts
+//! [`ElfArch::X86_64`], [`ElfArch::AArch64`], and [`ElfArch::RiscV64`].
 //! Rejects malformed headers, unsupported architectures, overflowing or overlapping `PT_LOAD`
 //! segments, misaligned segments, W^X violations, and entry points outside executable segments
-//! with [`Errno::Enoexec`].
+//! with [`Errno::Enoexec`]. Extracts metadata for `PT_TLS`, `PT_INTERP`, `PT_PHDR`, and
+//! `PT_GNU_STACK`, and provides `no_std` auxiliary vector (`AT_*`) builder types.
 
 use ferrux_types::{Errno, PAGE_SIZE, VirtAddr};
 
@@ -23,14 +26,57 @@ pub const ET_EXEC: u16 = 2;
 pub const ET_DYN: u16 = 3;
 /// `EM_X86_64`.
 pub const EM_X86_64: u16 = 62;
+/// `EM_AARCH64`.
+pub const EM_AARCH64: u16 = 183;
+/// `EM_RISCV`.
+pub const EM_RISCV: u16 = 243;
 /// `PT_LOAD` loadable program segment.
 pub const PT_LOAD: u32 = 1;
+/// `PT_INTERP` program interpreter path segment.
+pub const PT_INTERP: u32 = 3;
+/// `PT_PHDR` program header table location segment.
+pub const PT_PHDR: u32 = 6;
+/// `PT_TLS` thread-local storage template segment.
+pub const PT_TLS: u32 = 7;
+/// `PT_GNU_STACK` stack protection flags segment.
+pub const PT_GNU_STACK: u32 = 0x6474_e551;
 /// `PF_X` executable segment flag.
 pub const PF_X: u32 = 0x1;
 /// `PF_W` writable segment flag.
 pub const PF_W: u32 = 0x2;
 /// `PF_R` readable segment flag.
 pub const PF_R: u32 = 0x4;
+
+/// `AT_NULL` end of auxiliary vector.
+pub const AT_NULL: u64 = 0;
+/// `AT_PHDR` virtual address of program headers for the executable.
+pub const AT_PHDR: u64 = 3;
+/// `AT_PHENT` size of one program header entry.
+pub const AT_PHENT: u64 = 4;
+/// `AT_PHNUM` number of program headers.
+pub const AT_PHNUM: u64 = 5;
+/// `AT_PAGESZ` system page size in bytes.
+pub const AT_PAGESZ: u64 = 6;
+/// `AT_BASE` base address of the interpreter (0 if static).
+pub const AT_BASE: u64 = 7;
+/// `AT_FLAGS` architecture flags.
+pub const AT_FLAGS: u64 = 8;
+/// `AT_ENTRY` entry point of the executable.
+pub const AT_ENTRY: u64 = 9;
+/// `AT_UID` real user ID.
+pub const AT_UID: u64 = 11;
+/// `AT_EUID` effective user ID.
+pub const AT_EUID: u64 = 12;
+/// `AT_GID` real group ID.
+pub const AT_GID: u64 = 13;
+/// `AT_EGID` effective group ID.
+pub const AT_EGID: u64 = 14;
+/// `AT_SECURE` secure mode boolean (0 or 1).
+pub const AT_SECURE: u64 = 23;
+/// `AT_RANDOM` address of 16 random bytes.
+pub const AT_RANDOM: u64 = 25;
+/// `AT_EXECFN` address of the executable filename string.
+pub const AT_EXECFN: u64 = 31;
 
 /// Size of an ELF64 file header (`Elf64_Ehdr`) in bytes.
 pub const ELF64_HEADER_SIZE: usize = 64;
@@ -40,6 +86,39 @@ pub const ELF64_PHDR_MIN_SIZE: usize = 56;
 pub const MAX_LOAD_SEGMENTS: usize = 8;
 /// Maximum permitted `p_memsz` for a single `PT_LOAD` segment (256 MiB).
 pub const MAX_SEGMENT_MEMSZ: u64 = PAGE_SIZE.saturating_mul(65_536);
+/// Maximum number of entries (including terminating `AT_NULL`) in an [`AuxvBuilder`].
+pub const MAX_AUXV_ENTRIES: usize = 32;
+
+/// Supported ELF64 target instruction set architectures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ElfArch {
+    X86_64,
+    AArch64,
+    RiscV64,
+}
+
+impl ElfArch {
+    /// Returns the ELF `e_machine` value corresponding to this architecture.
+    #[must_use]
+    pub const fn to_e_machine(self) -> u16 {
+        match self {
+            Self::X86_64 => EM_X86_64,
+            Self::AArch64 => EM_AARCH64,
+            Self::RiscV64 => EM_RISCV,
+        }
+    }
+
+    /// Decodes an ELF `e_machine` value into a supported [`ElfArch`].
+    #[must_use]
+    pub const fn from_e_machine(e_machine: u16) -> Option<Self> {
+        match e_machine {
+            EM_X86_64 => Some(Self::X86_64),
+            EM_AARCH64 => Some(Self::AArch64),
+            EM_RISCV => Some(Self::RiscV64),
+            _ => None,
+        }
+    }
+}
 
 /// Memory protection flags decoded from an ELF64 program header (`p_flags`).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -106,12 +185,262 @@ impl LoadSegment {
     }
 }
 
+/// Metadata extracted from a `PT_TLS` program header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TlsSegment {
+    pub vaddr: VirtAddr,
+    pub file_offset: usize,
+    pub filesz: usize,
+    pub memsz: u64,
+    pub align: u64,
+}
+
+impl TlsSegment {
+    /// Returns the exclusive virtual end address (`vaddr + memsz`), or `None` on overflow.
+    #[must_use]
+    pub const fn end_vaddr(self) -> Option<VirtAddr> {
+        self.vaddr.checked_add(self.memsz)
+    }
+}
+
+/// Metadata extracted from a `PT_INTERP` program header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InterpSegment {
+    pub file_offset: usize,
+    pub filesz: usize,
+}
+
+impl InterpSegment {
+    /// Returns the raw interpreter bytes (including the trailing NUL) from `image_bytes`.
+    pub fn as_bytes(self, image_bytes: &[u8]) -> Result<&[u8], Errno> {
+        let end = self.file_offset.checked_add(self.filesz).ok_or(Errno::Enoexec)?;
+        image_bytes.get(self.file_offset..end).ok_or(Errno::Enoexec)
+    }
+
+    /// Returns the interpreter path bytes with the trailing NUL removed.
+    pub fn as_path_bytes(self, image_bytes: &[u8]) -> Result<&[u8], Errno> {
+        let raw = self.as_bytes(image_bytes)?;
+        match raw.strip_suffix(&[0]) {
+            Some(path) => Ok(path),
+            None => Err(Errno::Enoexec),
+        }
+    }
+}
+
+/// Metadata extracted from a `PT_PHDR` program header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhdrSegment {
+    pub vaddr: VirtAddr,
+    pub file_offset: usize,
+    pub filesz: usize,
+    pub memsz: u64,
+    pub align: u64,
+}
+
+impl PhdrSegment {
+    /// Returns the exclusive virtual end address (`vaddr + memsz`), or `None` on overflow.
+    #[must_use]
+    pub const fn end_vaddr(self) -> Option<VirtAddr> {
+        self.vaddr.checked_add(self.memsz)
+    }
+}
+
+/// Metadata extracted from a `PT_GNU_STACK` program header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GnuStackSegment {
+    pub prot: ProtFlags,
+}
+
+impl GnuStackSegment {
+    /// Returns `true` if `PT_GNU_STACK` requests an executable stack (`PF_X`).
+    #[must_use]
+    pub const fn is_executable(self) -> bool {
+        self.prot.exec
+    }
+}
+
+/// Single Linux ELF auxiliary vector (`Elf64_auxv_t`) entry.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AuxvEntry {
+    pub key: u64,
+    pub val: u64,
+}
+
+impl AuxvEntry {
+    /// Creates a new auxiliary vector entry.
+    #[must_use]
+    pub const fn new(key: u64, val: u64) -> Self {
+        Self { key, val }
+    }
+
+    /// Returns the terminating `AT_NULL` entry.
+    #[must_use]
+    pub const fn null() -> Self {
+        Self { key: AT_NULL, val: 0 }
+    }
+}
+
+/// Runtime parameters supplied when building an auxiliary vector for an [`Elf64Image`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuxvContext {
+    pub load_bias: u64,
+    pub interp_base: Option<VirtAddr>,
+    pub page_size: u64,
+    pub random_addr: Option<VirtAddr>,
+    pub execfn_addr: Option<VirtAddr>,
+    pub uid: u64,
+    pub euid: u64,
+    pub gid: u64,
+    pub egid: u64,
+    pub secure: bool,
+}
+
+impl Default for AuxvContext {
+    fn default() -> Self {
+        Self {
+            load_bias: 0,
+            interp_base: None,
+            page_size: PAGE_SIZE,
+            random_addr: None,
+            execfn_addr: None,
+            uid: 0,
+            euid: 0,
+            gid: 0,
+            egid: 0,
+            secure: false,
+        }
+    }
+}
+
+/// Fixed-capacity, `no_std` builder for deterministic ELF64 auxiliary vectors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuxvBuilder {
+    entries: [AuxvEntry; MAX_AUXV_ENTRIES],
+    len: usize,
+}
+
+impl Default for AuxvBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AuxvBuilder {
+    /// Creates an empty [`AuxvBuilder`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [AuxvEntry::null(); MAX_AUXV_ENTRIES],
+            len: 0,
+        }
+    }
+
+    /// Appends an entry, reserving one slot for the terminating `AT_NULL` entry.
+    pub fn push(&mut self, key: u64, val: u64) -> Result<&mut Self, Errno> {
+        let limit = if key == AT_NULL {
+            MAX_AUXV_ENTRIES
+        } else {
+            MAX_AUXV_ENTRIES.saturating_sub(1)
+        };
+        if self.len >= limit {
+            return Err(Errno::E2big);
+        }
+        let slot = self.entries.get_mut(self.len).ok_or(Errno::E2big)?;
+        *slot = AuxvEntry::new(key, val);
+        self.len = self.len.saturating_add(1);
+        Ok(self)
+    }
+
+    /// Appends the terminating `AT_NULL` entry if not already present.
+    pub fn finish(mut self) -> Result<Self, Errno> {
+        let already_terminated = self
+            .len
+            .checked_sub(1)
+            .and_then(|idx| self.entries.get(idx))
+            .is_some_and(|entry| entry.key == AT_NULL);
+        if !already_terminated {
+            self.push(AT_NULL, 0)?;
+        }
+        Ok(self)
+    }
+
+    /// Returns the populated auxiliary vector entries in order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[AuxvEntry] {
+        self.entries.get(..self.len).unwrap_or(&[])
+    }
+
+    /// Returns the number of populated entries.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns `true` if no entries have been added.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Looks up the first entry matching `key`.
+    #[must_use]
+    pub fn get(&self, key: u64) -> Option<u64> {
+        self.as_slice()
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.val)
+    }
+
+    /// Builds a standard Linux auxiliary vector for `image` using `ctx`.
+    pub fn from_image(image: &Elf64Image, ctx: &AuxvContext) -> Result<Self, Errno> {
+        let phdr_vaddr = image.phdr_vaddr(ctx.load_bias).map_or(0, |addr| addr.0);
+        let entry_vaddr = image
+            .entry
+            .checked_add(ctx.load_bias)
+            .ok_or(Errno::Eoverflow)?
+            .0;
+        let base = ctx.interp_base.map_or(0, |addr| addr.0);
+        let phent = u64::try_from(image.phdr_entry_size).map_err(|_| Errno::Eoverflow)?;
+        let phnum = u64::try_from(image.phdr_count).map_err(|_| Errno::Eoverflow)?;
+
+        let mut builder = Self::new();
+        builder.push(AT_PHDR, phdr_vaddr)?;
+        builder.push(AT_PHENT, phent)?;
+        builder.push(AT_PHNUM, phnum)?;
+        builder.push(AT_PAGESZ, ctx.page_size)?;
+        builder.push(AT_BASE, base)?;
+        builder.push(AT_FLAGS, 0)?;
+        builder.push(AT_ENTRY, entry_vaddr)?;
+        builder.push(AT_UID, ctx.uid)?;
+        builder.push(AT_EUID, ctx.euid)?;
+        builder.push(AT_GID, ctx.gid)?;
+        builder.push(AT_EGID, ctx.egid)?;
+        builder.push(AT_SECURE, u64::from(ctx.secure))?;
+        if let Some(random_addr) = ctx.random_addr {
+            builder.push(AT_RANDOM, random_addr.0)?;
+        }
+        if let Some(execfn_addr) = ctx.execfn_addr {
+            builder.push(AT_EXECFN, execfn_addr.0)?;
+        }
+        builder.finish()
+    }
+}
+
 /// Validated static ELF64 image ready to be mapped into an address space.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Elf64Image {
+    pub arch: ElfArch,
+    pub elf_type: u16,
     pub entry: VirtAddr,
+    pub phdr_offset: usize,
+    pub phdr_entry_size: usize,
+    pub phdr_count: usize,
     pub segments: [Option<LoadSegment>; MAX_LOAD_SEGMENTS],
     pub segment_count: usize,
+    pub tls: Option<TlsSegment>,
+    pub interp: Option<InterpSegment>,
+    pub phdr: Option<PhdrSegment>,
+    pub gnu_stack: Option<GnuStackSegment>,
 }
 
 impl Elf64Image {
@@ -131,6 +460,38 @@ impl Elf64Image {
     pub fn entry_is_executable(&self) -> bool {
         self.iter_segments()
             .any(|seg| seg.prot.exec && seg.contains_vaddr(self.entry))
+    }
+
+    /// Returns `true` if `PT_GNU_STACK` explicitly requests an executable stack.
+    #[must_use]
+    pub fn has_executable_stack(&self) -> bool {
+        self.gnu_stack.is_some_and(GnuStackSegment::is_executable)
+    }
+
+    /// Computes the virtual address of the program header table using `load_bias`.
+    ///
+    /// Uses `PT_PHDR` when present; otherwise falls back to locating the `PT_LOAD`
+    /// segment that covers the file offset range of the program header table.
+    #[must_use]
+    pub fn phdr_vaddr(&self, load_bias: u64) -> Option<VirtAddr> {
+        if let Some(phdr) = self.phdr {
+            return phdr.vaddr.checked_add(load_bias);
+        }
+        let pht_size = self.phdr_entry_size.checked_mul(self.phdr_count)?;
+        let pht_end = self.phdr_offset.checked_add(pht_size)?;
+        for seg in self.iter_segments() {
+            let seg_file_end = seg.file_offset.checked_add(seg.filesz)?;
+            if self.phdr_offset >= seg.file_offset && pht_end <= seg_file_end {
+                let delta = u64::try_from(self.phdr_offset.checked_sub(seg.file_offset)?).ok()?;
+                return seg.vaddr.checked_add(delta)?.checked_add(load_bias);
+            }
+        }
+        None
+    }
+
+    /// Constructs a standard Linux auxiliary vector for this image.
+    pub fn build_auxv(&self, ctx: &AuxvContext) -> Result<AuxvBuilder, Errno> {
+        AuxvBuilder::from_image(self, ctx)
     }
 }
 
@@ -175,6 +536,139 @@ fn check_segment_alignment(vaddr: VirtAddr, p_offset: u64, p_align: u64) -> Resu
     Ok(())
 }
 
+struct RawPhdr {
+    p_type: u32,
+    p_flags: u32,
+    p_offset_u64: u64,
+    p_offset: usize,
+    p_vaddr: u64,
+    p_filesz_u64: u64,
+    p_filesz: usize,
+    p_memsz: u64,
+    p_align: u64,
+}
+
+fn read_phdr(bytes: &[u8], off: usize) -> Result<RawPhdr, Errno> {
+    let p_type = read_u32_le(bytes, off)?;
+    let p_flags = read_u32_le(bytes, off.checked_add(4).ok_or(Errno::Enoexec)?)?;
+    let p_offset_u64 = read_u64_le(bytes, off.checked_add(8).ok_or(Errno::Enoexec)?)?;
+    let p_offset = usize::try_from(p_offset_u64).map_err(|_| Errno::Enoexec)?;
+    let p_vaddr = read_u64_le(bytes, off.checked_add(16).ok_or(Errno::Enoexec)?)?;
+    let p_filesz_u64 = read_u64_le(bytes, off.checked_add(32).ok_or(Errno::Enoexec)?)?;
+    let p_filesz = usize::try_from(p_filesz_u64).map_err(|_| Errno::Enoexec)?;
+    let p_memsz = read_u64_le(bytes, off.checked_add(40).ok_or(Errno::Enoexec)?)?;
+    let p_align = read_u64_le(bytes, off.checked_add(48).ok_or(Errno::Enoexec)?)?;
+    Ok(RawPhdr {
+        p_type,
+        p_flags,
+        p_offset_u64,
+        p_offset,
+        p_vaddr,
+        p_filesz_u64,
+        p_filesz,
+        p_memsz,
+        p_align,
+    })
+}
+
+fn parse_load_segment(bytes: &[u8], raw: &RawPhdr) -> Result<LoadSegment, Errno> {
+    if raw.p_filesz_u64 > raw.p_memsz || raw.p_memsz == 0 {
+        return Err(Errno::Enoexec);
+    }
+    if raw.p_memsz > MAX_SEGMENT_MEMSZ {
+        return Err(Errno::Enoexec);
+    }
+
+    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    if file_end > bytes.len() {
+        return Err(Errno::Enoexec);
+    }
+
+    let vaddr = VirtAddr(raw.p_vaddr);
+    if vaddr.checked_add(raw.p_memsz).is_none() {
+        return Err(Errno::Enoexec);
+    }
+
+    check_segment_alignment(vaddr, raw.p_offset_u64, raw.p_align)?;
+
+    let prot = ProtFlags::from_elf_flags(raw.p_flags);
+    if prot.is_wx() {
+        return Err(Errno::Enoexec);
+    }
+
+    Ok(LoadSegment {
+        vaddr,
+        memsz: raw.p_memsz,
+        file_offset: raw.p_offset,
+        filesz: raw.p_filesz,
+        align: raw.p_align,
+        prot,
+    })
+}
+
+fn parse_tls_segment(bytes: &[u8], raw: &RawPhdr) -> Result<TlsSegment, Errno> {
+    if raw.p_filesz_u64 > raw.p_memsz {
+        return Err(Errno::Enoexec);
+    }
+    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    if file_end > bytes.len() {
+        return Err(Errno::Enoexec);
+    }
+    let vaddr = VirtAddr(raw.p_vaddr);
+    if vaddr.checked_add(raw.p_memsz).is_none() {
+        return Err(Errno::Enoexec);
+    }
+    if raw.p_align != 0 && !raw.p_align.is_power_of_two() {
+        return Err(Errno::Enoexec);
+    }
+    Ok(TlsSegment {
+        vaddr,
+        file_offset: raw.p_offset,
+        filesz: raw.p_filesz,
+        memsz: raw.p_memsz,
+        align: raw.p_align,
+    })
+}
+
+fn parse_interp_segment(bytes: &[u8], raw: &RawPhdr) -> Result<InterpSegment, Errno> {
+    if raw.p_filesz == 0 {
+        return Err(Errno::Enoexec);
+    }
+    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    let interp_bytes = bytes.get(raw.p_offset..file_end).ok_or(Errno::Enoexec)?;
+    if interp_bytes.last() != Some(&0) {
+        return Err(Errno::Enoexec);
+    }
+    Ok(InterpSegment {
+        file_offset: raw.p_offset,
+        filesz: raw.p_filesz,
+    })
+}
+
+fn parse_phdr_segment(bytes: &[u8], raw: &RawPhdr) -> Result<PhdrSegment, Errno> {
+    if raw.p_filesz_u64 > raw.p_memsz {
+        return Err(Errno::Enoexec);
+    }
+    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    if file_end > bytes.len() {
+        return Err(Errno::Enoexec);
+    }
+    let vaddr = VirtAddr(raw.p_vaddr);
+    if vaddr.checked_add(raw.p_memsz).is_none() {
+        return Err(Errno::Enoexec);
+    }
+    if raw.p_align != 0 && !raw.p_align.is_power_of_two() {
+        return Err(Errno::Enoexec);
+    }
+    Ok(PhdrSegment {
+        vaddr,
+        file_offset: raw.p_offset,
+        filesz: raw.p_filesz,
+        memsz: raw.p_memsz,
+        align: raw.p_align,
+    })
+}
+
 /// Parse and validate a static little-endian `x86_64` ELF64 binary.
 ///
 /// Enforces:
@@ -187,7 +681,16 @@ fn check_segment_alignment(vaddr: VirtAddr, p_offset: u64, p_align: u64) -> Resu
 /// - Non-overlapping virtual address ranges across `PT_LOAD` segments
 /// - Strict W^X rejection (`PF_W | PF_X` is rejected)
 /// - Entry point contained within an executable `PT_LOAD` segment
+/// - Metadata extraction for `PT_TLS`, `PT_INTERP`, `PT_PHDR`, and `PT_GNU_STACK`
 pub fn parse_elf64(bytes: &[u8]) -> Result<Elf64Image, Errno> {
+    parse_elf64_for_arch(bytes, ElfArch::X86_64)
+}
+
+/// Parse and validate a little-endian ELF64 binary for the specified [`ElfArch`].
+///
+/// Applies the same bounds, alignment, overlap, W^X, and entry-point checks as
+/// [`parse_elf64`], while matching `e_machine` against `expected_arch`.
+pub fn parse_elf64_for_arch(bytes: &[u8], expected_arch: ElfArch) -> Result<Elf64Image, Errno> {
     if bytes.len() < ELF64_HEADER_SIZE {
         return Err(Errno::Enoexec);
     }
@@ -203,7 +706,7 @@ pub fn parse_elf64(bytes: &[u8]) -> Result<Elf64Image, Errno> {
         return Err(Errno::Enoexec);
     }
     let e_machine = read_u16_le(bytes, 18)?;
-    if e_machine != EM_X86_64 {
+    if e_machine != expected_arch.to_e_machine() {
         return Err(Errno::Enoexec);
     }
 
@@ -224,71 +727,61 @@ pub fn parse_elf64(bytes: &[u8]) -> Result<Elf64Image, Errno> {
 
     let mut segments: [Option<LoadSegment>; MAX_LOAD_SEGMENTS] = [None; MAX_LOAD_SEGMENTS];
     let mut segment_count = 0usize;
+    let mut tls: Option<TlsSegment> = None;
+    let mut interp: Option<InterpSegment> = None;
+    let mut phdr: Option<PhdrSegment> = None;
+    let mut gnu_stack: Option<GnuStackSegment> = None;
 
     for idx in 0..e_phnum {
         let off = idx
             .checked_mul(e_phentsize)
             .and_then(|o| e_phoff.checked_add(o))
             .ok_or(Errno::Enoexec)?;
-        let p_type = read_u32_le(bytes, off)?;
-        if p_type != PT_LOAD {
-            continue;
-        }
-        if segment_count >= MAX_LOAD_SEGMENTS {
-            return Err(Errno::Enoexec);
-        }
+        let raw = read_phdr(bytes, off)?;
 
-        let p_flags = read_u32_le(bytes, off.checked_add(4).ok_or(Errno::Enoexec)?)?;
-        let p_offset_u64 = read_u64_le(bytes, off.checked_add(8).ok_or(Errno::Enoexec)?)?;
-        let p_offset = usize::try_from(p_offset_u64).map_err(|_| Errno::Enoexec)?;
-        let p_vaddr = read_u64_le(bytes, off.checked_add(16).ok_or(Errno::Enoexec)?)?;
-        let p_filesz_u64 = read_u64_le(bytes, off.checked_add(32).ok_or(Errno::Enoexec)?)?;
-        let p_memsz = read_u64_le(bytes, off.checked_add(40).ok_or(Errno::Enoexec)?)?;
-        let p_align = read_u64_le(bytes, off.checked_add(48).ok_or(Errno::Enoexec)?)?;
-
-        if p_filesz_u64 > p_memsz || p_memsz == 0 {
-            return Err(Errno::Enoexec);
-        }
-        if p_memsz > MAX_SEGMENT_MEMSZ {
-            return Err(Errno::Enoexec);
-        }
-
-        let p_filesz = usize::try_from(p_filesz_u64).map_err(|_| Errno::Enoexec)?;
-        let file_end = p_offset.checked_add(p_filesz).ok_or(Errno::Enoexec)?;
-        if file_end > bytes.len() {
-            return Err(Errno::Enoexec);
-        }
-
-        let vaddr = VirtAddr(p_vaddr);
-        if vaddr.checked_add(p_memsz).is_none() {
-            return Err(Errno::Enoexec);
-        }
-
-        check_segment_alignment(vaddr, p_offset_u64, p_align)?;
-
-        let prot = ProtFlags::from_elf_flags(p_flags);
-        if prot.is_wx() {
-            return Err(Errno::Enoexec);
-        }
-
-        let candidate = LoadSegment {
-            vaddr,
-            memsz: p_memsz,
-            file_offset: p_offset,
-            filesz: p_filesz,
-            align: p_align,
-            prot,
-        };
-
-        for existing in segments.iter().flatten() {
-            if candidate.overlaps(*existing) {
-                return Err(Errno::Enoexec);
+        match raw.p_type {
+            PT_LOAD => {
+                if segment_count >= MAX_LOAD_SEGMENTS {
+                    return Err(Errno::Enoexec);
+                }
+                let candidate = parse_load_segment(bytes, &raw)?;
+                for existing in segments.iter().flatten() {
+                    if candidate.overlaps(*existing) {
+                        return Err(Errno::Enoexec);
+                    }
+                }
+                if let Some(slot) = segments.get_mut(segment_count) {
+                    *slot = Some(candidate);
+                    segment_count = segment_count.saturating_add(1);
+                }
             }
-        }
-
-        if let Some(slot) = segments.get_mut(segment_count) {
-            *slot = Some(candidate);
-            segment_count = segment_count.saturating_add(1);
+            PT_TLS => {
+                if tls.is_some() {
+                    return Err(Errno::Enoexec);
+                }
+                tls = Some(parse_tls_segment(bytes, &raw)?);
+            }
+            PT_INTERP => {
+                if interp.is_some() {
+                    return Err(Errno::Enoexec);
+                }
+                interp = Some(parse_interp_segment(bytes, &raw)?);
+            }
+            PT_PHDR => {
+                if phdr.is_some() {
+                    return Err(Errno::Enoexec);
+                }
+                phdr = Some(parse_phdr_segment(bytes, &raw)?);
+            }
+            PT_GNU_STACK => {
+                if gnu_stack.is_some() {
+                    return Err(Errno::Enoexec);
+                }
+                gnu_stack = Some(GnuStackSegment {
+                    prot: ProtFlags::from_elf_flags(raw.p_flags),
+                });
+            }
+            _ => {}
         }
     }
 
@@ -297,9 +790,18 @@ pub fn parse_elf64(bytes: &[u8]) -> Result<Elf64Image, Errno> {
     }
 
     let image = Elf64Image {
+        arch: expected_arch,
+        elf_type: e_type,
         entry: VirtAddr(e_entry),
+        phdr_offset: e_phoff,
+        phdr_entry_size: e_phentsize,
+        phdr_count: e_phnum,
         segments,
         segment_count,
+        tls,
+        interp,
+        phdr,
+        gnu_stack,
     };
 
     if !image.entry_is_executable() {
@@ -964,6 +1466,415 @@ mod tests {
                 assert!(!d.prot.is_wx());
                 assert!(!c.overlaps(d));
             }
+        }
+    }
+
+    #[test]
+    fn elf_arch_roundtrip_and_unknown_machine() {
+        assert_eq!(EM_AARCH64, 183);
+        assert_eq!(EM_RISCV, 243);
+        assert_eq!(ElfArch::from_e_machine(EM_X86_64), Some(ElfArch::X86_64));
+        assert_eq!(ElfArch::from_e_machine(EM_AARCH64), Some(ElfArch::AArch64));
+        assert_eq!(ElfArch::from_e_machine(EM_RISCV), Some(ElfArch::RiscV64));
+        assert_eq!(ElfArch::from_e_machine(40), None);
+        assert_eq!(ElfArch::X86_64.to_e_machine(), EM_X86_64);
+        assert_eq!(ElfArch::AArch64.to_e_machine(), EM_AARCH64);
+        assert_eq!(ElfArch::RiscV64.to_e_machine(), EM_RISCV);
+    }
+
+    #[test]
+    fn parse_elf64_for_arch_accepts_aarch64_and_riscv64() {
+        let mut aarch64 = valid_elf64();
+        write_u16_le(&mut aarch64, 18, EM_AARCH64);
+        assert_eq!(parse_elf64(&aarch64), Err(Errno::Enoexec));
+        let parsed_arm = parse_elf64_for_arch(&aarch64, ElfArch::AArch64);
+        assert!(parsed_arm.is_ok());
+        if let Ok(img) = parsed_arm {
+            assert_eq!(img.arch, ElfArch::AArch64);
+            assert_eq!(img.entry, VirtAddr(0x401000));
+        }
+
+        let mut riscv = valid_elf64();
+        write_u16_le(&mut riscv, 18, EM_RISCV);
+        assert_eq!(parse_elf64(&riscv), Err(Errno::Enoexec));
+        let parsed_rv = parse_elf64_for_arch(&riscv, ElfArch::RiscV64);
+        assert!(parsed_rv.is_ok());
+        if let Ok(img) = parsed_rv {
+            assert_eq!(img.arch, ElfArch::RiscV64);
+            assert_eq!(img.entry, VirtAddr(0x401000));
+        }
+    }
+
+    #[test]
+    fn parse_elf64_for_arch_rejects_mismatched_arch() {
+        let x86 = valid_elf64();
+        assert_eq!(parse_elf64_for_arch(&x86, ElfArch::AArch64), Err(Errno::Enoexec));
+        assert_eq!(parse_elf64_for_arch(&x86, ElfArch::RiscV64), Err(Errno::Enoexec));
+    }
+
+    #[test]
+    fn extracts_pt_tls_pt_interp_pt_phdr_and_pt_gnu_stack() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_DYN, EM_RISCV, 0x1040, 5);
+        let interp_str = b"/lib/ld-linux-riscv64-lp64d.so.1\0";
+        write_bytes(&mut buf, 512, interp_str);
+
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_PHDR,
+                p_flags: PF_R,
+                p_offset: 64,
+                p_vaddr: 0x1040,
+                p_filesz: 280,
+                p_memsz: 280,
+                p_align: 8,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_INTERP,
+                p_flags: PF_R,
+                p_offset: 512,
+                p_vaddr: 0x1200,
+                p_filesz: u64::try_from(interp_str.len()).unwrap_or(0),
+                p_memsz: u64::try_from(interp_str.len()).unwrap_or(0),
+                p_align: 1,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            176,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x1000,
+                p_filesz: 1024,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            232,
+            PhdrSpec {
+                p_type: PT_TLS,
+                p_flags: PF_R,
+                p_offset: 768,
+                p_vaddr: 0x1300,
+                p_filesz: 32,
+                p_memsz: 96,
+                p_align: 16,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            288,
+            PhdrSpec {
+                p_type: PT_GNU_STACK,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0,
+                p_filesz: 0,
+                p_memsz: 0,
+                p_align: 16,
+            },
+        );
+
+        let parsed = parse_elf64_for_arch(&buf, ElfArch::RiscV64);
+        assert!(parsed.is_ok());
+        if let Ok(img) = parsed {
+            assert_eq!(img.elf_type, ET_DYN);
+            assert_eq!(img.phdr_offset, 64);
+            assert_eq!(img.phdr_entry_size, 56);
+            assert_eq!(img.phdr_count, 5);
+            assert!(!img.has_executable_stack());
+
+            assert_eq!(
+                img.phdr,
+                Some(PhdrSegment {
+                    vaddr: VirtAddr(0x1040),
+                    file_offset: 64,
+                    filesz: 280,
+                    memsz: 280,
+                    align: 8,
+                })
+            );
+            assert_eq!(
+                img.tls,
+                Some(TlsSegment {
+                    vaddr: VirtAddr(0x1300),
+                    file_offset: 768,
+                    filesz: 32,
+                    memsz: 96,
+                    align: 16,
+                })
+            );
+            assert_eq!(img.tls.and_then(TlsSegment::end_vaddr), Some(VirtAddr(0x1360)));
+            assert!(img.interp.is_some());
+            if let Some(interp) = img.interp {
+                assert_eq!(interp.as_bytes(&buf), Ok(&interp_str[..]));
+                assert_eq!(
+                    interp.as_path_bytes(&buf),
+                    Ok(&b"/lib/ld-linux-riscv64-lp64d.so.1"[..])
+                );
+            }
+            assert_eq!(
+                img.gnu_stack,
+                Some(GnuStackSegment {
+                    prot: ProtFlags::from_elf_flags(PF_R | PF_W),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_pt_tls_and_duplicate_metadata_headers() {
+        // PT_TLS with filesz > memsz
+        let mut bad_tls = [0u8; 4096];
+        write_ehdr(&mut bad_tls, ET_EXEC, EM_AARCH64, 0x401000, 2);
+        write_phdr(
+            &mut bad_tls,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 256,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut bad_tls,
+            120,
+            PhdrSpec {
+                p_type: PT_TLS,
+                p_flags: PF_R,
+                p_offset: 0,
+                p_vaddr: 0x401100,
+                p_filesz: 128,
+                p_memsz: 64,
+                p_align: 8,
+            },
+        );
+        assert_eq!(parse_elf64_for_arch(&bad_tls, ElfArch::AArch64), Err(Errno::Enoexec));
+
+        // Duplicate PT_TLS
+        let mut dup_tls = [0u8; 4096];
+        write_ehdr(&mut dup_tls, ET_EXEC, EM_AARCH64, 0x401000, 3);
+        write_phdr(
+            &mut dup_tls,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 256,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        let tls_spec = PhdrSpec {
+            p_type: PT_TLS,
+            p_flags: PF_R,
+            p_offset: 0,
+            p_vaddr: 0x401100,
+            p_filesz: 16,
+            p_memsz: 32,
+            p_align: 8,
+        };
+        write_phdr(&mut dup_tls, 120, tls_spec);
+        write_phdr(&mut dup_tls, 176, tls_spec);
+        assert_eq!(parse_elf64_for_arch(&dup_tls, ElfArch::AArch64), Err(Errno::Enoexec));
+    }
+
+    #[test]
+    fn rejects_invalid_pt_interp_missing_nul_or_oob() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 2);
+        write_bytes(&mut buf, 512, b"/lib/ld.so");
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 256,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_INTERP,
+                p_flags: PF_R,
+                p_offset: 512,
+                p_vaddr: 0,
+                p_filesz: 10,
+                p_memsz: 10,
+                p_align: 1,
+            },
+        );
+        assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
+
+        // Out-of-bounds PT_INTERP
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_INTERP,
+                p_flags: PF_R,
+                p_offset: 4090,
+                p_vaddr: 0,
+                p_filesz: 16,
+                p_memsz: 16,
+                p_align: 1,
+            },
+        );
+        assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
+    }
+
+    #[test]
+    fn rejects_invalid_pt_phdr_and_reports_exec_stack() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 3);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 256,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_PHDR,
+                p_flags: PF_R,
+                p_offset: 64,
+                p_vaddr: 0x401040,
+                p_filesz: 168,
+                p_memsz: 168,
+                p_align: 3, // non-power-of-two
+            },
+        );
+        write_phdr(
+            &mut buf,
+            176,
+            PhdrSpec {
+                p_type: PT_GNU_STACK,
+                p_flags: PF_R | PF_W | PF_X,
+                p_offset: 0,
+                p_vaddr: 0,
+                p_filesz: 0,
+                p_memsz: 0,
+                p_align: 16,
+            },
+        );
+        assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
+
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_PHDR,
+                p_flags: PF_R,
+                p_offset: 64,
+                p_vaddr: 0x401040,
+                p_filesz: 168,
+                p_memsz: 168,
+                p_align: 8,
+            },
+        );
+        let parsed = parse_elf64(&buf);
+        assert!(parsed.is_ok());
+        if let Ok(img) = parsed {
+            assert!(img.has_executable_stack());
+        }
+    }
+
+    #[test]
+    fn builds_auxv_from_image_and_computes_phdr_vaddr_fallback() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_DYN, EM_AARCH64, 0x1040, 1);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x1000,
+                p_filesz: 256,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        let parsed = parse_elf64_for_arch(&buf, ElfArch::AArch64);
+        assert!(parsed.is_ok());
+        if let Ok(img) = parsed {
+            assert_eq!(img.phdr_vaddr(0x5555_0000), Some(VirtAddr(0x5555_1040)));
+            let ctx = AuxvContext {
+                load_bias: 0x5555_0000,
+                interp_base: Some(VirtAddr(0x7fff_0000)),
+                page_size: PAGE_SIZE,
+                random_addr: Some(VirtAddr(0x7fff_f000)),
+                execfn_addr: Some(VirtAddr(0x7fff_f020)),
+                uid: 1000,
+                euid: 1000,
+                gid: 1000,
+                egid: 1000,
+                secure: true,
+            };
+            let auxv_res = img.build_auxv(&ctx);
+            assert!(auxv_res.is_ok());
+            if let Ok(auxv) = auxv_res {
+                assert_eq!(auxv.get(AT_PHDR), Some(0x5555_1040));
+                assert_eq!(auxv.get(AT_PHENT), Some(56));
+                assert_eq!(auxv.get(AT_PHNUM), Some(1));
+                assert_eq!(auxv.get(AT_PAGESZ), Some(PAGE_SIZE));
+                assert_eq!(auxv.get(AT_BASE), Some(0x7fff_0000));
+                assert_eq!(auxv.get(AT_ENTRY), Some(0x5555_1040));
+                assert_eq!(auxv.get(AT_UID), Some(1000));
+                assert_eq!(auxv.get(AT_SECURE), Some(1));
+                assert_eq!(auxv.get(AT_RANDOM), Some(0x7fff_f000));
+                assert_eq!(auxv.get(AT_EXECFN), Some(0x7fff_f020));
+                assert_eq!(auxv.as_slice().last(), Some(&AuxvEntry::null()));
+            }
+        }
+    }
+
+    #[test]
+    fn auxv_builder_capacity_and_finish_semantics() {
+        let mut builder = AuxvBuilder::new();
+        assert!(builder.is_empty());
+        for i in 0..MAX_AUXV_ENTRIES.saturating_sub(1) {
+            let v = u64::try_from(i).unwrap_or(0);
+            assert!(builder.push(AT_FLAGS, v).is_ok());
+        }
+        assert_eq!(builder.push(AT_FLAGS, 999).err(), Some(Errno::E2big));
+        let finished = builder.finish();
+        assert!(finished.is_ok());
+        if let Ok(auxv) = finished {
+            assert_eq!(auxv.len(), MAX_AUXV_ENTRIES);
+            assert_eq!(auxv.as_slice().last(), Some(&AuxvEntry::null()));
         }
     }
 }
