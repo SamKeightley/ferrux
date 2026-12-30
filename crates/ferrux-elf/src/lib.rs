@@ -313,6 +313,17 @@ pub fn parse_elf64(bytes: &[u8]) -> Result<Elf64Image, Errno> {
 mod tests {
     use super::*;
 
+    #[derive(Clone, Copy)]
+    struct PhdrSpec {
+        p_type: u32,
+        p_flags: u32,
+        p_offset: u64,
+        p_vaddr: u64,
+        p_filesz: u64,
+        p_memsz: u64,
+        p_align: u64,
+    }
+
     fn write_bytes(buf: &mut [u8], off: usize, src: &[u8]) {
         let Some(end) = off.checked_add(src.len()) else {
             return;
@@ -334,35 +345,25 @@ mod tests {
         write_bytes(buf, off, &val.to_le_bytes());
     }
 
-    fn write_phdr(
-        buf: &mut [u8],
-        phdr_off: usize,
-        p_type: u32,
-        p_flags: u32,
-        p_offset: u64,
-        p_vaddr: u64,
-        p_filesz: u64,
-        p_memsz: u64,
-        p_align: u64,
-    ) {
-        write_u32_le(buf, phdr_off, p_type);
+    fn write_phdr(buf: &mut [u8], phdr_off: usize, spec: PhdrSpec) {
+        write_u32_le(buf, phdr_off, spec.p_type);
         if let Some(o) = phdr_off.checked_add(4) {
-            write_u32_le(buf, o, p_flags);
+            write_u32_le(buf, o, spec.p_flags);
         }
         if let Some(o) = phdr_off.checked_add(8) {
-            write_u64_le(buf, o, p_offset);
+            write_u64_le(buf, o, spec.p_offset);
         }
         if let Some(o) = phdr_off.checked_add(16) {
-            write_u64_le(buf, o, p_vaddr);
+            write_u64_le(buf, o, spec.p_vaddr);
         }
         if let Some(o) = phdr_off.checked_add(32) {
-            write_u64_le(buf, o, p_filesz);
+            write_u64_le(buf, o, spec.p_filesz);
         }
         if let Some(o) = phdr_off.checked_add(40) {
-            write_u64_le(buf, o, p_memsz);
+            write_u64_le(buf, o, spec.p_memsz);
         }
         if let Some(o) = phdr_off.checked_add(48) {
-            write_u64_le(buf, o, p_align);
+            write_u64_le(buf, o, spec.p_align);
         }
     }
 
@@ -380,7 +381,19 @@ mod tests {
     fn valid_elf64() -> [u8; 4096] {
         let mut buf = [0u8; 4096];
         write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 1);
-        write_phdr(&mut buf, 64, PT_LOAD, PF_R | PF_X, 0, 0x401000, 16, 4096, PAGE_SIZE);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
         buf
     }
 
@@ -417,8 +430,32 @@ mod tests {
     fn accepts_multiple_non_overlapping_segments() {
         let mut buf = [0u8; 4096];
         write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401080, 2);
-        write_phdr(&mut buf, 64, PT_LOAD, PF_R | PF_X, 0, 0x401000, 256, 4096, PAGE_SIZE);
-        write_phdr(&mut buf, 120, PT_LOAD, PF_R | PF_W, 0, 0x402000, 128, 4096, PAGE_SIZE);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 256,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0x402000,
+                p_filesz: 128,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
         let parsed = parse_elf64(&buf);
         assert!(parsed.is_ok());
         if let Ok(img) = parsed {
@@ -465,19 +502,33 @@ mod tests {
         write_phdr(
             &mut vaddr_overflow,
             64,
-            PT_LOAD,
-            PF_R | PF_X,
-            0,
-            u64::MAX.saturating_sub(0x0fff),
-            16,
-            0x2000,
-            PAGE_SIZE,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: u64::MAX.saturating_sub(0x0fff),
+                p_filesz: 16,
+                p_memsz: 0x2000,
+                p_align: PAGE_SIZE,
+            },
         );
         assert_eq!(parse_elf64(&vaddr_overflow), Err(Errno::Enoexec));
 
         // p_offset + p_filesz exceeds file length
         let mut file_oob = valid_elf64();
-        write_phdr(&mut file_oob, 64, PT_LOAD, PF_R | PF_X, 4096, 0x401000, 16, 4096, PAGE_SIZE);
+        write_phdr(
+            &mut file_oob,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 4096,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
         assert_eq!(parse_elf64(&file_oob), Err(Errno::Enoexec));
 
         // p_filesz > p_memsz
@@ -485,13 +536,15 @@ mod tests {
         write_phdr(
             &mut filesz_gt_memsz,
             64,
-            PT_LOAD,
-            PF_R | PF_X,
-            0,
-            0x401000,
-            2048,
-            1024,
-            PAGE_SIZE,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 2048,
+                p_memsz: 1024,
+                p_align: PAGE_SIZE,
+            },
         );
         assert_eq!(parse_elf64(&filesz_gt_memsz), Err(Errno::Enoexec));
 
@@ -500,13 +553,15 @@ mod tests {
         write_phdr(
             &mut huge,
             64,
-            PT_LOAD,
-            PF_R | PF_X,
-            0,
-            0x401000,
-            16,
-            MAX_SEGMENT_MEMSZ.saturating_add(PAGE_SIZE),
-            PAGE_SIZE,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: MAX_SEGMENT_MEMSZ.saturating_add(PAGE_SIZE),
+                p_align: PAGE_SIZE,
+            },
         );
         assert_eq!(parse_elf64(&huge), Err(Errno::Enoexec));
     }
@@ -515,8 +570,32 @@ mod tests {
     fn rejects_overlapping_segments() {
         let mut buf = [0u8; 4096];
         write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 2);
-        write_phdr(&mut buf, 64, PT_LOAD, PF_R | PF_X, 0, 0x401000, 16, 0x2000, PAGE_SIZE);
-        write_phdr(&mut buf, 120, PT_LOAD, PF_R | PF_W, 0, 0x402000, 16, 0x1000, PAGE_SIZE);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 0x2000,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0x402000,
+                p_filesz: 16,
+                p_memsz: 0x1000,
+                p_align: PAGE_SIZE,
+            },
+        );
         assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
     }
 
@@ -524,18 +603,54 @@ mod tests {
     fn rejects_misaligned_segments() {
         // Non-power-of-two p_align
         let mut non_pow2 = valid_elf64();
-        write_phdr(&mut non_pow2, 64, PT_LOAD, PF_R | PF_X, 0, 0x401000, 16, 4096, 3000);
+        write_phdr(
+            &mut non_pow2,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: 3000,
+            },
+        );
         assert_eq!(parse_elf64(&non_pow2), Err(Errno::Enoexec));
 
         // Incongruent p_vaddr % p_align != p_offset % p_align
         let mut incongruent = valid_elf64();
-        write_phdr(&mut incongruent, 64, PT_LOAD, PF_R | PF_X, 128, 0x401000, 16, 4096, PAGE_SIZE);
+        write_phdr(
+            &mut incongruent,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 128,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
         assert_eq!(parse_elf64(&incongruent), Err(Errno::Enoexec));
 
         // Unaligned p_vaddr with p_align == 0
         let mut unaligned_zero = valid_elf64();
         write_ehdr(&mut unaligned_zero, ET_EXEC, EM_X86_64, 0x401080, 1);
-        write_phdr(&mut unaligned_zero, 64, PT_LOAD, PF_R | PF_X, 0, 0x401080, 16, 4096, 0);
+        write_phdr(
+            &mut unaligned_zero,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401080,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: 0,
+            },
+        );
         assert_eq!(parse_elf64(&unaligned_zero), Err(Errno::Enoexec));
     }
 
@@ -547,7 +662,19 @@ mod tests {
         assert!(ProtFlags::from_elf_flags(PF_R | PF_W | PF_X).is_wx());
 
         let mut wx = valid_elf64();
-        write_phdr(&mut wx, 64, PT_LOAD, PF_R | PF_W | PF_X, 0, 0x401000, 16, 4096, PAGE_SIZE);
+        write_phdr(
+            &mut wx,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
         assert_eq!(parse_elf64(&wx), Err(Errno::Enoexec));
     }
 
@@ -561,8 +688,32 @@ mod tests {
         // Entry inside RW-only segment
         let mut rw_entry = [0u8; 4096];
         write_ehdr(&mut rw_entry, ET_EXEC, EM_X86_64, 0x402010, 2);
-        write_phdr(&mut rw_entry, 64, PT_LOAD, PF_R | PF_X, 0, 0x401000, 16, 4096, PAGE_SIZE);
-        write_phdr(&mut rw_entry, 120, PT_LOAD, PF_R | PF_W, 0, 0x402000, 32, 4096, PAGE_SIZE);
+        write_phdr(
+            &mut rw_entry,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut rw_entry,
+            120,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0x402000,
+                p_filesz: 32,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
         assert_eq!(parse_elf64(&rw_entry), Err(Errno::Enoexec));
     }
 
@@ -571,21 +722,43 @@ mod tests {
         // Zero PT_LOAD segments (only PT_NOTE = 4)
         let mut zero_load = [0u8; 4096];
         write_ehdr(&mut zero_load, ET_EXEC, EM_X86_64, 0x401000, 1);
-        write_phdr(&mut zero_load, 64, 4, PF_R, 0, 0x401000, 16, 4096, PAGE_SIZE);
+        write_phdr(
+            &mut zero_load,
+            64,
+            PhdrSpec {
+                p_type: 4,
+                p_flags: PF_R,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: 4096,
+                p_align: PAGE_SIZE,
+            },
+        );
         assert_eq!(parse_elf64(&zero_load), Err(Errno::Enoexec));
 
         // Exceeds MAX_LOAD_SEGMENTS (9 PT_LOAD headers)
         let mut too_many = [0u8; 4096];
         write_ehdr(&mut too_many, ET_EXEC, EM_X86_64, 0x401000, 9);
         for idx in 0..9usize {
-            let phdr_off = idx
-                .saturating_mul(56)
-                .saturating_add(64);
+            let phdr_off = idx.saturating_mul(56).saturating_add(64);
             let vaddr = u64::try_from(idx)
                 .unwrap_or(0)
                 .saturating_mul(PAGE_SIZE)
                 .saturating_add(0x401000);
-            write_phdr(&mut too_many, phdr_off, PT_LOAD, PF_R | PF_X, 0, vaddr, 16, PAGE_SIZE, PAGE_SIZE);
+            write_phdr(
+                &mut too_many,
+                phdr_off,
+                PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: PF_R | PF_X,
+                    p_offset: 0,
+                    p_vaddr: vaddr,
+                    p_filesz: 16,
+                    p_memsz: PAGE_SIZE,
+                    p_align: PAGE_SIZE,
+                },
+            );
         }
         assert_eq!(parse_elf64(&too_many), Err(Errno::Enoexec));
     }
@@ -595,5 +768,202 @@ mod tests {
         let mut buf = [0u8; 64];
         write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 1);
         assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
+    }
+
+    #[test]
+    fn validates_bss_zero_fill_boundary() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 2);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 64,
+                p_memsz: 64,
+                p_align: PAGE_SIZE,
+            },
+        );
+        // Writable data + zero-filled BSS tail (p_filesz < p_memsz).
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0x402000,
+                p_filesz: 128,
+                p_memsz: PAGE_SIZE.saturating_mul(2),
+                p_align: PAGE_SIZE,
+            },
+        );
+
+        let parsed = parse_elf64(&buf);
+        assert!(parsed.is_ok());
+        if let Ok(img) = parsed {
+            assert_eq!(img.segment_count, 2);
+            let data = img.segments.get(1).copied().flatten();
+            assert!(data.is_some());
+            if let Some(seg) = data {
+                assert_eq!(seg.filesz, 128);
+                assert_eq!(seg.memsz, PAGE_SIZE.saturating_mul(2));
+                assert_eq!(seg.end_vaddr(), Some(VirtAddr(0x404000)));
+                assert!(seg.contains_vaddr(VirtAddr(0x40207f))); // last file-backed byte
+                assert!(seg.contains_vaddr(VirtAddr(0x402080))); // first BSS zero-fill byte
+                assert!(seg.contains_vaddr(VirtAddr(0x403fff))); // last BSS byte
+                assert!(!seg.contains_vaddr(VirtAddr(0x404000))); // exclusive end
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_zero_align_when_vaddr_page_aligned() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 1);
+        // When p_align == 0, validation requires page-aligned p_vaddr regardless of p_offset.
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 128,
+                p_vaddr: 0x401000,
+                p_filesz: 16,
+                p_memsz: PAGE_SIZE,
+                p_align: 0,
+            },
+        );
+
+        let parsed = parse_elf64(&buf);
+        assert!(parsed.is_ok());
+        if let Ok(img) = parsed {
+            let first = img.segments.first().copied().flatten();
+            assert!(first.is_some());
+            if let Some(seg) = first {
+                assert_eq!(seg.align, 0);
+                assert_eq!(seg.file_offset, 128);
+                assert!(seg.vaddr.is_page_aligned());
+            }
+        }
+
+        // Unaligned p_vaddr with p_align == 0 must still fail.
+        write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401080, 1);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 128,
+                p_vaddr: 0x401080,
+                p_filesz: 16,
+                p_memsz: PAGE_SIZE,
+                p_align: 0,
+            },
+        );
+        assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
+    }
+
+    #[test]
+    fn validates_et_dyn_relocatable_entry_check() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_DYN, EM_X86_64, 0x1040, 2);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x1000,
+                p_filesz: 256,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0x2000,
+                p_filesz: 64,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+
+        let parsed = parse_elf64(&buf);
+        assert!(parsed.is_ok());
+        if let Ok(img) = parsed {
+            assert_eq!(img.entry, VirtAddr(0x1040));
+            assert!(img.entry_is_executable());
+        }
+
+        // Entry pointing into non-executable RW segment must be rejected.
+        write_ehdr(&mut buf, ET_DYN, EM_X86_64, 0x2010, 2);
+        assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
+
+        // Entry outside every segment must be rejected.
+        write_ehdr(&mut buf, ET_DYN, EM_X86_64, 0x3000, 2);
+        assert_eq!(parse_elf64(&buf), Err(Errno::Enoexec));
+    }
+
+    #[test]
+    fn enforces_multi_segment_wx_separation() {
+        let mut buf = [0u8; 4096];
+        write_ehdr(&mut buf, ET_EXEC, EM_X86_64, 0x401000, 2);
+        write_phdr(
+            &mut buf,
+            64,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0,
+                p_vaddr: 0x401000,
+                p_filesz: 128,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+        write_phdr(
+            &mut buf,
+            120,
+            PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0x402000,
+                p_filesz: 64,
+                p_memsz: PAGE_SIZE,
+                p_align: PAGE_SIZE,
+            },
+        );
+
+        let parsed = parse_elf64(&buf);
+        assert!(parsed.is_ok());
+        if let Ok(img) = parsed {
+            assert_eq!(img.segment_count, 2);
+            assert!(!img.has_wx_segment());
+            assert!(img.entry_is_executable());
+
+            let code = img.segments.first().copied().flatten();
+            let data = img.segments.get(1).copied().flatten();
+            assert!(code.is_some() && data.is_some());
+            if let (Some(c), Some(d)) = (code, data) {
+                assert!(c.prot.read && !c.prot.write && c.prot.exec);
+                assert!(d.prot.read && d.prot.write && !d.prot.exec);
+                assert!(!c.prot.is_wx());
+                assert!(!d.prot.is_wx());
+                assert!(!c.overlaps(d));
+            }
+        }
     }
 }
