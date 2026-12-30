@@ -123,6 +123,14 @@ members = [
     "crates/ferrux-mdio",
     "crates/ferrux-mmc",
     "crates/ferrux-hid",
+    "crates/ferrux-virtio",
+    "crates/ferrux-uart",
+    "crates/ferrux-edac",
+    "crates/ferrux-nvmem",
+    "crates/ferrux-extcon",
+    "crates/ferrux-wmi",
+    "crates/ferrux-cpufreq",
+    "crates/ferrux-smbios",
 ]
 
 [workspace.package]
