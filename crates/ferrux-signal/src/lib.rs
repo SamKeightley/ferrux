@@ -518,9 +518,7 @@ impl PendingQueue {
     }
 
     pub fn clear(&mut self) {
-        for slot in &mut self.entries {
-            *slot = None;
-        }
+        self.entries.fill(None);
         self.len = 0;
         self.mask = SigSet::EMPTY;
     }
@@ -546,14 +544,14 @@ impl PendingQueue {
         hasher.write_u64(self.mask.raw());
         // Canonical signal-number order ensures state hash is independent of internal slot layout.
         for sig_num in 1..=31u32 {
-            if let Ok(sig) = Signal::from_num(sig_num)
-                && self.mask.contains(sig)
-            {
-                for entry in self.entries.iter().flatten() {
-                    if entry.signal == sig {
-                        hasher.write_u32(entry.signal.as_u32());
-                        hasher.write_u32(entry.sender.0);
-                        hasher.write_u64(entry.seq);
+            if let Ok(sig) = Signal::from_num(sig_num) {
+                if self.mask.contains(sig) {
+                    for entry in self.entries.iter().flatten() {
+                        if entry.signal == sig {
+                            hasher.write_u32(entry.signal.as_u32());
+                            hasher.write_u32(entry.sender.0);
+                            hasher.write_u64(entry.seq);
+                        }
                     }
                 }
             }
