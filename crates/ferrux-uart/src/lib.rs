@@ -1,0 +1,412 @@
+//! Deterministic, zero-allocation 16550A UART register & FIFO model for Ferrux.
+//!
+//! Provides a `#![no_std]`, `#![forbid(unsafe_code)]`, fixed-capacity model of:
+//! - Line configuration (`baud_divisor`, data bits `5..=8`, parity `None`/`Even`/`Odd`,
+//!   stop bits `1`/`2`) via `LCR`/`DLAB`
+//! - `IER`, `IIR`/`FCR`, `LCR`, `MCR` (including loopback mode), `LSR` (`DR`, `OE`, `THRE`,
+//!   `TEMT`), `MSR`, and `SCR` register semantics
+//! - Fixed-capacity TX/RX FIFOs with latched overrun error (`OE`) when RX is full
+//! - Checked [`Uart16550::write_reg`] and [`Uart16550::read_reg`] dispatch returning
+//!   `Err(Errno::Einval)` for invalid register offsets
+//! - Deterministic [`Uart16550::hash_state`] helper for simulation testing (DST)
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+use ferrux_types::{DeterministicHasher, Errno};
+
+/// Receive Buffer / Transmit Holding / Divisor Latch Low (`offset 0`).
+pub const REG_RBR_THR_DLL: u8 = 0;
+/// Interrupt Enable / Divisor Latch High (`offset 1`).
+pub const REG_IER_DLM: u8 = 1;
+/// Interrupt Identification (read) / FIFO Control (write) (`offset 2`).
+pub const REG_IIR_FCR: u8 = 2;
+/// Line Control Register (`offset 3`).
+pub const REG_LCR: u8 = 3;
+/// Modem Control Register (`offset 4`).
+pub const REG_MCR: u8 = 4;
+/// Line Status Register (`offset 5`).
+pub const REG_LSR: u8 = 5;
+/// Modem Status Register (`offset 6`).
+pub const REG_MSR: u8 = 6;
+/// Scratch Register (`offset 7`).
+pub const REG_SCR: u8 = 7;
+
+/// `LCR` word length select mask (`5..=8` data bits).
+pub const LCR_WLS_MASK: u8 = 0x03;
+/// `LCR` stop bits select (`0` = 1 stop bit, `1` = 2 stop bits).
+pub const LCR_STB: u8 = 0x04;
+/// `LCR` parity enable.
+pub const LCR_PEN: u8 = 0x08;
+/// `LCR` even parity select (used when `LCR_PEN` is set).
+pub const LCR_EPS: u8 = 0x10;
+/// `LCR` Divisor Latch Access Bit.
+pub const LCR_DLAB: u8 = 0x80;
+
+/// `IER` received data available interrupt enable.
+pub const IER_RDI: u8 = 0x01;
+/// `IER` transmitter holding register empty interrupt enable.
+pub const IER_THRI: u8 = 0x02;
+/// `IER` receiver line status interrupt enable.
+pub const IER_RLSI: u8 = 0x04;
+/// `IER` modem status interrupt enable.
+pub const IER_MSI: u8 = 0x08;
+
+/// `FCR` FIFO enable.
+pub const FCR_FIFO_EN: u8 = 0x01;
+/// `FCR` clear RX FIFO.
+pub const FCR_CLEAR_RX: u8 = 0x02;
+/// `FCR` clear TX FIFO.
+pub const FCR_CLEAR_TX: u8 = 0x04;
+
+/// `MCR` Data Terminal Ready.
+pub const MCR_DTR: u8 = 0x01;
+/// `MCR` Request To Send.
+pub const MCR_RTS: u8 = 0x02;
+/// `MCR` internal loopback mode.
+pub const MCR_LOOP: u8 = 0x10;
+
+/// `LSR` Data Ready (RX FIFO non-empty).
+pub const LSR_DR: u8 = 0x01;
+/// `LSR` Overrun Error (latched when RX FIFO is full; cleared on `LSR` read).
+pub const LSR_OE: u8 = 0x02;
+/// `LSR` Transmitter Holding Register Empty.
+pub const LSR_THRE: u8 = 0x20;
+/// `LSR` Transmitter Empty.
+pub const LSR_TEMT: u8 = 0x40;
+
+/// Default 16550A FIFO depth.
+pub const DEFAULT_FIFO_CAP: usize = 16;
+
+/// Serial parity mode decoded from `LCR`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum Parity {
+    None,
+    Even,
+    Odd,
+}
+
+/// Serial stop bit count decoded from `LCR`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum StopBits {
+    One,
+    Two,
+}
+
+/// Decoded UART line framing and baud divisor configuration.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct LineConfig {
+    pub baud_divisor: u16,
+    pub data_bits: u8,
+    pub parity: Parity,
+    pub stop_bits: StopBits,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+struct RingFifo<const CAP: usize> {
+    buf: [u8; CAP],
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl<const CAP: usize> RingFifo<CAP> {
+    const fn new() -> Self {
+        Self {
+            buf: [0u8; CAP],
+            head: 0,
+            tail: 0,
+            len: 0,
+        }
+    }
+
+    const fn len(&self) -> usize {
+        self.len
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    const fn is_full(&self) -> bool {
+        self.len >= CAP
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0);
+        self.head = 0;
+        self.tail = 0;
+        self.len = 0;
+    }
+
+    fn push(&mut self, byte: u8) -> bool {
+        if CAP == 0 || self.is_full() {
+            return false;
+        }
+        if let Some(slot) = self.buf.get_mut(self.tail) {
+            *slot = byte;
+        }
+        self.tail = self.tail.saturating_add(1).checked_rem(CAP).unwrap_or(0);
+        self.len = self.len.saturating_add(1);
+        true
+    }
+
+    fn pop(&mut self) -> Option<u8> {
+        if self.is_empty() || CAP == 0 {
+            return None;
+        }
+        let byte = self.buf.get(self.head).copied()?;
+        self.head = self.head.saturating_add(1).checked_rem(CAP).unwrap_or(0);
+        self.len = self.len.saturating_sub(1);
+        Some(byte)
+    }
+
+    fn hash_into(&self, h: &mut DeterministicHasher) {
+        h.write_u64(self.head as u64);
+        h.write_u64(self.tail as u64);
+        h.write_u64(self.len as u64);
+        h.write_bytes(&self.buf);
+    }
+}
+
+/// Deterministic, fixed-capacity 16550A UART controller.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Uart16550<const FIFO_CAP: usize = DEFAULT_FIFO_CAP> {
+    baud_divisor: u16,
+    ier: u8,
+    fcr: u8,
+    lcr: u8,
+    mcr: u8,
+    msr: u8,
+    scr: u8,
+    overrun: bool,
+    rx_fifo: RingFifo<FIFO_CAP>,
+    tx_fifo: RingFifo<FIFO_CAP>,
+}
+
+impl<const FIFO_CAP: usize> Default for Uart16550<FIFO_CAP> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const FIFO_CAP: usize> Uart16550<FIFO_CAP> {
+    /// Creates a reset 16550A UART (8N1, divisor 1, empty TX/RX FIFOs).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            baud_divisor: 1,
+            ier: 0,
+            fcr: 0,
+            lcr: LCR_WLS_MASK, // 8N1 default
+            mcr: 0,
+            msr: 0,
+            scr: 0,
+            overrun: false,
+            rx_fifo: RingFifo::new(),
+            tx_fifo: RingFifo::new(),
+        }
+    }
+
+    /// Returns whether `LCR_DLAB` is currently enabled.
+    #[must_use]
+    pub const fn dlab(&self) -> bool {
+        (self.lcr & LCR_DLAB) != 0
+    }
+
+    /// Returns whether internal loopback mode (`MCR_LOOP`) is enabled.
+    #[must_use]
+    pub const fn is_loopback(&self) -> bool {
+        (self.mcr & MCR_LOOP) != 0
+    }
+
+    /// Returns the currently latched baud divisor (`(DLM << 8) | DLL`).
+    #[must_use]
+    pub const fn baud_divisor(&self) -> u16 {
+        self.baud_divisor
+    }
+
+    /// Decodes the current [`LineConfig`] from `baud_divisor` and `LCR`.
+    #[must_use]
+    pub const fn line_config(&self) -> LineConfig {
+        let data_bits = match self.lcr & LCR_WLS_MASK {
+            0 => 5,
+            1 => 6,
+            2 => 7,
+            _ => 8,
+        };
+        let parity = if (self.lcr & LCR_PEN) == 0 {
+            Parity::None
+        } else if (self.lcr & LCR_EPS) != 0 {
+            Parity::Even
+        } else {
+            Parity::Odd
+        };
+        let stop_bits = if (self.lcr & LCR_STB) != 0 {
+            StopBits::Two
+        } else {
+            StopBits::One
+        };
+        LineConfig {
+            baud_divisor: self.baud_divisor,
+            data_bits,
+            parity,
+            stop_bits,
+        }
+    }
+
+    /// Returns the number of bytes buffered in the RX FIFO.
+    #[must_use]
+    pub const fn rx_len(&self) -> usize {
+        self.rx_fifo.len()
+    }
+
+    /// Returns the number of bytes buffered in the TX FIFO.
+    #[must_use]
+    pub const fn tx_len(&self) -> usize {
+        self.tx_fifo.len()
+    }
+
+    /// Returns whether the overrun error (`OE`) latch is currently set.
+    #[must_use]
+    pub const fn is_overrun(&self) -> bool {
+        self.overrun
+    }
+
+    /// Injects an incoming byte from the external wire into the RX FIFO.
+    ///
+    /// Returns `false` and latches `LSR_OE` if the RX FIFO is full.
+    pub fn push_rx(&mut self, byte: u8) -> bool {
+        if self.rx_fifo.push(byte) {
+            true
+        } else {
+            self.overrun = true;
+            false
+        }
+    }
+
+    /// Pops the next outgoing byte from the TX FIFO.
+    pub fn pop_tx(&mut self) -> Option<u8> {
+        self.tx_fifo.pop()
+    }
+
+    /// Writes a byte to a 16550A register offset (`0..=7`).
+    ///
+    /// Returns `Err(Errno::Einval)` for invalid offsets (`>= 8`).
+    pub fn write_reg(&mut self, offset: u8, value: u8) -> Result<(), Errno> {
+        match offset {
+            REG_RBR_THR_DLL => {
+                if self.dlab() {
+                    let [_, hi] = self.baud_divisor.to_le_bytes();
+                    self.baud_divisor = u16::from_le_bytes([value, hi]);
+                } else if self.is_loopback() {
+                    let _ = self.push_rx(value);
+                } else {
+                    let _ = self.tx_fifo.push(value);
+                }
+            }
+            REG_IER_DLM => {
+                if self.dlab() {
+                    let [lo, _] = self.baud_divisor.to_le_bytes();
+                    self.baud_divisor = u16::from_le_bytes([lo, value]);
+                } else {
+                    self.ier = value & 0x0F;
+                }
+            }
+            REG_IIR_FCR => {
+                self.fcr = value & FCR_FIFO_EN;
+                if (value & FCR_CLEAR_RX) != 0 {
+                    self.rx_fifo.clear();
+                    self.overrun = false;
+                }
+                if (value & FCR_CLEAR_TX) != 0 {
+                    self.tx_fifo.clear();
+                }
+            }
+            REG_LCR => self.lcr = value,
+            REG_MCR => self.mcr = value,
+            REG_LSR | REG_MSR => {} // Read-only status registers
+            REG_SCR => self.scr = value,
+            _ => return Err(Errno::Einval),
+        }
+        Ok(())
+    }
+
+    /// Reads a byte from a 16550A register offset (`0..=7`).
+    ///
+    /// Reading `REG_LSR` clears the latched `LSR_OE` overrun bit.
+    /// Returns `Err(Errno::Einval)` for invalid offsets (`>= 8`).
+    pub fn read_reg(&mut self, offset: u8) -> Result<u8, Errno> {
+        let val = match offset {
+            REG_RBR_THR_DLL => {
+                if self.dlab() {
+                    let [lo, _] = self.baud_divisor.to_le_bytes();
+                    lo
+                } else {
+                    self.rx_fifo.pop().unwrap_or(0)
+                }
+            }
+            REG_IER_DLM => {
+                if self.dlab() {
+                    let [_, hi] = self.baud_divisor.to_le_bytes();
+                    hi
+                } else {
+                    self.ier
+                }
+            }
+            REG_IIR_FCR => {
+                if (self.ier & IER_RLSI) != 0 && self.overrun {
+                    0x06
+                } else if (self.ier & IER_RDI) != 0 && !self.rx_fifo.is_empty() {
+                    0x04
+                } else if (self.ier & IER_THRI) != 0 && self.tx_fifo.is_empty() {
+                    0x02
+                } else {
+                    0x01
+                }
+            }
+            REG_LCR => self.lcr,
+            REG_MCR => self.mcr,
+            REG_LSR => {
+                let mut lsr = 0u8;
+                if !self.rx_fifo.is_empty() {
+                    lsr |= LSR_DR;
+                }
+                if self.overrun {
+                    lsr |= LSR_OE;
+                    self.overrun = false;
+                }
+                if !self.tx_fifo.is_full() {
+                    lsr |= LSR_THRE;
+                }
+                if self.tx_fifo.is_empty() {
+                    lsr |= LSR_TEMT;
+                }
+                lsr
+            }
+            REG_MSR => self.msr,
+            REG_SCR => self.scr,
+            _ => return Err(Errno::Einval),
+        };
+        Ok(val)
+    }
+
+    /// Computes a deterministic FNV-1a 64-bit hash of all registers and TX/RX FIFOs.
+    #[must_use]
+    pub fn hash_state(&self) -> u64 {
+        let mut h = DeterministicHasher::new();
+        h.write_u32(u32::from(self.baud_divisor));
+        h.write_bytes(&[
+            self.ier,
+            self.fcr,
+            self.lcr,
+            self.mcr,
+            self.msr,
+            self.scr,
+            u8::from(self.overrun),
+        ]);
+        self.rx_fifo.hash_into(&mut h);
+        self.tx_fifo.hash_into(&mut h);
+        h.finish()
+    }
+}
