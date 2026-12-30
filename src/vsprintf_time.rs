@@ -21,7 +21,7 @@ pub(super) fn write_time(
     i: &mut usize,
 ) -> Result<(), u8> {
     let kind = fmt.get(*i).copied().unwrap_or(0);
-    if matches!(kind, b'R' | b'S' | b'T') {
+    if matches!(kind, b'R'..=b'T') {
         *i += 1;
     }
     let mut parsed = TimeFmt {
@@ -31,7 +31,7 @@ pub(super) fn write_time(
         iso: true,
         plain: false,
     };
-    if matches!(kind, b'R' | b'S' | b'T') {
+    if matches!(kind, b'R'..=b'T') {
         if *i < fmt.len() && fmt[*i] == b'd' {
             parsed.have_t = false;
             *i += 1;
