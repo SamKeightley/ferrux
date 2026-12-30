@@ -544,14 +544,15 @@ impl PendingQueue {
         hasher.write_u64(self.mask.raw());
         // Canonical signal-number order ensures state hash is independent of internal slot layout.
         for sig_num in 1..=31u32 {
-            if let Ok(sig) = Signal::from_num(sig_num) {
-                if self.mask.contains(sig) {
-                    for entry in self.entries.iter().flatten() {
-                        if entry.signal == sig {
-                            hasher.write_u32(entry.signal.as_u32());
-                            hasher.write_u32(entry.sender.0);
-                            hasher.write_u64(entry.seq);
-                        }
+            let Ok(sig) = Signal::from_num(sig_num) else {
+                continue;
+            };
+            if self.mask.contains(sig) {
+                for entry in self.entries.iter().flatten() {
+                    if entry.signal == sig {
+                        hasher.write_u32(entry.signal.as_u32());
+                        hasher.write_u32(entry.sender.0);
+                        hasher.write_u64(entry.seq);
                     }
                 }
             }
@@ -906,7 +907,7 @@ mod tests {
             assert!(!proc_sig.blocked.contains(Signal::Sigstop));
             assert!(proc_sig.blocked.contains(Signal::Sigterm));
         } else {
-            assert!(false);
+            panic!("expected process signal state for pid");
         }
 
         assert_eq!(table.kill(pid, Signal::Sigkill, Pid(2)), Ok(true));
@@ -1002,7 +1003,7 @@ mod tests {
                 SigDisposition::Default
             );
         } else {
-            assert!(false);
+            panic!("expected process signal state for pid");
         }
         assert_eq!(table.verify_invariants(), Ok(()));
     }

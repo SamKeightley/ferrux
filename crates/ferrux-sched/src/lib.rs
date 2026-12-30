@@ -136,6 +136,7 @@ impl Scheduler {
     /// - `target = None`: reaps the exited task with the lowest `pid.0`, returning
     ///   `Ok(Some((pid, status)))`; returns `Ok(None)` if live tasks remain with no zombies,
     ///   or `Err(Errno::Echild)` if no tasks exist.
+    ///
     /// Frees the arena slot cleanly so `MAX_TASKS` never leaks permanently.
     pub fn reap_exited(&mut self, target: Option<Pid>) -> Result<Option<(Pid, i32)>, Errno> {
         let candidate = match target {
