@@ -4,7 +4,7 @@
 use ferrux_abi::{EffectBatch, HardwareEffect, ProtFlags, SyscallReq, SyscallResp, UtsName};
 use ferrux_ipc::{Pipe, PipeArena};
 use ferrux_mm::{MemoryManager, MprotectPolicy};
-use ferrux_sched::{SYSCALL_FUEL_COST_NS, Scheduler};
+use ferrux_sched::{SYSCALL_FUEL_COST_NS, Scheduler, TaskState};
 use ferrux_signal::{Signal, SignalTable};
 use ferrux_types::{
     DeterministicHasher, Errno, Fd, GenId, Gid, LogicalTick, Pid, Timespec, Uid, VirtAddr,
@@ -161,6 +161,36 @@ impl DeterministicKernel {
         Ok(reaped)
     }
 
+    /// Returns `true` if `pid` has exited and is retained as a zombie awaiting [`Self::sys_wait4`].
+    #[must_use]
+    pub fn is_zombie(&self, pid: Pid) -> bool {
+        self.zombie_status(pid).is_some()
+    }
+
+    /// Returns the recorded exit status if `pid` is currently an unreaped zombie.
+    #[must_use]
+    pub fn zombie_status(&self, pid: Pid) -> Option<i32> {
+        match self.sched.lookup_by_pid(pid)?.1.state {
+            TaskState::Exited(status) => Some(status),
+            TaskState::Runnable | TaskState::Running | TaskState::Sleeping { .. } => None,
+        }
+    }
+
+    /// Reaps all currently exited zombie processes in canonical lowest-PID order,
+    /// removing each process's signal table entry. Returns the number of reaped zombies.
+    pub fn reap_all_zombies(&mut self) -> Result<usize, Errno> {
+        let mut reaped_count: usize = 0;
+        loop {
+            match self.sys_wait4(None) {
+                Ok(Some(_)) => {
+                    reaped_count = reaped_count.saturating_add(1);
+                }
+                Ok(None) | Err(Errno::Echild) => return Ok(reaped_count),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// Sends `sig` from the currently running process to `target` (`kill(2)` semantics).
     pub fn sys_kill(&mut self, target: Pid, sig: Signal) -> Result<bool, Errno> {
         let sender = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
@@ -175,6 +205,10 @@ impl DeterministicKernel {
     }
 
     /// Allocates a new anonymous pipe in the kernel's [`PipeArena`].
+    ///
+    /// Note: `ferrux-vfs` does not currently expose a pipe `InodeKind` or `FdTable`
+    /// insertion helper, so this remains an arena-level allocation until `ferrux-vfs`
+    /// adds pipe descriptor binding.
     pub fn pipe_create(&mut self) -> Result<GenId<Pipe>, Errno> {
         self.pipes.create_pipe()
     }
@@ -239,7 +273,9 @@ impl DeterministicKernel {
             }
             SyscallReq::Exit { status } => {
                 let (exited_pid, mm_id, fd_id, _next) = self.sched.sys_exit(status)?;
-                // TODO(phase-1): defer zombie reaping until wait4 is wired.
+                // Address space and FD table are released immediately on exit (matching Linux
+                // `exit_mm`/`exit_files`), while the task slot and signal entry stay retained
+                // as a zombie until `sys_wait4` or `reap_all_zombies` reaps it.
                 self.vfs.destroy_fd_table(fd_id)?;
                 self.mm.destroy_space(mm_id)?;
                 return Ok(SyscallResp::Exited {
@@ -318,7 +354,7 @@ mod kani_proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrux_abi::{OpenFlags, Whence};
+    use ferrux_abi::{ClockId, OpenFlags, Whence};
     use ferrux_signal::{DefaultAction, DeliveryOutcome};
 
     fn with_large_stack<F, R>(f: F) -> Option<R>
@@ -400,6 +436,175 @@ mod tests {
             assert_eq!(k.sys_wait4(Some(p1)), Err(Errno::Echild));
             assert!(k.signals.get(p1).is_none());
             assert!(k.signals.get(p2).is_some());
+            k.verify_all_invariants()
+        });
+        assert_eq!(result, Some(Ok(())));
+    }
+
+    #[test]
+    fn exit_leaves_zombie_until_wait4_reaps_and_reap_all_drains_canonically() {
+        let result = with_large_stack(|| -> Result<(), Errno> {
+            let mut k = DeterministicKernel::new();
+            assert_eq!(k.reap_all_zombies()?, 0);
+
+            let p1 = k.spawn_process(Uid(1000), Gid(1000))?;
+            let p2 = k.spawn_process(Uid(1000), Gid(1000))?;
+            let p3 = k.spawn_process(Uid(1000), Gid(1000))?;
+
+            assert!(!k.is_zombie(p1));
+            assert_eq!(k.zombie_status(p1), None);
+            assert!(!k.is_zombie(Pid(999)));
+
+            let _ = k.step(KernelEvent::Syscall(SyscallReq::Exit { status: 11 }))?;
+            let _ = k.step(KernelEvent::Syscall(SyscallReq::Exit { status: 22 }))?;
+
+            // Exited tasks stay zombies with signal entries until reaped.
+            assert!(k.is_zombie(p1));
+            assert_eq!(k.zombie_status(p1), Some(11));
+            assert!(k.is_zombie(p2));
+            assert_eq!(k.zombie_status(p2), Some(22));
+            assert!(!k.is_zombie(p3));
+            assert!(k.signals.get(p1).is_some());
+            assert!(k.signals.get(p2).is_some());
+
+            // Drain zombies cleanly without disturbing live p3.
+            assert_eq!(k.reap_all_zombies()?, 2);
+            assert!(!k.is_zombie(p1));
+            assert!(!k.is_zombie(p2));
+            assert!(k.signals.get(p1).is_none());
+            assert!(k.signals.get(p2).is_none());
+            assert!(k.signals.get(p3).is_some());
+            assert_eq!(k.reap_all_zombies()?, 0);
+
+            let _ = k.step(KernelEvent::Syscall(SyscallReq::Exit { status: 0 }))?;
+            assert!(k.is_zombie(p3));
+            assert_eq!(k.reap_all_zombies()?, 1);
+            assert_eq!(k.reap_all_zombies()?, 0);
+            assert!(k.signals.get(p3).is_none());
+            k.verify_all_invariants()
+        });
+        assert_eq!(result, Some(Ok(())));
+    }
+
+    #[test]
+    fn all_thirteen_syscalls_dispatch_and_preserve_invariants() {
+        let result = with_large_stack(|| -> Result<(), Errno> {
+            let mut k = DeterministicKernel::new();
+            let p1 = k.spawn_process(Uid(0), Gid(0))?;
+
+            let pid_out = k.step(KernelEvent::Syscall(SyscallReq::GetPid))?;
+            assert_eq!(pid_out.syscall_result, Some(Ok(SyscallResp::Pid(p1))));
+
+            let uts_out = k.step(KernelEvent::Syscall(SyscallReq::Uname))?;
+            assert_eq!(
+                uts_out.syscall_result,
+                Some(Ok(SyscallResp::Uts(UtsName::deterministic_default())))
+            );
+
+            let clk_out = k.step(KernelEvent::Syscall(SyscallReq::ClockGetTime {
+                clock: ClockId::Monotonic,
+            }))?;
+            assert_eq!(
+                clk_out.syscall_result,
+                Some(Ok(SyscallResp::Time(Timespec::from_nanos(
+                    clk_out.clock.0
+                ))))
+            );
+
+            let yield_out = k.step(KernelEvent::Syscall(SyscallReq::SchedYield))?;
+            assert_eq!(yield_out.syscall_result, Some(Ok(SyscallResp::Unit)));
+            assert_eq!(yield_out.active_pid, Some(p1));
+
+            let brk_out = k.step(KernelEvent::Syscall(SyscallReq::Brk {
+                new_brk: Some(VirtAddr(0x0040_2000)),
+            }))?;
+            assert!(matches!(
+                brk_out.syscall_result,
+                Some(Ok(SyscallResp::Addr(_)))
+            ));
+
+            let prot = ProtFlags::decode(ProtFlags::PROT_READ | ProtFlags::PROT_WRITE)?;
+            let mmap_out = k.step(KernelEvent::Syscall(SyscallReq::MmapAnon {
+                hint: VirtAddr(0),
+                len: 4096,
+                prot,
+            }))?;
+            let mapped_addr = match mmap_out.syscall_result {
+                Some(Ok(SyscallResp::Addr(addr))) => addr,
+                _ => return Err(Errno::Eio),
+            };
+            let munmap_out = k.step(KernelEvent::Syscall(SyscallReq::Munmap {
+                addr: mapped_addr,
+                len: 4096,
+            }))?;
+            assert_eq!(munmap_out.syscall_result, Some(Ok(SyscallResp::Unit)));
+            assert!(
+                munmap_out
+                    .effects
+                    .iter()
+                    .any(|eff| matches!(eff, HardwareEffect::FlushTlbRange { .. }))
+            );
+
+            let flags = OpenFlags::decode(OpenFlags::O_CREAT | OpenFlags::O_RDWR)?;
+            let open_out = k.step(KernelEvent::Syscall(SyscallReq::OpenAt {
+                path: b"/dispatch_check",
+                flags,
+            }))?;
+            let fd = match open_out.syscall_result {
+                Some(Ok(SyscallResp::Fd(fd))) => fd,
+                _ => return Err(Errno::Eio),
+            };
+            let write_out = k.step(KernelEvent::Syscall(SyscallReq::Write {
+                fd,
+                data: b"phase1-ok",
+            }))?;
+            assert_eq!(write_out.syscall_result, Some(Ok(SyscallResp::Count(9))));
+
+            let seek_out = k.step(KernelEvent::Syscall(SyscallReq::Lseek {
+                fd,
+                offset: 0,
+                whence: Whence::SeekSet,
+            }))?;
+            assert_eq!(seek_out.syscall_result, Some(Ok(SyscallResp::Offset(0))));
+
+            let read_out = k.step(KernelEvent::Syscall(SyscallReq::Read { fd, len: 16 }))?;
+            match read_out.syscall_result {
+                Some(Ok(SyscallResp::ReadData { bytes, len })) => {
+                    assert_eq!(len, 9);
+                    assert_eq!(bytes.get(..9), Some(b"phase1-ok".as_slice()));
+                }
+                _ => return Err(Errno::Eio),
+            }
+
+            let close_out = k.step(KernelEvent::Syscall(SyscallReq::Close { fd }))?;
+            assert_eq!(close_out.syscall_result, Some(Ok(SyscallResp::Unit)));
+
+            let exit_out = k.step(KernelEvent::Syscall(SyscallReq::Exit { status: 7 }))?;
+            assert!(matches!(
+                exit_out.syscall_result,
+                Some(Ok(SyscallResp::Exited { status: 7, .. }))
+            ));
+            assert_eq!(k.reap_all_zombies()?, 1);
+            k.verify_all_invariants()
+        });
+        assert_eq!(result, Some(Ok(())));
+    }
+
+    #[test]
+    fn phase1_helpers_return_esrch_without_active_process() {
+        let result = with_large_stack(|| -> Result<(), Errno> {
+            let mut k = DeterministicKernel::new();
+            let prot = ProtFlags::decode(ProtFlags::PROT_READ)?;
+            assert_eq!(
+                k.sys_mprotect(VirtAddr(0x1000), 4096, prot, MprotectPolicy::EnforceWx),
+                Err(Errno::Esrch)
+            );
+            assert_eq!(k.sys_fstat(Fd(0)), Err(Errno::Esrch));
+            assert_eq!(k.sys_dup3(Fd(0), Fd(4), 0), Err(Errno::Esrch));
+            assert_eq!(k.sys_fcntl(Fd(0), FcntlCmd::GetFl), Err(Errno::Esrch));
+            assert_eq!(k.sys_kill(Pid(1), Signal::Sigusr1), Err(Errno::Esrch));
+            assert_eq!(k.sys_nanosleep(1_000), Err(Errno::Esrch));
+            assert_eq!(k.sys_wait4(None), Err(Errno::Echild));
             k.verify_all_invariants()
         });
         assert_eq!(result, Some(Ok(())));
