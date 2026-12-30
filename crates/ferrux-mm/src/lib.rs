@@ -278,10 +278,11 @@ impl MemoryManager {
 
         // Phase 2: Commit protection updates (infallible once Phase 1 succeeds).
         for vma in space.vmas.iter_mut().flatten() {
-            if let Some(vma_end) = vma.end() {
-                if vma.start.0 >= addr.0 && vma_end.0 <= range_end.0 {
-                    vma.prot = prot;
-                }
+            let Some(vma_end) = vma.end() else {
+                continue;
+            };
+            if vma.start.0 >= addr.0 && vma_end.0 <= range_end.0 {
+                vma.prot = prot;
             }
         }
         Ok(())
@@ -570,7 +571,7 @@ mod tests {
             Err(Errno::Einval)
         );
         // addr + aligned_len overflow
-        let near_max = VirtAddr(u64::MAX & !0xFFF);
+        let near_max = VirtAddr(!0xFFF);
         assert_eq!(
             mm.sys_mprotect(space, near_max, two_pages, PROT_R, MprotectPolicy::EnforceWx),
             Err(Errno::Einval)
@@ -682,16 +683,20 @@ mod tests {
         assert_eq!(mm.verify_invariants(), Ok(()));
 
         // 3. page_count mismatch
-        if let Some(sp) = mm.spaces.get_mut(space) {
-            if let Some(vma) = sp.vmas.iter_mut().flatten().find(|v| v.start == a1) {
-                vma.page_count = 2;
-            }
+        if let Some(vma) = mm
+            .spaces
+            .get_mut(space)
+            .and_then(|sp| sp.vmas.iter_mut().flatten().find(|v| v.start == a1))
+        {
+            vma.page_count = 2;
         }
         assert_eq!(mm.verify_invariants(), Err(Errno::Einval));
-        if let Some(sp) = mm.spaces.get_mut(space) {
-            if let Some(vma) = sp.vmas.iter_mut().flatten().find(|v| v.start == a1) {
-                vma.page_count = 1;
-            }
+        if let Some(vma) = mm
+            .spaces
+            .get_mut(space)
+            .and_then(|sp| sp.vmas.iter_mut().flatten().find(|v| v.start == a1))
+        {
+            vma.page_count = 1;
         }
         assert_eq!(mm.verify_invariants(), Ok(()));
 
@@ -703,38 +708,47 @@ mod tests {
                 .first()
                 .and_then(Option::as_ref)
                 .and_then(|v| v.frames.first().copied().flatten());
-            if let Some(second_vma) = sp.vmas.get_mut(1).and_then(Option::as_mut) {
-                if let Some(slot) = second_vma.frames.first_mut() {
-                    original_second = *slot;
-                    *slot = first_frame;
-                }
+            if let Some(slot) = sp
+                .vmas
+                .get_mut(1)
+                .and_then(Option::as_mut)
+                .and_then(|second_vma| second_vma.frames.first_mut())
+            {
+                original_second = *slot;
+                *slot = first_frame;
             }
         }
         assert_eq!(mm.verify_invariants(), Err(Errno::Einval));
-        if let Some(sp) = mm.spaces.get_mut(space) {
-            if let Some(second_vma) = sp.vmas.get_mut(1).and_then(Option::as_mut) {
-                if let Some(slot) = second_vma.frames.first_mut() {
-                    *slot = original_second;
-                }
-            }
+        if let Some(slot) = mm
+            .spaces
+            .get_mut(space)
+            .and_then(|sp| sp.vmas.get_mut(1))
+            .and_then(Option::as_mut)
+            .and_then(|second_vma| second_vma.frames.first_mut())
+        {
+            *slot = original_second;
         }
         assert_eq!(mm.verify_invariants(), Ok(()));
 
         // 5. Missing frame inside active prefix (dangling VMA slot)
-        if let Some(sp) = mm.spaces.get_mut(space) {
-            if let Some(second_vma) = sp.vmas.get_mut(1).and_then(Option::as_mut) {
-                if let Some(slot) = second_vma.frames.first_mut() {
-                    *slot = None;
-                }
-            }
+        if let Some(slot) = mm
+            .spaces
+            .get_mut(space)
+            .and_then(|sp| sp.vmas.get_mut(1))
+            .and_then(Option::as_mut)
+            .and_then(|second_vma| second_vma.frames.first_mut())
+        {
+            *slot = None;
         }
         assert_eq!(mm.verify_invariants(), Err(Errno::Einval));
-        if let Some(sp) = mm.spaces.get_mut(space) {
-            if let Some(second_vma) = sp.vmas.get_mut(1).and_then(Option::as_mut) {
-                if let Some(slot) = second_vma.frames.first_mut() {
-                    *slot = original_second;
-                }
-            }
+        if let Some(slot) = mm
+            .spaces
+            .get_mut(space)
+            .and_then(|sp| sp.vmas.get_mut(1))
+            .and_then(Option::as_mut)
+            .and_then(|second_vma| second_vma.frames.first_mut())
+        {
+            *slot = original_second;
         }
         assert_eq!(mm.verify_invariants(), Ok(()));
 
