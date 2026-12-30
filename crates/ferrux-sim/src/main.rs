@@ -74,7 +74,7 @@ impl FaultInjector {
     }
 
     fn maybe_inject(&mut self) -> Option<Errno> {
-        let roll = self.rng.next_u64().wrapping_rem(self.fault_rate_denom);
+        let roll = self.rng.next_u64().checked_rem(self.fault_rate_denom)?;
         if roll == 0 {
             if (self.rng.next_u64() & 1) == 0 {
                 Some(Errno::Eio)
@@ -158,19 +158,19 @@ impl SimulatedSubstrate {
 
 impl HardwareSubstrate for SimulatedSubstrate {
     fn apply_effect(&mut self, effect: &HardwareEffect) -> Result<(), Errno> {
-        if let Some(injector) = self.fault_injector.as_mut() {
-            if let Some(err) = injector.maybe_inject() {
-                match err {
-                    Errno::Eio => {
-                        self.injected_faults_eio = self.injected_faults_eio.saturating_add(1);
-                    }
-                    Errno::Enospc => {
-                        self.injected_faults_enospc = self.injected_faults_enospc.saturating_add(1);
-                    }
-                    _ => {}
+        if let Some(injector) = self.fault_injector.as_mut()
+            && let Some(err) = injector.maybe_inject()
+        {
+            match err {
+                Errno::Eio => {
+                    self.injected_faults_eio = self.injected_faults_eio.saturating_add(1);
                 }
-                return Err(err);
+                Errno::Enospc => {
+                    self.injected_faults_enospc = self.injected_faults_enospc.saturating_add(1);
+                }
+                _ => {}
             }
+            return Err(err);
         }
 
         match effect {
