@@ -2,10 +2,18 @@
 #![forbid(unsafe_code)]
 
 use ferrux_abi::{EffectBatch, HardwareEffect, ProtFlags, SyscallReq, SyscallResp, UtsName};
+use ferrux_elf::{Elf64Image, ElfArch};
+use ferrux_epoll::{EpollEvent, EpollFlags, EpollId, EpollInstance, EpollTable};
+use ferrux_futex::{FutexKey, FutexTable};
 use ferrux_ipc::{Pipe, PipeArena};
 use ferrux_mm::{MemoryManager, MprotectPolicy};
+use ferrux_net::{ShutdownHow, SocketArena, SocketId, SocketType};
+use ferrux_proc::{ProcMeta, ProcTable};
 use ferrux_sched::{SYSCALL_FUEL_COST_NS, Scheduler, TaskState};
 use ferrux_signal::{Signal, SignalTable};
+use ferrux_timer::{
+    ClockId as TimerClockId, FiredTimer, ItimerWhich, TimerEntry, TimerId, TimerWheel,
+};
 use ferrux_types::{
     DeterministicHasher, Errno, Fd, GenId, Gid, LogicalTick, Pid, Timespec, Uid, VirtAddr,
 };
@@ -38,6 +46,11 @@ pub struct DeterministicKernel {
     pub vfs: VfsState,
     pub signals: SignalTable,
     pub pipes: PipeArena,
+    pub timers: TimerWheel,
+    pub sockets: SocketArena,
+    pub futex: FutexTable,
+    pub epoll: EpollTable,
+    pub procs: ProcTable,
 }
 
 impl DeterministicKernel {
@@ -50,6 +63,11 @@ impl DeterministicKernel {
             vfs: VfsState::new(),
             signals: SignalTable::new(),
             pipes: PipeArena::new(),
+            timers: TimerWheel::new(),
+            sockets: SocketArena::new(),
+            futex: FutexTable::new(),
+            epoll: EpollTable::new(),
+            procs: ProcTable::new(),
         }
     }
 
@@ -213,6 +231,219 @@ impl DeterministicKernel {
         self.pipes.create_pipe()
     }
 
+    /// Parses and validates a static little-endian `x86_64` ELF64 image via `ferrux-elf`.
+    pub fn parse_elf64(bytes: &[u8]) -> Result<Elf64Image, Errno> {
+        ferrux_elf::parse_elf64(bytes)
+    }
+
+    /// Parses and validates a little-endian ELF64 image for `expected_arch` via `ferrux-elf`.
+    pub fn parse_elf64_for_arch(
+        bytes: &[u8],
+        expected_arch: ElfArch,
+    ) -> Result<Elf64Image, Errno> {
+        ferrux_elf::parse_elf64_for_arch(bytes, expected_arch)
+    }
+
+    /// Arms a timer in [`TimerWheel`] for the currently running process.
+    pub fn timer_arm(
+        &mut self,
+        clock: TimerClockId,
+        deadline: LogicalTick,
+        interval_ns: u64,
+        signal_num: u32,
+        tag: u64,
+    ) -> Result<TimerId, Errno> {
+        let owner = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
+        self.timers
+            .arm(clock, owner, deadline, interval_ns, signal_num, tag)
+    }
+
+    /// Arms a timer relative to the kernel's current logical clock for the running process.
+    pub fn timer_arm_after(
+        &mut self,
+        clock: TimerClockId,
+        delay_ns: u64,
+        interval_ns: u64,
+        signal_num: u32,
+    ) -> Result<TimerId, Errno> {
+        let owner = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
+        self.timers
+            .arm_after(clock, owner, self.clock, delay_ns, interval_ns, signal_num)
+    }
+
+    /// Cancels an armed timer by handle.
+    pub fn timer_cancel(&mut self, id: TimerId) -> Result<TimerEntry, Errno> {
+        self.timers.cancel(id)
+    }
+
+    /// Configures a POSIX interval timer (`ITIMER_REAL`, `ITIMER_VIRTUAL`, `ITIMER_PROF`)
+    /// for the currently running process relative to the kernel's logical clock.
+    pub fn timer_set_itimer(
+        &mut self,
+        which: ItimerWhich,
+        value_ns: u64,
+        interval_ns: u64,
+    ) -> Result<(Option<TimerId>, Option<TimerEntry>), Errno> {
+        let owner = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
+        self.timers
+            .set_itimer(owner, which, self.clock, value_ns, interval_ns)
+    }
+
+    /// Fires due timers on `clock` at the kernel's current logical clock into `out`.
+    pub fn timer_fire_due(
+        &mut self,
+        clock: TimerClockId,
+        out: &mut [Option<FiredTimer>],
+    ) -> Result<usize, Errno> {
+        self.timers.fire_due(clock, self.clock, out)
+    }
+
+    /// Creates a connected bidirectional pair of `AF_UNIX` sockets in [`SocketArena`].
+    pub fn socketpair(&mut self, sock_type: SocketType) -> Result<(SocketId, SocketId), Errno> {
+        self.sockets.socketpair(sock_type)
+    }
+
+    /// Sends bytes or a datagram from `id` to its connected peer.
+    pub fn socket_send(&mut self, id: SocketId, src: &[u8]) -> Result<usize, Errno> {
+        self.sockets.send(id, src)
+    }
+
+    /// Receives bytes or a datagram from `id`.
+    pub fn socket_recv(&mut self, id: SocketId, dst: &mut [u8]) -> Result<usize, Errno> {
+        self.sockets.recv(id, dst)
+    }
+
+    /// Shuts down part or all of a connected socket.
+    pub fn socket_shutdown(&mut self, id: SocketId, how: ShutdownHow) -> Result<(), Errno> {
+        self.sockets.shutdown(id, how)
+    }
+
+    /// Closes a socket handle and unlinks it from its peer.
+    pub fn socket_close(&mut self, id: SocketId) -> Result<(), Errno> {
+        self.sockets.close(id)
+    }
+
+    /// Blocks the currently running process on `key` when `current_val == expected_val` (`FUTEX_WAIT`).
+    pub fn futex_wait(
+        &mut self,
+        key: FutexKey,
+        current_val: u32,
+        expected_val: u32,
+    ) -> Result<(), Errno> {
+        let pid = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
+        self.futex.wait(key, pid, current_val, expected_val)
+    }
+
+    /// Wakes up to `max_wake` waiters on `key` in FIFO order (`FUTEX_WAKE`).
+    pub fn futex_wake(
+        &mut self,
+        key: FutexKey,
+        max_wake: usize,
+        out: &mut [Pid],
+    ) -> Result<usize, Errno> {
+        self.futex.wake(key, max_wake, out)
+    }
+
+    /// Wakes waiters on `from_key` and requeues remaining waiters to `to_key` (`FUTEX_REQUEUE`).
+    pub fn futex_requeue(
+        &mut self,
+        from_key: FutexKey,
+        to_key: FutexKey,
+        max_wake: usize,
+        max_requeue: usize,
+        woken_out: &mut [Pid],
+    ) -> Result<(usize, usize), Errno> {
+        self.futex
+            .requeue(from_key, to_key, max_wake, max_requeue, woken_out)
+    }
+
+    /// Cancels a specific task from the futex wait table.
+    pub fn futex_cancel_waiter(&mut self, pid: Pid) -> bool {
+        self.futex.cancel_waiter(pid)
+    }
+
+    /// Creates a new epoll instance in [`EpollTable`].
+    pub fn epoll_create(&mut self) -> Result<EpollId, Errno> {
+        self.epoll.create()
+    }
+
+    /// Registers `fd` with `event` on epoll instance `id` (`EPOLL_CTL_ADD`).
+    pub fn epoll_ctl_add(&mut self, id: EpollId, fd: Fd, event: EpollEvent) -> Result<(), Errno> {
+        self.epoll.ctl_add(id, fd, event)
+    }
+
+    /// Modifies the interest mask and user data for `fd` on epoll instance `id` (`EPOLL_CTL_MOD`).
+    pub fn epoll_ctl_mod(&mut self, id: EpollId, fd: Fd, event: EpollEvent) -> Result<(), Errno> {
+        self.epoll.ctl_mod(id, fd, event)
+    }
+
+    /// Removes `fd` from epoll instance `id` (`EPOLL_CTL_DEL`).
+    pub fn epoll_ctl_del(&mut self, id: EpollId, fd: Fd) -> Result<(), Errno> {
+        self.epoll.ctl_del(id, fd)
+    }
+
+    /// Polls ready events from epoll instance `id` into `out`.
+    pub fn epoll_poll_ready(
+        &mut self,
+        id: EpollId,
+        readiness: impl FnMut(Fd) -> EpollFlags,
+        out: &mut [EpollEvent],
+    ) -> Result<usize, Errno> {
+        self.epoll.poll_ready(id, readiness, out)
+    }
+
+    /// Destroys epoll instance `id`, invalidating stale handles.
+    pub fn epoll_remove(&mut self, id: EpollId) -> Option<EpollInstance> {
+        self.epoll.remove(id)
+    }
+
+    /// Registers a root process entry in [`ProcTable`].
+    pub fn proc_register_root(
+        &mut self,
+        pid: Pid,
+        uid: Uid,
+        gid: Gid,
+    ) -> Result<GenId<ProcMeta>, Errno> {
+        self.procs.register_root(pid, uid, gid)
+    }
+
+    /// Registers a child process in [`ProcTable`] inheriting parent metadata.
+    pub fn proc_spawn_child(
+        &mut self,
+        parent_pid: Pid,
+        child_pid: Pid,
+    ) -> Result<GenId<ProcMeta>, Errno> {
+        self.procs.spawn_child(parent_pid, child_pid)
+    }
+
+    /// Returns the parent PID of the currently running process from [`ProcTable`].
+    pub fn sys_getppid(&self) -> Result<Pid, Errno> {
+        let pid = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
+        self.procs.getppid(pid)
+    }
+
+    /// Returns the process group ID of `pid` from [`ProcTable`].
+    pub fn sys_getpgid(&self, pid: Pid) -> Result<Pid, Errno> {
+        self.procs.getpgid(pid)
+    }
+
+    /// Sets the process group ID of `pid` in [`ProcTable`].
+    pub fn sys_setpgid(&mut self, pid: Pid, new_pgid: Pid) -> Result<(), Errno> {
+        self.procs.setpgid(pid, new_pgid)
+    }
+
+    /// Returns the current working directory of the currently running process.
+    pub fn sys_getcwd(&self) -> Result<&str, Errno> {
+        let pid = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
+        self.procs.get_cwd(pid)
+    }
+
+    /// Sets the current working directory of the currently running process.
+    pub fn sys_chdir(&mut self, path: &str) -> Result<(), Errno> {
+        let pid = self.sched.current_task().ok_or(Errno::Esrch)?.pid;
+        self.procs.set_cwd(pid, path)
+    }
+
     fn dispatch_syscall(
         &mut self,
         req: SyscallReq<'_>,
@@ -292,13 +523,20 @@ impl DeterministicKernel {
     }
 
     /// Global machine-checked invariant audit across Scheduler, MemoryManager, VFS,
-    /// SignalTable, and PipeArena.
+    /// SignalTable, PipeArena, TimerWheel, SocketArena, FutexTable, EpollTable, and ProcTable.
     pub fn verify_all_invariants(&self) -> Result<(), Errno> {
         self.sched.verify_invariants()?;
         self.mm.verify_invariants()?;
         self.vfs.verify_invariants()?;
         self.signals.verify_invariants()?;
         self.pipes.verify_invariants()?;
+        self.timers.verify_invariants().map_err(|_| Errno::Einval)?;
+        if !self.sockets.verify_invariants() {
+            return Err(Errno::Einval);
+        }
+        self.futex.verify_invariants()?;
+        self.epoll.verify_invariants()?;
+        self.procs.verify_invariants()?;
         Ok(())
     }
 
@@ -312,6 +550,11 @@ impl DeterministicKernel {
         self.vfs.hash_state(&mut hasher);
         self.signals.hash_state(&mut hasher);
         self.pipes.hash_state(&mut hasher);
+        hasher.write_u64(self.timers.hash_state());
+        hasher.write_u64(self.sockets.hash_state());
+        self.futex.hash_state(&mut hasher);
+        self.epoll.hash_state(&mut hasher);
+        hasher.write_u64(self.procs.hash_state());
         hasher.finish()
     }
 }
@@ -676,6 +919,84 @@ mod tests {
             k.pipes.close_write(pipe_id)?;
             k.pipes.close_read(pipe_id)?;
             assert!(k.pipes.is_empty());
+            k.verify_all_invariants()
+        });
+        assert_eq!(result, Some(Ok(())));
+    }
+
+    #[test]
+    fn phase2_crates_wire_into_digest_invariants_and_helpers() {
+        let result = with_large_stack(|| -> Result<(), Errno> {
+            let mut k = DeterministicKernel::new();
+            let p1 = k.spawn_process(Uid(0), Gid(0))?;
+            let d0 = k.state_digest();
+
+            // ferrux-elf
+            assert_eq!(
+                DeterministicKernel::parse_elf64(b"not-elf"),
+                Err(Errno::Enoexec)
+            );
+            assert_eq!(
+                DeterministicKernel::parse_elf64_for_arch(b"not-elf", ElfArch::AArch64),
+                Err(Errno::Enoexec)
+            );
+
+            // ferrux-timer
+            let tid = k.timer_arm_after(TimerClockId::Monotonic, 1_000, 0, 14)?;
+            let d1 = k.state_digest();
+            assert_ne!(d0, d1);
+            let mut fired: [Option<FiredTimer>; 4] = [None; 4];
+            assert_eq!(k.timer_fire_due(TimerClockId::Monotonic, &mut fired)?, 0);
+            let _ = k.timer_cancel(tid)?;
+            let _ = k.timer_set_itimer(ItimerWhich::Real, 500, 0)?;
+            k.verify_all_invariants()?;
+
+            // ferrux-net
+            let (sa, sb) = k.socketpair(SocketType::Stream)?;
+            assert_eq!(k.socket_send(sa, b"ping")?, 4);
+            let mut sbuf = [0u8; 8];
+            let n = k.socket_recv(sb, &mut sbuf)?;
+            assert_eq!(sbuf.get(..n), Some(b"ping".as_slice()));
+            let d2 = k.state_digest();
+            assert_ne!(d1, d2);
+            k.socket_shutdown(sa, ShutdownHow::Write)?;
+            k.socket_close(sa)?;
+            k.socket_close(sb)?;
+            k.verify_all_invariants()?;
+
+            // ferrux-futex
+            let fkey = FutexKey::private(p1, VirtAddr(0x2000));
+            k.futex_wait(fkey, 7, 7)?;
+            let d3 = k.state_digest();
+            assert_ne!(d2, d3);
+            let mut woken = [Pid(0); 2];
+            assert_eq!(k.futex_wake(fkey, 1, &mut woken)?, 1);
+            assert_eq!(woken.first().copied(), Some(p1));
+            k.verify_all_invariants()?;
+
+            // ferrux-epoll
+            let eid = k.epoll_create()?;
+            k.epoll_ctl_add(eid, Fd(3), EpollEvent::new(EpollFlags::EPOLLIN, 33))?;
+            let d4 = k.state_digest();
+            assert_ne!(d3, d4);
+            let mut events = [EpollEvent::empty(); 2];
+            assert_eq!(
+                k.epoll_poll_ready(eid, |_| EpollFlags::EPOLLIN, &mut events)?,
+                1
+            );
+            k.epoll_ctl_del(eid, Fd(3))?;
+            assert!(k.epoll_remove(eid).is_some());
+            k.verify_all_invariants()?;
+
+            // ferrux-proc
+            let _ = k.proc_register_root(p1, Uid(0), Gid(0))?;
+            let _ = k.proc_spawn_child(p1, Pid(2))?;
+            assert_eq!(k.sys_getppid()?, Pid(0));
+            assert_eq!(k.sys_getpgid(p1)?, p1);
+            k.sys_chdir("/tmp")?;
+            assert_eq!(k.sys_getcwd()?, "/tmp");
+            let d5 = k.state_digest();
+            assert_ne!(d4, d5);
             k.verify_all_invariants()
         });
         assert_eq!(result, Some(Ok(())));
