@@ -77,4 +77,3 @@ fn hash_state_independent_of_insertion_order() {
 
     assert_eq!(d1.state_hash(), d2.state_hash());
 }
-EOF
