@@ -1,0 +1,16 @@
+[package]
+name = "ferrux-hal-x86-64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+ferrux-hal-tcb = { path = "../ferrux-hal-tcb" }
+# Required because `ferrux_hal_tcb::PageTableContract` takes `ferrux_abi::ProtFlags`
+# without re-exporting `ProtFlags` from `ferrux-hal-tcb`.
+ferrux-abi = { path = "../ferrux-abi" }
+
+[lints]
+workspace = true
