@@ -447,3 +447,179 @@ mod tests {
         assert_eq!(ft.verify_invariants(), Ok(()));
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn symbolic_key() -> FutexKey {
+        if kani::any() {
+            FutexKey::private(Pid(kani::any()), VirtAddr(kani::any()))
+        } else {
+            FutexKey::shared(kani::any(), kani::any())
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn proof_wait_slot_conservation_and_alignment_bounds() {
+        let mut ft = FutexTable::new();
+        let key = symbolic_key();
+        let pid = Pid(kani::any());
+        let current_val: u32 = kani::any();
+        let expected_val: u32 = kani::any();
+
+        let seq_before = ft.next_seq;
+        let res = ft.wait(key, pid, current_val, expected_val);
+
+        if !key.is_aligned() {
+            assert_eq!(res, Err(Errno::Einval));
+            assert_eq!(ft.len(), 0);
+            assert_eq!(ft.next_seq, seq_before);
+        } else if current_val != expected_val {
+            assert_eq!(res, Err(Errno::Eagain));
+            assert_eq!(ft.len(), 0);
+            assert_eq!(ft.next_seq, seq_before);
+        } else {
+            assert_eq!(res, Ok(()));
+            assert_eq!(ft.len(), 1);
+            assert_eq!(ft.waiter_count(key), 1);
+            assert!(ft.len() <= ft.capacity());
+            assert_eq!(ft.next_seq, seq_before.saturating_add(1));
+
+            // Duplicate PID must be rejected without consuming another slot.
+            let dup = ft.wait(key, pid, current_val, expected_val);
+            assert_eq!(dup, Err(Errno::Einval));
+            assert_eq!(ft.len(), 1);
+        }
+
+        assert!(ft.verify_invariants().is_ok());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn proof_wake_fifo_order_and_bounds() {
+        let mut ft = FutexTable::new();
+        let raw_addr: u64 = kani::any();
+        kani::assume((raw_addr & FUTEX_ALIGN_MASK) == 0);
+        let key = FutexKey::private(Pid(1), VirtAddr(raw_addr));
+
+        let p1 = Pid(kani::any());
+        let p2 = Pid(kani::any());
+        let p3 = Pid(kani::any());
+        kani::assume(p1 != p2 && p1 != p3 && p2 != p3);
+
+        assert_eq!(ft.wait(key, p1, 0, 0), Ok(()));
+        assert_eq!(ft.wait(key, p2, 0, 0), Ok(()));
+        assert_eq!(ft.wait(key, p3, 0, 0), Ok(()));
+        let len_before = ft.len();
+        assert_eq!(len_before, 3);
+
+        let max_wake: usize = kani::any();
+        kani::assume(max_wake <= 4);
+        let mut out = [Pid(0); 3];
+        let woken = ft.wake(key, max_wake, &mut out);
+        assert!(woken.is_ok());
+        let n = match woken {
+            Ok(n) => n,
+            Err(_) => return,
+        };
+
+        let expected = max_wake.min(out.len()).min(len_before);
+        assert_eq!(n, expected);
+        assert_eq!(ft.len().saturating_add(n), len_before);
+        assert_eq!(ft.waiter_count(key).saturating_add(n), len_before);
+
+        if n >= 1 {
+            assert_eq!(out.first(), Some(&p1));
+        }
+        if n >= 2 {
+            assert_eq!(out.get(1), Some(&p2));
+        }
+        if n >= 3 {
+            assert_eq!(out.get(2), Some(&p3));
+        }
+
+        assert!(ft.verify_invariants().is_ok());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn proof_requeue_slot_conservation_and_fifo_bounds() {
+        let mut ft = FutexTable::new();
+        let k1 = FutexKey::shared(1, 0x00);
+        let k2 = FutexKey::shared(1, 0x04);
+
+        let p_dst = Pid(kani::any());
+        let p1 = Pid(kani::any());
+        let p2 = Pid(kani::any());
+        kani::assume(p_dst != p1 && p_dst != p2 && p1 != p2);
+
+        assert_eq!(ft.wait(k2, p_dst, 0, 0), Ok(()));
+        assert_eq!(ft.wait(k1, p1, 0, 0), Ok(()));
+        assert_eq!(ft.wait(k1, p2, 0, 0), Ok(()));
+
+        let len_before = ft.len();
+        let k1_before = ft.waiter_count(k1);
+        let k2_before = ft.waiter_count(k2);
+
+        let max_wake: usize = kani::any();
+        let max_requeue: usize = kani::any();
+        kani::assume(max_wake <= 3 && max_requeue <= 3);
+
+        let mut woken_out = [Pid(0); 2];
+        let res = ft.requeue(k1, k2, max_wake, max_requeue, &mut woken_out);
+        assert!(res.is_ok());
+        let (woken, requeued) = match res {
+            Ok(pair) => pair,
+            Err(_) => return,
+        };
+
+        assert!(woken <= max_wake.min(woken_out.len()));
+        assert!(requeued <= max_requeue);
+        assert_eq!(ft.len().saturating_add(woken), len_before);
+        assert_eq!(
+            ft.waiter_count(k1)
+                .saturating_add(woken)
+                .saturating_add(requeued),
+            k1_before
+        );
+        assert_eq!(ft.waiter_count(k2), k2_before.saturating_add(requeued));
+
+        if woken >= 1 {
+            assert_eq!(woken_out.first(), Some(&p1));
+        }
+
+        // Oldest waiter on destination key must stay at the head of k2's FIFO queue.
+        let mut head = [Pid(0); 1];
+        let head_res = ft.wake(k2, 1, &mut head);
+        assert_eq!(head_res, Ok(1));
+        assert_eq!(head.first(), Some(&p_dst));
+
+        assert!(ft.verify_invariants().is_ok());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn proof_cancel_waiter_conservation_and_idempotence() {
+        let mut ft = FutexTable::new();
+        let key = FutexKey::shared(7, 0x10);
+        let p_enqueued = Pid(kani::any());
+        let p_target = Pid(kani::any());
+
+        assert_eq!(ft.wait(key, p_enqueued, 0, 0), Ok(()));
+        let removed = ft.cancel_waiter(p_target);
+
+        if p_target == p_enqueued {
+            assert!(removed);
+            assert_eq!(ft.len(), 0);
+            assert!(!ft.cancel_waiter(p_target));
+            assert_eq!(ft.len(), 0);
+        } else {
+            assert!(!removed);
+            assert_eq!(ft.len(), 1);
+        }
+
+        assert!(ft.verify_invariants().is_ok());
+    }
+}
