@@ -44,6 +44,14 @@ members = [
     "crates/ferrux-ext2",
     "crates/ferrux-tty",
     "crates/ferrux-eventfd",
+    "crates/ferrux-hal-x86-64",
+    "crates/ferrux-hal-rv64gc",
+    "crates/ferrux-hal-aarch64",
+    "crates/ferrux-sec",
+    "crates/ferrux-bpf",
+    "crates/ferrux-acpi",
+    "crates/ferrux-shm",
+    "crates/ferrux-procfs",
 ]
 
 [workspace.package]
