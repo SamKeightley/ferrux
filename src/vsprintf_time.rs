@@ -31,7 +31,7 @@ pub(super) fn write_time(
         iso: true,
         plain: false,
     };
-    if matches!(kind, b'R' | b'S' | b'T') {
+    if matches!(kind, b'R'..=b'T') {
         if *i < fmt.len() && fmt[*i] == b'd' {
             parsed.have_t = false;
             *i += 1;
