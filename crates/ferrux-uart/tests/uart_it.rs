@@ -1,0 +1,107 @@
+use ferrux_types::Errno;
+use ferrux_uart::{
+    FCR_CLEAR_RX, FCR_CLEAR_TX, FCR_FIFO_EN, IER_RDI, IER_RLSI, LCR_DLAB, LCR_EPS, LCR_PEN,
+    LCR_STB, LCR_WLS_MASK, LSR_DR, LSR_OE, LSR_TEMT, LSR_THRE, MCR_LOOP, Parity, REG_IER_DLM,
+    REG_IIR_FCR, REG_LCR, REG_LSR, REG_MCR, REG_RBR_THR_DLL, REG_SCR, StopBits, Uart16550,
+};
+
+#[test]
+fn dlab_divisor_setup_and_line_config() {
+    let mut uart: Uart16550<8> = Uart16550::new();
+
+    // Enable DLAB and program divisor 0x0123 (DLL=0x23, DLM=0x01).
+    assert_eq!(uart.write_reg(REG_LCR, LCR_DLAB | LCR_WLS_MASK), Ok(()));
+    assert_eq!(uart.write_reg(REG_RBR_THR_DLL, 0x23), Ok(()));
+    assert_eq!(uart.write_reg(REG_IER_DLM, 0x01), Ok(()));
+    assert_eq!(uart.read_reg(REG_RBR_THR_DLL), Ok(0x23));
+    assert_eq!(uart.read_reg(REG_IER_DLM), Ok(0x01));
+    assert_eq!(uart.baud_divisor(), 0x0123);
+
+    // Clear DLAB and configure 7E2.
+    assert_eq!(uart.write_reg(REG_LCR, 0x02 | LCR_PEN | LCR_EPS | LCR_STB), Ok(()));
+    let cfg = uart.line_config();
+    assert_eq!(cfg.baud_divisor, 0x0123);
+    assert_eq!(cfg.data_bits, 7);
+    assert_eq!(cfg.parity, Parity::Even);
+    assert_eq!(cfg.stop_bits, StopBits::Two);
+
+    // Scratch register and invalid offsets.
+    assert_eq!(uart.write_reg(REG_SCR, 0xA5), Ok(()));
+    assert_eq!(uart.read_reg(REG_SCR), Ok(0xA5));
+    assert_eq!(uart.read_reg(8), Err(Errno::Einval));
+    assert_eq!(uart.write_reg(9, 0), Err(Errno::Einval));
+}
+
+#[test]
+fn loopback_tx_to_rx_and_normal_tx_drain() {
+    let mut uart: Uart16550<4> = Uart16550::new();
+    assert_eq!(uart.write_reg(REG_IER_DLM, IER_RDI), Ok(()));
+    assert_eq!(uart.write_reg(REG_MCR, MCR_LOOP), Ok(()));
+    assert!(uart.is_loopback());
+
+    // Write via THR loops straight into RX FIFO.
+    assert_eq!(uart.write_reg(REG_RBR_THR_DLL, b'H'), Ok(()));
+    assert_eq!(uart.write_reg(REG_RBR_THR_DLL, b'i'), Ok(()));
+    assert_eq!(uart.rx_len(), 2);
+    assert_eq!(uart.read_reg(REG_IIR_FCR), Ok(0x04)); // RDI pending
+    assert_eq!(uart.read_reg(REG_LSR), Ok(LSR_DR | LSR_THRE | LSR_TEMT));
+
+    assert_eq!(uart.read_reg(REG_RBR_THR_DLL), Ok(b'H'));
+    assert_eq!(uart.read_reg(REG_RBR_THR_DLL), Ok(b'i'));
+    assert_eq!(uart.read_reg(REG_LSR), Ok(LSR_THRE | LSR_TEMT));
+    assert_eq!(uart.read_reg(REG_IIR_FCR), Ok(0x01)); // no interrupt
+
+    // Disable loopback and verify external TX drain.
+    assert_eq!(uart.write_reg(REG_MCR, 0), Ok(()));
+    assert_eq!(uart.write_reg(REG_RBR_THR_DLL, b'!'), Ok(()));
+    assert_eq!(uart.tx_len(), 1);
+    assert_eq!(uart.pop_tx(), Some(b'!'));
+    assert_eq!(uart.pop_tx(), None);
+}
+
+#[test]
+fn rx_fifo_overrun_latching_and_fcr_clear() {
+    let mut uart: Uart16550<2> = Uart16550::new();
+    assert_eq!(uart.write_reg(REG_IER_DLM, IER_RLSI | IER_RDI), Ok(()));
+
+    assert!(uart.push_rx(0x11));
+    assert!(uart.push_rx(0x22));
+    assert!(!uart.is_overrun());
+
+    // Third byte overflows RX FIFO and latches LSR_OE.
+    assert!(!uart.push_rx(0x33));
+    assert!(uart.is_overrun());
+    assert_eq!(uart.read_reg(REG_IIR_FCR), Ok(0x06)); // RLS interrupt priority
+
+    // Reading LSR reports OE and clears the latch.
+    assert_eq!(uart.read_reg(REG_LSR), Ok(LSR_DR | LSR_OE | LSR_THRE | LSR_TEMT));
+    assert!(!uart.is_overrun());
+    assert_eq!(uart.read_reg(REG_LSR), Ok(LSR_DR | LSR_THRE | LSR_TEMT));
+
+    // Clear FIFOs via FCR.
+    assert_eq!(
+        uart.write_reg(REG_IIR_FCR, FCR_FIFO_EN | FCR_CLEAR_RX | FCR_CLEAR_TX),
+        Ok(())
+    );
+    assert_eq!(uart.rx_len(), 0);
+    assert_eq!(uart.tx_len(), 0);
+}
+
+#[test]
+fn deterministic_hash_state_matches_identical_runs() {
+    fn trace() -> u64 {
+        let mut uart: Uart16550<8> = Uart16550::new();
+        let _ = uart.write_reg(REG_LCR, LCR_DLAB | LCR_WLS_MASK);
+        let _ = uart.write_reg(REG_RBR_THR_DLL, 12);
+        let _ = uart.write_reg(REG_LCR, LCR_WLS_MASK);
+        let _ = uart.write_reg(REG_MCR, MCR_LOOP);
+        let _ = uart.write_reg(REG_RBR_THR_DLL, b'F');
+        let _ = uart.write_reg(REG_RBR_THR_DLL, b'X');
+        uart.hash_state()
+    }
+
+    let h1 = trace();
+    let h2 = trace();
+    assert_eq!(h1, h2);
+    assert_ne!(h1, 0);
+}
