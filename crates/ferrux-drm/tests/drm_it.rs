@@ -128,4 +128,3 @@ fn vblank_progression_and_hash_determinism() {
 
     assert_eq!(d1.state_hash(), d2.state_hash());
 }
-EOF
