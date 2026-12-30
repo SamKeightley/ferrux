@@ -185,7 +185,9 @@ impl HardwareSubstrate for SimulatedSubstrate {
                     .console_bytes
                     .saturating_add(u64::try_from(*len).unwrap_or(0));
             }
-            HardwareEffect::HaltIfNoRunnableTasks => {}
+            HardwareEffect::HaltIfNoRunnableTasks
+            | HardwareEffect::SetFsBase { .. }
+            | HardwareEffect::SetGsBase { .. } => {}
         }
         Ok(())
     }

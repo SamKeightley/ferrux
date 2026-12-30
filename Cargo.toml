@@ -38,6 +38,7 @@ members = [
     "crates/ferrux-futex",
     "crates/ferrux-epoll",
     "crates/ferrux-proc",
+    "crates/ferrux-drivers-virtio",
 ]
 
 [workspace.package]

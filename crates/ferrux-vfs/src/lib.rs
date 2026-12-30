@@ -651,6 +651,7 @@ impl VfsState {
             Whence::SeekSet => 0,
             Whence::SeekCur => i64::try_from(current_offset).map_err(|_| Errno::Eoverflow)?,
             Whence::SeekEnd => i64::try_from(file_len).map_err(|_| Errno::Eoverflow)?,
+            Whence::SeekData | Whence::SeekHole => return Err(Errno::Enxio),
         };
         let target_i64 = base_i64.checked_add(delta).ok_or(Errno::Eoverflow)?;
         if target_i64 < 0 {
