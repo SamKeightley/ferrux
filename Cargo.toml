@@ -114,6 +114,15 @@ members = [
     "crates/ferrux-fb",
     "crates/ferrux-can",
     "crates/ferrux-pwm",
+    "crates/ferrux-pinctrl",
+    "crates/ferrux-regulator",
+    "crates/ferrux-alsa",
+    "crates/ferrux-mmio",
+    "crates/ferrux-irq",
+    "crates/ferrux-clk",
+    "crates/ferrux-mdio",
+    "crates/ferrux-mmc",
+    "crates/ferrux-hid",
 ]
 
 [workspace.package]
