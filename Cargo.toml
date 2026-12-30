@@ -105,6 +105,15 @@ members = [
     "crates/ferrux-kexec",
     "crates/ferrux-hwmon",
     "crates/ferrux-tpm",
+    "crates/ferrux-gpio",
+    "crates/ferrux-i2c",
+    "crates/ferrux-spi",
+    "crates/ferrux-usb",
+    "crates/ferrux-drm",
+    "crates/ferrux-evdev",
+    "crates/ferrux-fb",
+    "crates/ferrux-can",
+    "crates/ferrux-pwm",
 ]
 
 [workspace.package]
