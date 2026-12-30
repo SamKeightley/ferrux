@@ -88,6 +88,14 @@ members = [
     "crates/ferrux-loop",
     "crates/ferrux-dm",
     "crates/ferrux-cpuset",
+    "crates/ferrux-pidfd",
+    "crates/ferrux-landlock",
+    "crates/ferrux-swap",
+    "crates/ferrux-power",
+    "crates/ferrux-pci",
+    "crates/ferrux-ioprio",
+    "crates/ferrux-nvme",
+    "crates/ferrux-dma",
 ]
 
 [workspace.package]
