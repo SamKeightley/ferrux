@@ -61,6 +61,14 @@ members = [
     "crates/ferrux-sysfs",
     "crates/ferrux-tmpfs",
     "crates/ferrux-pty",
+    "crates/ferrux-timerfd",
+    "crates/ferrux-signalfd",
+    "crates/ferrux-msg",
+    "crates/ferrux-ptrace",
+    "crates/ferrux-sem",
+    "crates/ferrux-flock",
+    "crates/ferrux-splice",
+    "crates/ferrux-mqueue",
 ]
 
 [workspace.package]
