@@ -268,7 +268,7 @@ fn full_ring_wrap_alignment_sweep() {
         assert_eq!(pipe.verify_invariants(), Ok(()));
 
         // Drain in two asymmetric chunks that cross the wrap boundary.
-        let first_len = PIPE_BUF_SIZE.saturating_sub(offset).max(1).min(100);
+        let first_len = PIPE_BUF_SIZE.saturating_sub(offset).clamp(1, 100);
         let second_len = PIPE_BUF_SIZE.saturating_sub(first_len);
         let mut out = [0u8; PIPE_BUF_SIZE];
         let mut seq = base;
@@ -279,11 +279,9 @@ fn full_ring_wrap_alignment_sweep() {
         }
         assert_eq!(pipe.verify_invariants(), Ok(()));
 
-        if second_len > 0 {
-            if let Some(second) = out.get_mut(..second_len) {
-                assert_eq!(pipe.read(second), Ok(second_len));
-                let _ = assert_stream(second, seq);
-            }
+        if let Some(second) = out.get_mut(..second_len).filter(|s| !s.is_empty()) {
+            assert_eq!(pipe.read(second), Ok(second_len));
+            let _ = assert_stream(second, seq);
         }
         assert!(pipe.is_empty());
         assert_eq!(pipe.verify_invariants(), Ok(()));
