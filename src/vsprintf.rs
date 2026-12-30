@@ -301,7 +301,7 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 if i < fmt.len() && (fmt[i] == b'd' || fmt[i] == b'D') {
                     i += 1;
                     let mut depth = 1usize;
-                    if i < fmt.len() && matches!(fmt[i], b'2' | b'3' | b'4') {
+                    if i < fmt.len() && matches!(fmt[i], b'2'..=b'4') {
                         depth = (fmt[i] - b'0') as usize;
                         i += 1;
                     }
