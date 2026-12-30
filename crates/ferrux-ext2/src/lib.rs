@@ -1313,3 +1313,266 @@ impl<'a> Ext2Fs<'a> {
         Ok(hasher.finish())
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn proof_dir_entry_iter_bounded_no_panic() {
+        let data: [u8; 32] = kani::any();
+        let len: usize = kani::any();
+        let has_filetype: bool = kani::any();
+        kani::assume(len <= data.len());
+        let Some(slice) = data.get(..len) else {
+            return;
+        };
+
+        let mut iter = DirEntryIter::new(slice, has_filetype);
+        let mut steps = 0usize;
+        while steps < 8 {
+            let Some(item) = iter.next() else {
+                break;
+            };
+            match item {
+                Ok(entry) => {
+                    kani::assert(entry.inode != 0, "yielded dir entry must have non-zero inode");
+                    kani::assert(
+                        usize::from(entry.rec_len) >= EXT2_DIR_ENTRY_HEADER_SIZE,
+                        "rec_len must be at least header size",
+                    );
+                    kani::assert(entry.rec_len % 4 == 0, "rec_len must be 4-byte aligned");
+                    kani::assert(
+                        entry.name.len() == usize::from(entry.name_len),
+                        "name slice length must match name_len",
+                    );
+                    kani::assert(
+                        entry.name.len() <= EXT2_DIR_NAME_MAX,
+                        "name length must not exceed EXT2_DIR_NAME_MAX",
+                    );
+                }
+                Err(_) => break,
+            }
+            steps = steps.saturating_add(1);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_superblock_validate_and_block_offset_bounds() {
+        let sb = Superblock {
+            inodes_count: kani::any(),
+            blocks_count: kani::any(),
+            r_blocks_count: 0,
+            free_blocks_count: kani::any(),
+            free_inodes_count: kani::any(),
+            first_data_block: kani::any(),
+            log_block_size: kani::any(),
+            log_frag_size: 0,
+            blocks_per_group: kani::any(),
+            frags_per_group: 0,
+            inodes_per_group: kani::any(),
+            mtime: 0,
+            wtime: 0,
+            mnt_count: 0,
+            max_mnt_count: 0,
+            magic: kani::any(),
+            state: EXT2_VALID_FS,
+            errors: 0,
+            minor_rev_level: 0,
+            lastcheck: 0,
+            checkinterval: 0,
+            creator_os: 0,
+            rev_level: EXT2_DYNAMIC_REV,
+            def_resuid: 0,
+            def_resgid: 0,
+            first_ino: 11,
+            inode_size: kani::any(),
+            block_group_nr: 0,
+            feature_compat: 0,
+            feature_incompat: 0,
+            feature_ro_compat: 0,
+            uuid: [0u8; 16],
+            volume_name: [0u8; 16],
+        };
+        let block_num: u32 = kani::any();
+
+        if sb.validate().is_ok() {
+            kani::assert(sb.magic == EXT2_SUPER_MAGIC, "magic must be EXT2_SUPER_MAGIC");
+            kani::assert(
+                sb.log_block_size <= EXT2_MAX_LOG_BLOCK_SIZE,
+                "log_block_size must be <= EXT2_MAX_LOG_BLOCK_SIZE",
+            );
+            let Ok(bsize) = sb.block_size() else {
+                kani::assert(false, "validated superblock must have valid block_size");
+                return;
+            };
+            kani::assert(
+                (1024..=65536).contains(&bsize),
+                "block size must be within 1 KiB..=64 KiB",
+            );
+            kani::assert(
+                sb.inode_size >= EXT2_INODE_SIZE_REV0
+                    && sb.inode_size.is_power_of_two()
+                    && u32::from(sb.inode_size) <= bsize,
+                "inode size must be power-of-two within [128, block_size]",
+            );
+            if block_num >= sb.blocks_count {
+                kani::assert(
+                    sb.block_offset(block_num) == Err(Ext2Error::BlockOutOfBounds(block_num)),
+                    "out-of-bounds block must return BlockOutOfBounds",
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn proof_inode_parse_and_file_type_bounds() {
+        let raw: [u8; 128] = kani::any();
+        let len: usize = kani::any();
+        let inode_size: u16 = kani::any();
+        kani::assume(len <= raw.len());
+        let Some(slice) = raw.get(..len) else {
+            return;
+        };
+
+        let res = Inode::parse(slice, inode_size);
+        if inode_size < EXT2_INODE_SIZE_REV0 || !inode_size.is_power_of_two() {
+            kani::assert(
+                res == Err(Ext2Error::InvalidInodeSize(inode_size)),
+                "invalid inode size must be rejected",
+            );
+            return;
+        }
+        if len < usize::from(inode_size) {
+            kani::assert(
+                res == Err(Ext2Error::BufferTooShort),
+                "short buffer must return BufferTooShort",
+            );
+            return;
+        }
+        if let Ok(inode) = res {
+            kani::assert(
+                inode.permissions() <= 0x0FFF,
+                "permissions must fit in 12 bits",
+            );
+            kani::assert(
+                inode.is_dir() == (inode.file_type() == FileType::Directory),
+                "is_dir must match FileType::Directory",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod kani_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn dir_entry_iter_rejects_malformed_and_bounds_names() {
+        // Too short for header
+        let short = [0u8; 4];
+        let mut iter = DirEntryIter::new(&short, true);
+        assert_eq!(iter.next(), Some(Err(Ext2Error::InvalidDirEntry)));
+        assert_eq!(iter.next(), None);
+
+        // Unaligned rec_len (10)
+        let mut bad_align = [0u8; 12];
+        if let Some(slot) = bad_align.get_mut(4..6) {
+            slot.copy_from_slice(&10u16.to_le_bytes());
+        }
+        let mut iter2 = DirEntryIter::new(&bad_align, true);
+        assert_eq!(iter2.next(), Some(Err(Ext2Error::InvalidDirEntry)));
+
+        // Valid entry "ok"
+        let mut valid = [0u8; 12];
+        if let Some(slot) = valid.get_mut(0..4) {
+            slot.copy_from_slice(&2u32.to_le_bytes());
+        }
+        if let Some(slot) = valid.get_mut(4..6) {
+            slot.copy_from_slice(&12u16.to_le_bytes());
+        }
+        if let Some(slot) = valid.get_mut(6) {
+            *slot = 2;
+        }
+        if let Some(slot) = valid.get_mut(7) {
+            *slot = EXT2_FT_REG_FILE;
+        }
+        if let Some(slot) = valid.get_mut(8..10) {
+            slot.copy_from_slice(b"ok");
+        }
+        let mut iter3 = DirEntryIter::new(&valid, true);
+        match iter3.next() {
+            Some(Ok(entry)) => {
+                assert_eq!(entry.inode, 2);
+                assert_eq!(entry.name, b"ok");
+                assert_eq!(entry.file_type, FileType::RegularFile);
+                assert_eq!(entry.rec_len % 4, 0);
+            }
+            other => {
+                assert!(other.is_some());
+            }
+        }
+        assert_eq!(iter3.next(), None);
+    }
+
+    #[test]
+    fn superblock_validate_and_block_offset_bounds() {
+        let mut sb = Superblock {
+            inodes_count: 16,
+            blocks_count: 64,
+            r_blocks_count: 0,
+            free_blocks_count: 32,
+            free_inodes_count: 14,
+            first_data_block: 1,
+            log_block_size: 0,
+            log_frag_size: 0,
+            blocks_per_group: 64,
+            frags_per_group: 64,
+            inodes_per_group: 16,
+            mtime: 0,
+            wtime: 0,
+            mnt_count: 0,
+            max_mnt_count: 0,
+            magic: EXT2_SUPER_MAGIC,
+            state: EXT2_VALID_FS,
+            errors: 0,
+            minor_rev_level: 0,
+            lastcheck: 0,
+            checkinterval: 0,
+            creator_os: 0,
+            rev_level: EXT2_DYNAMIC_REV,
+            def_resuid: 0,
+            def_resgid: 0,
+            first_ino: 11,
+            inode_size: EXT2_INODE_SIZE_REV0,
+            block_group_nr: 0,
+            feature_compat: 0,
+            feature_incompat: 0,
+            feature_ro_compat: 0,
+            uuid: [0u8; 16],
+            volume_name: [0u8; 16],
+        };
+        assert_eq!(sb.validate(), Ok(()));
+        assert_eq!(sb.block_offset(64), Err(Ext2Error::BlockOutOfBounds(64)));
+        assert_eq!(sb.block_offset(2), Ok(2048));
+        sb.inode_size = 192;
+        assert_eq!(sb.validate(), Err(Ext2Error::InvalidInodeSize(192)));
+    }
+
+    #[test]
+    fn inode_parse_and_file_type_bounds() {
+        let mut raw = [0u8; 128];
+        if let Some(slot) = raw.get_mut(0..2) {
+            slot.copy_from_slice(&(S_IFDIR | 0o755).to_le_bytes());
+        }
+        assert_eq!(Inode::parse(&raw, 100), Err(Ext2Error::InvalidInodeSize(100)));
+        if let Some(short) = raw.get(..64) {
+            assert_eq!(Inode::parse(short, 128), Err(Ext2Error::BufferTooShort));
+        }
+        if let Ok(inode) = Inode::parse(&raw, 128) {
+            assert!(inode.is_dir());
+            assert_eq!(inode.file_type(), FileType::Directory);
+            assert_eq!(inode.permissions(), 0o755);
+        }
+    }
+}

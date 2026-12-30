@@ -600,3 +600,172 @@ fn hash_entry(hasher: &mut DeterministicHasher, entry: &CpioEntry<'_>) -> Result
     hasher.write_bytes(entry.data);
     Ok(())
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn proof_cpio_header_parse_bounded_panic_free() {
+        let buf: [u8; CPIO_NEWC_HEADER_LEN] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= CPIO_NEWC_HEADER_LEN);
+        let Some(slice) = buf.get(..len) else {
+            return;
+        };
+
+        let res = CpioHeader::parse(slice);
+        if len < CPIO_NEWC_HEADER_LEN {
+            kani::assert(
+                res == Err(InitramfsError::TruncatedHeader),
+                "short slice must return TruncatedHeader",
+            );
+            return;
+        }
+        match res {
+            Ok(hdr) => {
+                kani::assert(
+                    slice.get(..6) == Some(CPIO_NEWC_MAGIC.as_slice()),
+                    "parsed header must have newc magic",
+                );
+                kani::assert(
+                    hdr.permissions() <= S_PERM_MASK,
+                    "permissions must be masked to S_PERM_MASK",
+                );
+                let _ = hdr.kind();
+            }
+            Err(err) => {
+                kani::assert(
+                    matches!(err, InitramfsError::BadMagic | InitramfsError::InvalidHex),
+                    "full-length header parse error must be BadMagic or InvalidHex",
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn proof_validate_path_rejects_traversal_and_absolute() {
+        let buf: [u8; 8] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let Some(slice) = buf.get(..len) else {
+            return;
+        };
+        let Ok(path) = str::from_utf8(slice) else {
+            return;
+        };
+
+        if let Ok(validated) = validate_path(path) {
+            kani::assert(validated == path, "validated path must equal input");
+            kani::assert(!validated.is_empty(), "validated path must be non-empty");
+            kani::assert(
+                !validated.starts_with('/'),
+                "validated path must not be absolute",
+            );
+            kani::assert(
+                !validated.as_bytes().contains(&0),
+                "validated path must not contain interior NUL",
+            );
+            for comp in validated.split('/') {
+                kani::assert(comp != "..", "validated path must not contain '..'");
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn proof_align4_pad_and_parse_hex_u32_invariants() {
+        let offset: usize = kani::any();
+        kani::assume(offset <= usize::MAX.saturating_sub(4));
+        if let Ok(pad) = align4_pad(offset) {
+            kani::assert(pad < 4, "4-byte alignment pad must be < 4");
+            kani::assert(
+                (offset.wrapping_add(pad)) & 3 == 0,
+                "offset + pad must be 4-byte aligned",
+            );
+        } else {
+            kani::assert(false, "align4_pad must succeed");
+        }
+
+        let hex_bytes: [u8; 8] = kani::any();
+        match parse_hex_u32(&hex_bytes) {
+            Ok(_) => {
+                for &b in &hex_bytes {
+                    kani::assert(b.is_ascii_hexdigit(), "accepted byte must be ASCII hex");
+                }
+            }
+            Err(err) => {
+                kani::assert(
+                    err == InitramfsError::InvalidHex,
+                    "invalid hex bytes must return InvalidHex",
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod kani_invariant_tests {
+    use super::*;
+
+    fn encode_hex_u32(val: u32) -> [u8; 8] {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = [b'0'; 8];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let shift = 28u32.saturating_sub((i as u32).saturating_mul(4));
+            let nibble = ((val >> shift) & 0x0f) as usize;
+            if let Some(&ch) = HEX.get(nibble) {
+                *slot = ch;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn cpio_header_parse_truncated_and_bad_magic() {
+        let mut buf = [b'0'; CPIO_NEWC_HEADER_LEN];
+        for len in 0..CPIO_NEWC_HEADER_LEN {
+            if let Some(slice) = buf.get(..len) {
+                assert_eq!(CpioHeader::parse(slice), Err(InitramfsError::TruncatedHeader));
+            }
+        }
+        assert_eq!(CpioHeader::parse(&buf), Err(InitramfsError::BadMagic));
+
+        if let Some(magic_slot) = buf.get_mut(..6) {
+            magic_slot.copy_from_slice(CPIO_NEWC_MAGIC);
+        }
+        if let Some(mode_slot) = buf.get_mut(14..22) {
+            mode_slot.copy_from_slice(&encode_hex_u32(S_IFREG | 0o644));
+        }
+        let Ok(hdr) = CpioHeader::parse(&buf) else {
+            return;
+        };
+        assert_eq!(hdr.permissions(), 0o644);
+        assert_eq!(hdr.kind(), Ok(EntryKind::File));
+    }
+
+    #[test]
+    fn validate_path_invariants() {
+        assert_eq!(validate_path(""), Err(InitramfsError::EmptyPath));
+        assert_eq!(validate_path("/etc/passwd"), Err(InitramfsError::AbsolutePath));
+        assert_eq!(validate_path("a\0b"), Err(InitramfsError::InteriorNul));
+        assert_eq!(validate_path(".."), Err(InitramfsError::PathTraversal));
+        assert_eq!(validate_path("foo/../bar"), Err(InitramfsError::PathTraversal));
+        assert_eq!(validate_path("bin/init"), Ok("bin/init"));
+        assert_eq!(validate_path("a..b/c"), Ok("a..b/c"));
+    }
+
+    #[test]
+    fn align4_pad_and_parse_hex_u32_invariants() {
+        for off in 0..32usize {
+            let Ok(pad) = align4_pad(off) else {
+                continue;
+            };
+            assert!(pad < 4);
+            assert_eq!(off.wrapping_add(pad) & 3, 0);
+        }
+        let encoded = encode_hex_u32(0xdead_beef);
+        assert_eq!(parse_hex_u32(&encoded), Ok(0xdead_beef));
+        assert_eq!(parse_hex_u32(b"0000000g"), Err(InitramfsError::InvalidHex));
+        assert_eq!(parse_hex_u32(b"0000"), Err(InitramfsError::InvalidHex));
+    }
+}

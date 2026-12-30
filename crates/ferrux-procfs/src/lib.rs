@@ -940,3 +940,120 @@ impl Procfs {
         writeln!(w, "Threads:\t{}", s.threads)
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn proof_proc_file_from_path_roundtrip_and_bounds() {
+        let buf: [u8; 16] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        if let Some(slice) = buf.get(..len)
+            && let Ok(s) = str::from_utf8(slice)
+        {
+            let _ = ProcFile::from_path(s);
+        }
+
+        for file in ProcFile::ALL {
+            kani::assert(
+                ProcFile::from_path(file.path()) == Ok(file),
+                "ProcFile::from_path must round-trip canonical paths",
+            );
+        }
+    }
+
+    #[kani::proof]
+    fn proof_offset_writer_bounds_and_eof() {
+        let procfs = Procfs::new();
+        let offset: usize = kani::any();
+        let out_len: usize = kani::any();
+        kani::assume(offset <= 128);
+        kani::assume(out_len <= 32);
+
+        let mut out = [0u8; 32];
+        let Some(dst) = out.get_mut(..out_len) else {
+            return;
+        };
+        let Ok(total_len) = procfs.render_len(ProcFile::Uptime) else {
+            kani::assert(false, "render_len must succeed for Uptime");
+            return;
+        };
+        let Ok(n) = procfs.read_file(ProcFile::Uptime, offset, dst) else {
+            kani::assert(false, "read_file must succeed for Uptime");
+            return;
+        };
+        kani::assert(n <= out_len, "read_file must not exceed caller buffer");
+        if offset >= total_len {
+            kani::assert(n == 0, "offset at or past EOF must return 0 bytes");
+        }
+    }
+
+    #[kani::proof]
+    fn proof_uptime_snapshot_from_ticks_bounds() {
+        let uptime: u64 = kani::any();
+        let idle: u64 = kani::any();
+        let snap = UptimeSnapshot::from_ticks(LogicalTick(uptime), LogicalTick(idle));
+        kani::assert(snap.uptime_centisecs < 100, "uptime centisecs must be < 100");
+        kani::assert(snap.idle_centisecs < 100, "idle centisecs must be < 100");
+        kani::assert(
+            snap.uptime_secs == uptime / NANOS_PER_SEC,
+            "uptime_secs must match integer seconds",
+        );
+        kani::assert(
+            snap.idle_secs == idle / NANOS_PER_SEC,
+            "idle_secs must match integer seconds",
+        );
+    }
+}
+
+#[cfg(test)]
+mod kani_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn proc_file_from_path_roundtrip_and_unknown() {
+        for file in ProcFile::ALL {
+            assert_eq!(ProcFile::from_path(file.path()), Ok(file));
+        }
+        assert_eq!(ProcFile::from_path("/proc/version"), Ok(ProcFile::Version));
+        assert_eq!(ProcFile::from_path("does_not_exist"), Err(Errno::Enoent));
+    }
+
+    #[test]
+    fn offset_writer_bounds_and_eof_semantics() {
+        let procfs = Procfs::new();
+        let Ok(total_len) = procfs.render_len(ProcFile::Uptime) else {
+            return;
+        };
+        let mut out = [0u8; 32];
+        for offset in 0..=total_len.saturating_add(4) {
+            for out_len in [0usize, 1, 4, 32] {
+                if let Some(dst) = out.get_mut(..out_len)
+                    && let Ok(n) = procfs.read_file(ProcFile::Uptime, offset, dst)
+                {
+                    assert!(n <= out_len);
+                    if offset >= total_len || out_len == 0 {
+                        assert_eq!(n, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uptime_snapshot_from_ticks_bounds() {
+        for &(up, idle) in &[
+            (0u64, 0u64),
+            (1_234_567_890, 999_999_999),
+            (u64::MAX, u64::MAX.saturating_sub(1)),
+        ] {
+            let snap = UptimeSnapshot::from_ticks(LogicalTick(up), LogicalTick(idle));
+            assert!(snap.uptime_centisecs < 100);
+            assert!(snap.idle_centisecs < 100);
+            assert_eq!(snap.uptime_secs, up / NANOS_PER_SEC);
+            assert_eq!(snap.idle_secs, idle / NANOS_PER_SEC);
+        }
+    }
+}
