@@ -69,6 +69,16 @@ members = [
     "crates/ferrux-flock",
     "crates/ferrux-splice",
     "crates/ferrux-mqueue",
+    "crates/ferrux-xattr",
+    "crates/ferrux-rlimit",
+    "crates/ferrux-keyring",
+    "crates/ferrux-audit",
+    "crates/ferrux-devtmpfs",
+    "crates/ferrux-mount",
+    "crates/ferrux-kmsg",
+    "crates/ferrux-perf",
+    "crates/ferrux-netlink",
+    "crates/ferrux-memfd",
 ]
 
 [workspace.package]
