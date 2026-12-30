@@ -96,6 +96,15 @@ members = [
     "crates/ferrux-ioprio",
     "crates/ferrux-nvme",
     "crates/ferrux-dma",
+    "crates/ferrux-io-uring",
+    "crates/ferrux-efivar",
+    "crates/ferrux-thermal",
+    "crates/ferrux-iommu",
+    "crates/ferrux-pstore",
+    "crates/ferrux-hv",
+    "crates/ferrux-kexec",
+    "crates/ferrux-hwmon",
+    "crates/ferrux-tpm",
 ]
 
 [workspace.package]
