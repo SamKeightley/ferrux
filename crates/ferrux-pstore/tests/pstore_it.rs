@@ -92,4 +92,3 @@ fn hash_state_is_deterministic() {
     assert_eq!(s2.erase(RecordId(1)), Ok(()));
     assert_ne!(s1.state_hash(), s2.state_hash());
 }
-EOF
