@@ -1,0 +1,336 @@
+//! Deterministic, zero-allocation PCI configuration space model for Ferrux.
+//!
+//! Provides `#![no_std]`, `#![forbid(unsafe_code)]` primitives for:
+//! - [`Bdf`] (`bus`, `device`, `function`) addressing with bounds validation and ECAM offset
+//!   calculation.
+//! - 256-byte standard PCI Type 0 configuration header little-endian encode/decode
+//!   ([`PciHeaderType0`]).
+//! - [`PciBar`] decoding for 32-bit memory, 64-bit memory, and I/O space BARs.
+//! - Bounded PCI capability linked-list traversal ([`PciCapIter`]) with cycle detection.
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+use ferrux_types::Errno;
+
+/// Standard PCI configuration space size (non-extended).
+pub const PCI_CONFIG_SIZE: usize = 256;
+/// PCIe ECAM per-function configuration space size (4 KiB).
+pub const PCI_ECAM_FUNC_SIZE: u16 = 4096;
+/// Maximum valid PCI device number per bus (`0..32`).
+pub const PCI_MAX_DEVICES: u8 = 32;
+/// Maximum valid PCI function number per device (`0..8`).
+pub const PCI_MAX_FUNCTIONS: u8 = 8;
+
+/// PCI Status Register bit indicating a valid capabilities linked list at offset `0x34`.
+pub const PCI_STATUS_CAP_LIST: u16 = 1 << 4;
+
+/// Maximum number of 4-byte-aligned offsets in a 256-byte configuration space.
+const CAP_OFFSET_MASK: u8 = 0xFC;
+
+/// PCI Bus/Device/Function address.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Bdf {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+}
+
+impl Bdf {
+    /// Constructs a validated `Bdf` (`device < 32`, `function < 8`).
+    pub const fn new(bus: u8, device: u8, function: u8) -> Result<Self, Errno> {
+        if device >= PCI_MAX_DEVICES || function >= PCI_MAX_FUNCTIONS {
+            return Err(Errno::Einval);
+        }
+        Ok(Self {
+            bus,
+            device,
+            function,
+        })
+    }
+
+    /// Returns `true` if `device < 32` and `function < 8`.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        self.device < PCI_MAX_DEVICES && self.function < PCI_MAX_FUNCTIONS
+    }
+
+    /// Computes the PCIe ECAM byte offset for `reg_offset` within this function's 4 KiB window.
+    pub const fn ecam_offset(self, reg_offset: u16) -> Result<u64, Errno> {
+        if !self.is_valid() || reg_offset >= PCI_ECAM_FUNC_SIZE {
+            return Err(Errno::Einval);
+        }
+        let bus = (self.bus as u64) << 20;
+        let dev = (self.device as u64) << 15;
+        let func = (self.function as u64) << 12;
+        Ok(bus | dev | func | (reg_offset as u64))
+    }
+}
+
+/// Standard 256-byte PCI Type 0 configuration header (endpoints).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
+pub struct PciHeaderType0 {
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub command: u16,
+    pub status: u16,
+    pub revision_id: u8,
+    pub prog_if: u8,
+    pub subclass: u8,
+    pub class_code: u8,
+    pub cache_line_size: u8,
+    pub latency_timer: u8,
+    pub header_type: u8,
+    pub bist: u8,
+    pub bars: [u32; 6],
+    pub cardbus_cis_ptr: u32,
+    pub subsystem_vendor_id: u16,
+    pub subsystem_id: u16,
+    pub expansion_rom_base: u32,
+    pub capabilities_ptr: u8,
+    pub interrupt_line: u8,
+    pub interrupt_pin: u8,
+    pub min_grant: u8,
+    pub max_latency: u8,
+}
+
+impl PciHeaderType0 {
+    /// Encodes this Type 0 header into the first 64 bytes of a 256-byte LE config buffer.
+    pub fn encode(&self, buf: &mut [u8; PCI_CONFIG_SIZE]) {
+        write_u16_le(buf, 0x00, self.vendor_id);
+        write_u16_le(buf, 0x02, self.device_id);
+        write_u16_le(buf, 0x04, self.command);
+        write_u16_le(buf, 0x06, self.status);
+        write_u8(buf, 0x08, self.revision_id);
+        write_u8(buf, 0x09, self.prog_if);
+        write_u8(buf, 0x0A, self.subclass);
+        write_u8(buf, 0x0B, self.class_code);
+        write_u8(buf, 0x0C, self.cache_line_size);
+        write_u8(buf, 0x0D, self.latency_timer);
+        write_u8(buf, 0x0E, self.header_type);
+        write_u8(buf, 0x0F, self.bist);
+
+        for (i, &bar) in self.bars.iter().enumerate() {
+            if let Some(off) = i.checked_mul(4).and_then(|v| v.checked_add(0x10)) {
+                write_u32_le(buf, off, bar);
+            }
+        }
+
+        write_u32_le(buf, 0x28, self.cardbus_cis_ptr);
+        write_u16_le(buf, 0x2C, self.subsystem_vendor_id);
+        write_u16_le(buf, 0x2E, self.subsystem_id);
+        write_u32_le(buf, 0x30, self.expansion_rom_base);
+        write_u8(buf, 0x34, self.capabilities_ptr);
+        write_u8(buf, 0x3C, self.interrupt_line);
+        write_u8(buf, 0x3D, self.interrupt_pin);
+        write_u8(buf, 0x3E, self.min_grant);
+        write_u8(buf, 0x3F, self.max_latency);
+    }
+
+    /// Decodes a standard Type 0 header from a 256-byte LE config buffer.
+    ///
+    /// Rejects non-Type-0 headers (`(header_type & 0x7F) != 0`) with [`Errno::Einval`].
+    pub fn decode(buf: &[u8; PCI_CONFIG_SIZE]) -> Result<Self, Errno> {
+        let header_type = read_u8(buf, 0x0E)?;
+        if (header_type & 0x7F) != 0 {
+            return Err(Errno::Einval);
+        }
+
+        let mut bars = [0u32; 6];
+        for (i, slot) in bars.iter_mut().enumerate() {
+            let off = i
+                .checked_mul(4)
+                .and_then(|v| v.checked_add(0x10))
+                .ok_or(Errno::Einval)?;
+            *slot = read_u32_le(buf, off)?;
+        }
+
+        Ok(Self {
+            vendor_id: read_u16_le(buf, 0x00)?,
+            device_id: read_u16_le(buf, 0x02)?,
+            command: read_u16_le(buf, 0x04)?,
+            status: read_u16_le(buf, 0x06)?,
+            revision_id: read_u8(buf, 0x08)?,
+            prog_if: read_u8(buf, 0x09)?,
+            subclass: read_u8(buf, 0x0A)?,
+            class_code: read_u8(buf, 0x0B)?,
+            cache_line_size: read_u8(buf, 0x0C)?,
+            latency_timer: read_u8(buf, 0x0D)?,
+            header_type,
+            bist: read_u8(buf, 0x0F)?,
+            bars,
+            cardbus_cis_ptr: read_u32_le(buf, 0x28)?,
+            subsystem_vendor_id: read_u16_le(buf, 0x2C)?,
+            subsystem_id: read_u16_le(buf, 0x2E)?,
+            expansion_rom_base: read_u32_le(buf, 0x30)?,
+            capabilities_ptr: read_u8(buf, 0x34)?,
+            interrupt_line: read_u8(buf, 0x3C)?,
+            interrupt_pin: read_u8(buf, 0x3D)?,
+            min_grant: read_u8(buf, 0x3E)?,
+            max_latency: read_u8(buf, 0x3F)?,
+        })
+    }
+}
+
+/// Decoded PCI Base Address Register (BAR).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum PciBar {
+    /// Unimplemented / zero BAR.
+    None,
+    /// 32-bit memory-mapped BAR.
+    Memory32 { base: u32, prefetchable: bool },
+    /// 64-bit memory-mapped BAR spanning two consecutive BAR slots.
+    Memory64 { base: u64, prefetchable: bool },
+    /// Port I/O BAR.
+    Io { base: u32 },
+}
+
+/// Decodes BAR at `index` from a Type 0 BAR array, returning `(decoded_bar, slots_consumed)`.
+///
+/// 64-bit memory BARs consume 2 slots; all other BARs consume 1 slot.
+pub fn decode_bar(bars: &[u32; 6], index: usize) -> Result<(PciBar, usize), Errno> {
+    let raw = *bars.get(index).ok_or(Errno::Einval)?;
+    if raw == 0 {
+        return Ok((PciBar::None, 1));
+    }
+
+    if (raw & 0x1) != 0 {
+        // I/O space BAR: bits [31:2] hold base address.
+        return Ok((PciBar::Io { base: raw & !0x3 }, 1));
+    }
+
+    let mem_type = (raw >> 1) & 0x3;
+    let prefetchable = (raw & 0x8) != 0;
+    let lo_base = raw & !0xF;
+
+    match mem_type {
+        0 => Ok((
+            PciBar::Memory32 {
+                base: lo_base,
+                prefetchable,
+            },
+            1,
+        )),
+        2 => {
+            let hi_idx = index.checked_add(1).ok_or(Errno::Einval)?;
+            let hi = *bars.get(hi_idx).ok_or(Errno::Einval)?;
+            let base = (u64::from(hi) << 32) | u64::from(lo_base);
+            Ok((
+                PciBar::Memory64 { base, prefetchable },
+                2,
+            ))
+        }
+        _ => Err(Errno::Einval),
+    }
+}
+
+/// Entry read from the PCI capability linked list.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct PciCap {
+    pub id: u8,
+    pub offset: u8,
+    pub next: u8,
+}
+
+/// Bounded iterator over a PCI device's capability linked list with cycle detection.
+#[derive(Debug, Clone)]
+pub struct PciCapIter<'a> {
+    config: &'a [u8; PCI_CONFIG_SIZE],
+    current: u8,
+    visited_mask: u64,
+    steps: usize,
+    max_steps: usize,
+}
+
+/// Returns a bounded iterator over PCI capabilities in `config`, terminating after `max_steps`
+/// entries or immediately upon encountering a cycle, zero pointer, or invalid offset.
+#[must_use]
+pub fn iter_capabilities(config: &[u8; PCI_CONFIG_SIZE], max_steps: usize) -> PciCapIter<'_> {
+    let status = read_u16_le(config, 0x06).unwrap_or(0);
+    let head = if (status & PCI_STATUS_CAP_LIST) != 0 {
+        read_u8(config, 0x34).unwrap_or(0) & CAP_OFFSET_MASK
+    } else {
+        0
+    };
+    PciCapIter {
+        config,
+        current: head,
+        visited_mask: 0,
+        steps: 0,
+        max_steps,
+    }
+}
+
+impl Iterator for PciCapIter<'_> {
+    type Item = PciCap;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.steps >= self.max_steps || self.current < 0x40 {
+            return None;
+        }
+        let offset = self.current & CAP_OFFSET_MASK;
+        let bit_idx = u32::from(offset >> 2);
+        let bit = 1u64.checked_shl(bit_idx)?;
+        if (self.visited_mask & bit) != 0 {
+            // Cycle detected; terminate cleanly.
+            self.current = 0;
+            return None;
+        }
+        self.visited_mask |= bit;
+
+        let off_usize = usize::from(offset);
+        let id = read_u8(self.config, off_usize).ok()?;
+        let next_off = off_usize.checked_add(1)?;
+        let raw_next = read_u8(self.config, next_off).ok()?;
+        let next = raw_next & CAP_OFFSET_MASK;
+
+        self.steps = self.steps.saturating_add(1);
+        self.current = next;
+
+        Some(PciCap { id, offset, next })
+    }
+}
+
+fn read_u8(buf: &[u8; PCI_CONFIG_SIZE], offset: usize) -> Result<u8, Errno> {
+    buf.get(offset).copied().ok_or(Errno::Einval)
+}
+
+fn read_u16_le(buf: &[u8; PCI_CONFIG_SIZE], offset: usize) -> Result<u16, Errno> {
+    let end = offset.checked_add(2).ok_or(Errno::Einval)?;
+    let bytes = buf.get(offset..end).ok_or(Errno::Einval)?;
+    let b0 = *bytes.first().ok_or(Errno::Einval)?;
+    let b1 = *bytes.get(1).ok_or(Errno::Einval)?;
+    Ok(u16::from_le_bytes([b0, b1]))
+}
+
+fn read_u32_le(buf: &[u8; PCI_CONFIG_SIZE], offset: usize) -> Result<u32, Errno> {
+    let end = offset.checked_add(4).ok_or(Errno::Einval)?;
+    let bytes = buf.get(offset..end).ok_or(Errno::Einval)?;
+    let b0 = *bytes.first().ok_or(Errno::Einval)?;
+    let b1 = *bytes.get(1).ok_or(Errno::Einval)?;
+    let b2 = *bytes.get(2).ok_or(Errno::Einval)?;
+    let b3 = *bytes.get(3).ok_or(Errno::Einval)?;
+    Ok(u32::from_le_bytes([b0, b1, b2, b3]))
+}
+
+fn write_u8(buf: &mut [u8; PCI_CONFIG_SIZE], offset: usize, val: u8) {
+    if let Some(slot) = buf.get_mut(offset) {
+        *slot = val;
+    }
+}
+
+fn write_u16_le(buf: &mut [u8; PCI_CONFIG_SIZE], offset: usize, val: u16) {
+    if let Some(end) = offset.checked_add(2)
+        && let Some(dst) = buf.get_mut(offset..end)
+    {
+        dst.copy_from_slice(&val.to_le_bytes());
+    }
+}
+
+fn write_u32_le(buf: &mut [u8; PCI_CONFIG_SIZE], offset: usize, val: u32) {
+    if let Some(end) = offset.checked_add(4)
+        && let Some(dst) = buf.get_mut(offset..end)
+    {
+        dst.copy_from_slice(&val.to_le_bytes());
+    }
+}
