@@ -14,10 +14,16 @@ pub mod nr {
     pub const SYS_MPROTECT: u64 = 10;
     pub const SYS_MUNMAP: u64 = 11;
     pub const SYS_BRK: u64 = 12;
+    pub const SYS_RT_SIGACTION: u64 = 13;
+    pub const SYS_RT_SIGPROCMASK: u64 = 14;
     pub const SYS_IOCTL: u64 = 16;
     pub const SYS_SCHED_YIELD: u64 = 24;
+    pub const SYS_DUP: u64 = 32;
+    pub const SYS_DUP2: u64 = 33;
     pub const SYS_NANOSLEEP: u64 = 35;
     pub const SYS_GETPID: u64 = 39;
+    pub const SYS_CLONE: u64 = 56;
+    pub const SYS_FORK: u64 = 57;
     pub const SYS_EXECVE: u64 = 59;
     pub const SYS_EXIT: u64 = 60;
     pub const SYS_WAIT4: u64 = 61;
@@ -27,13 +33,24 @@ pub mod nr {
     pub const SYS_GETCWD: u64 = 79;
     pub const SYS_CHDIR: u64 = 80;
     pub const SYS_GETUID: u64 = 102;
+    pub const SYS_SETPGID: u64 = 109;
+    pub const SYS_GETPPID: u64 = 110;
+    pub const SYS_GETPGID: u64 = 121;
     pub const SYS_ARCH_PRCTL: u64 = 158;
+    pub const SYS_FUTEX: u64 = 202;
     pub const SYS_CLOCK_GETTIME: u64 = 228;
     pub const SYS_EXIT_GROUP: u64 = 231;
     pub const SYS_OPENAT: u64 = 257;
     pub const SYS_DUP3: u64 = 292;
     pub const SYS_PIPE2: u64 = 293;
     pub const SYS_GETRANDOM: u64 = 318;
+}
+
+/// Linux `x86_64` `ioctl` request constants (`include/uapi/asm-generic/ioctls.h`).
+pub mod ioctl {
+    pub const TCGETS: u64 = 0x5401;
+    pub const TIOCGWINSZ: u64 = 0x5413;
+    pub const FIONREAD: u64 = 0x541B;
 }
 
 /// Validated `openat` bitflags (`include/uapi/asm-generic/fcntl.h`).
@@ -307,6 +324,8 @@ pub enum Whence {
     SeekSet,
     SeekCur,
     SeekEnd,
+    SeekData,
+    SeekHole,
 }
 
 impl Whence {
@@ -315,16 +334,22 @@ impl Whence {
             0 => Ok(Self::SeekSet),
             1 => Ok(Self::SeekCur),
             2 => Ok(Self::SeekEnd),
+            3 => Ok(Self::SeekData),
+            4 => Ok(Self::SeekHole),
             _ => Err(Errno::Einval),
         }
     }
 }
 
-/// Linux `clockid_t` subset.
+/// Linux `clockid_t` subset (`include/uapi/linux/time.h`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ClockId {
     Realtime,
     Monotonic,
+    MonotonicRaw,
+    RealtimeCoarse,
+    MonotonicCoarse,
+    Boottime,
 }
 
 impl ClockId {
@@ -332,6 +357,10 @@ impl ClockId {
         match raw {
             0 => Ok(Self::Realtime),
             1 => Ok(Self::Monotonic),
+            4 => Ok(Self::MonotonicRaw),
+            5 => Ok(Self::RealtimeCoarse),
+            6 => Ok(Self::MonotonicCoarse),
+            7 => Ok(Self::Boottime),
             _ => Err(Errno::Einval),
         }
     }
@@ -679,6 +708,8 @@ pub enum HardwareEffect {
     SwitchAddressSpace { next_pid: Pid },
     FlushTlbRange { pid: Pid, start: VirtAddr, len: u64 },
     ConsoleWrite { bytes: [u8; 128], len: usize },
+    SetFsBase { addr: u64 },
+    SetGsBase { addr: u64 },
     HaltIfNoRunnableTasks,
 }
 
@@ -1053,5 +1084,95 @@ mod tests {
         // Phase 0 decoder remains stable and rejects unknown/Phase-1 numbers with Enosys.
         assert_eq!(decode_syscall(nr::SYS_GETPID, [0; 6]), Ok(SyscallReq::GetPid));
         assert_eq!(decode_syscall(nr::SYS_GETRANDOM, [0; 6]), Err(Errno::Enosys));
+    }
+
+    #[test]
+    fn phase2_missing_syscall_numbers_match_x86_64_table() {
+        assert_eq!(nr::SYS_RT_SIGACTION, 13);
+        assert_eq!(nr::SYS_RT_SIGPROCMASK, 14);
+        assert_eq!(nr::SYS_DUP, 32);
+        assert_eq!(nr::SYS_DUP2, 33);
+        assert_eq!(nr::SYS_CLONE, 56);
+        assert_eq!(nr::SYS_FORK, 57);
+        assert_eq!(nr::SYS_SETPGID, 109);
+        assert_eq!(nr::SYS_GETPPID, 110);
+        assert_eq!(nr::SYS_GETPGID, 121);
+        assert_eq!(nr::SYS_FUTEX, 202);
+    }
+
+    #[test]
+    fn ioctl_request_constants_match_linux_x86_64() {
+        assert_eq!(ioctl::TCGETS, 0x5401);
+        assert_eq!(ioctl::TIOCGWINSZ, 0x5413);
+        assert_eq!(ioctl::FIONREAD, 0x541B);
+        assert_eq!(
+            decode_syscall_p1(nr::SYS_IOCTL, [0, ioctl::TCGETS, 0x3000, 0, 0, 0]),
+            Ok(SyscallPhase1Req::Ioctl {
+                fd: Fd(0),
+                request: ioctl::TCGETS,
+                arg: 0x3000,
+            })
+        );
+    }
+
+    #[test]
+    fn whence_and_clock_id_decode_all_variants() {
+        assert_eq!(Whence::decode(0), Ok(Whence::SeekSet));
+        assert_eq!(Whence::decode(1), Ok(Whence::SeekCur));
+        assert_eq!(Whence::decode(2), Ok(Whence::SeekEnd));
+        assert_eq!(Whence::decode(3), Ok(Whence::SeekData));
+        assert_eq!(Whence::decode(4), Ok(Whence::SeekHole));
+        assert_eq!(Whence::decode(5), Err(Errno::Einval));
+
+        assert_eq!(ClockId::decode(0), Ok(ClockId::Realtime));
+        assert_eq!(ClockId::decode(1), Ok(ClockId::Monotonic));
+        assert_eq!(ClockId::decode(2), Err(Errno::Einval));
+        assert_eq!(ClockId::decode(3), Err(Errno::Einval));
+        assert_eq!(ClockId::decode(4), Ok(ClockId::MonotonicRaw));
+        assert_eq!(ClockId::decode(5), Ok(ClockId::RealtimeCoarse));
+        assert_eq!(ClockId::decode(6), Ok(ClockId::MonotonicCoarse));
+        assert_eq!(ClockId::decode(7), Ok(ClockId::Boottime));
+        assert_eq!(ClockId::decode(8), Err(Errno::Einval));
+
+        assert_eq!(
+            decode_syscall(nr::SYS_LSEEK, [3, 64, 3, 0, 0, 0]),
+            Ok(SyscallReq::Lseek {
+                fd: Fd(3),
+                offset: 64,
+                whence: Whence::SeekData,
+            })
+        );
+        assert_eq!(
+            decode_syscall(nr::SYS_LSEEK, [3, 64, 4, 0, 0, 0]),
+            Ok(SyscallReq::Lseek {
+                fd: Fd(3),
+                offset: 64,
+                whence: Whence::SeekHole,
+            })
+        );
+        assert_eq!(
+            decode_syscall(nr::SYS_CLOCK_GETTIME, [4, 0, 0, 0, 0, 0]),
+            Ok(SyscallReq::ClockGetTime {
+                clock: ClockId::MonotonicRaw,
+            })
+        );
+        assert_eq!(
+            decode_syscall(nr::SYS_CLOCK_GETTIME, [7, 0, 0, 0, 0, 0]),
+            Ok(SyscallReq::ClockGetTime {
+                clock: ClockId::Boottime,
+            })
+        );
+    }
+
+    #[test]
+    fn hardware_effect_set_fs_and_gs_base_batch() {
+        let mut batch = EffectBatch::new();
+        assert_eq!(batch.push(HardwareEffect::SetFsBase { addr: 0x1000 }), Ok(()));
+        assert_eq!(batch.push(HardwareEffect::SetGsBase { addr: 0x2000 }), Ok(()));
+        assert_eq!(batch.len(), 2);
+        let mut iter = batch.iter();
+        assert_eq!(iter.next(), Some(&HardwareEffect::SetFsBase { addr: 0x1000 }));
+        assert_eq!(iter.next(), Some(&HardwareEffect::SetGsBase { addr: 0x2000 }));
+        assert_eq!(iter.next(), None);
     }
 }
