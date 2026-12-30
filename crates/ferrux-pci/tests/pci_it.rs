@@ -167,4 +167,3 @@ fn capability_walk_and_cycle_termination() {
     let bounded: Vec<PciCap> = iter_capabilities(&cfg, 2).collect();
     assert_eq!(bounded.len(), 2);
 }
-EOF
