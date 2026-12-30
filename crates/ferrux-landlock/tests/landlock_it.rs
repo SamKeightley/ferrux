@@ -1,0 +1,177 @@
+use ferrux_landlock::{
+    ACCESS_FS_ALL, AccessFs, EXECUTE, LandlockError, LandlockTable, MAKE_BLOCK, MAKE_CHAR,
+    MAKE_DIR, MAKE_FIFO, MAKE_REG, MAKE_SOCK, MAKE_SYM, READ_DIR, READ_FILE, REFER, REMOVE_DIR,
+    REMOVE_FILE, RulesetId, TRUNCATE, WRITE_FILE,
+};
+
+#[test]
+fn ancestor_chain_matching_and_unhandled_passthrough() {
+    let mut ll: LandlockTable<4, 8, 4> = LandlockTable::new();
+    let Ok(handled) = AccessFs::from_raw(READ_FILE | WRITE_FILE | READ_DIR) else {
+        return;
+    };
+    let Ok(ro) = AccessFs::from_raw(READ_FILE | READ_DIR) else {
+        return;
+    };
+    let Ok(wr) = AccessFs::from_raw(WRITE_FILE) else {
+        return;
+    };
+    let Ok(exec_trunc) = AccessFs::from_raw(EXECUTE | TRUNCATE) else {
+        return;
+    };
+
+    // Unrestricted task allows everything.
+    assert_eq!(ll.check_access(&[1, 10, 100], ro), Ok(()));
+
+    let Ok(rs) = ll.create_ruleset(handled) else {
+        return;
+    };
+    // Ancestor 10 grants READ_FILE|READ_DIR; child 20 adds WRITE_FILE.
+    assert_eq!(ll.add_rule(rs, 10, ro), Ok(()));
+    assert_eq!(ll.add_rule(rs, 20, wr), Ok(()));
+    assert_eq!(ll.restrict_self(rs), Ok(()));
+
+    // Under inode 10 (e.g. /etc/passwd => [1, 10, 100]): read allowed, write denied.
+    assert_eq!(ll.check_access(&[1, 10, 100], ro), Ok(()));
+    assert_eq!(
+        ll.check_access(&[1, 10, 100], wr),
+        Err(LandlockError::Eacces)
+    );
+
+    // Under inode 10 -> 20 -> 200: union of ancestor rules allows read + write.
+    assert_eq!(ll.check_access(&[1, 10, 20, 200], ro.union(wr)), Ok(()));
+
+    // Outside any rule: handled rights denied.
+    assert_eq!(
+        ll.check_access(&[1, 99, 999], ro),
+        Err(LandlockError::Eacces)
+    );
+
+    // Unhandled rights (EXECUTE | TRUNCATE) pass through unrestricted.
+    assert_eq!(ll.check_access(&[1, 99, 999], exec_trunc), Ok(()));
+}
+
+#[test]
+fn stacked_rulesets_intersect_active_domains() {
+    let mut ll: LandlockTable<4, 8, 4> = LandlockTable::new();
+    let Ok(all_rw) = AccessFs::from_raw(READ_FILE | WRITE_FILE | REMOVE_FILE | REFER) else {
+        return;
+    };
+    let Ok(rw) = AccessFs::from_raw(READ_FILE | WRITE_FILE) else {
+        return;
+    };
+    let Ok(r_only) = AccessFs::from_raw(READ_FILE) else {
+        return;
+    };
+    let Ok(refer) = AccessFs::from_raw(REFER) else {
+        return;
+    };
+
+    // Outer domain handles READ_FILE | WRITE_FILE | REMOVE_FILE | REFER; grants RW on inode 10.
+    let Ok(outer) = ll.create_ruleset(all_rw) else {
+        return;
+    };
+    assert_eq!(ll.add_rule(outer, 10, rw), Ok(()));
+    assert_eq!(ll.restrict_self(outer), Ok(()));
+    assert_eq!(ll.check_access(&[1, 10, 50], rw), Ok(()));
+
+    // Inner domain handles READ_FILE | WRITE_FILE; grants only READ_FILE on inode 10.
+    let Ok(inner) = ll.create_ruleset(rw) else {
+        return;
+    };
+    assert_eq!(ll.add_rule(inner, 10, r_only), Ok(()));
+    assert_eq!(ll.restrict_self(inner), Ok(()));
+    assert_eq!(ll.domain_depth(), 2);
+
+    // Intersection: READ_FILE allowed, WRITE_FILE denied by inner, REFER denied by outer.
+    assert_eq!(ll.check_access(&[1, 10, 50], r_only), Ok(()));
+    assert_eq!(
+        ll.check_access(&[1, 10, 50], rw),
+        Err(LandlockError::Eacces)
+    );
+    assert_eq!(
+        ll.check_access(&[1, 10, 50], refer),
+        Err(LandlockError::Eacces)
+    );
+}
+
+#[test]
+fn capacity_validation_and_all_access_bits() {
+    let expected_all = EXECUTE
+        | WRITE_FILE
+        | READ_FILE
+        | READ_DIR
+        | REMOVE_DIR
+        | REMOVE_FILE
+        | MAKE_CHAR
+        | MAKE_DIR
+        | MAKE_REG
+        | MAKE_SOCK
+        | MAKE_FIFO
+        | MAKE_BLOCK
+        | MAKE_SYM
+        | REFER
+        | TRUNCATE;
+    assert_eq!(ACCESS_FS_ALL, expected_all);
+    assert_eq!(AccessFs::from_raw(1 << 15), Err(LandlockError::Einval));
+
+    let mut ll: LandlockTable<2, 2, 1> = LandlockTable::new();
+    let Ok(read_only) = AccessFs::from_raw(READ_FILE) else {
+        return;
+    };
+    let Ok(write_only) = AccessFs::from_raw(WRITE_FILE) else {
+        return;
+    };
+
+    // Empty handled mask rejected.
+    assert_eq!(ll.create_ruleset(AccessFs::empty()), Err(LandlockError::Einval));
+    assert_eq!(
+        ll.add_rule(RulesetId(99), 1, read_only),
+        Err(LandlockError::Ebadf)
+    );
+
+    let Ok(rs1) = ll.create_ruleset(read_only) else {
+        return;
+    };
+    // Rule outside handled mask rejected.
+    assert_eq!(ll.add_rule(rs1, 1, write_only), Err(LandlockError::Einval));
+    assert_eq!(ll.add_rule(rs1, 1, read_only), Ok(()));
+    assert_eq!(ll.add_rule(rs1, 2, read_only), Ok(()));
+    // Rule capacity enforced.
+    assert_eq!(ll.add_rule(rs1, 3, read_only), Err(LandlockError::Enospc));
+
+    // Ruleset capacity enforced.
+    let Ok(rs2) = ll.create_ruleset(read_only) else {
+        return;
+    };
+    assert_eq!(ll.create_ruleset(read_only), Err(LandlockError::Enospc));
+
+    // Restrict self once succeeds; adding rules after restrict fails; second restrict hits E2BIG.
+    assert_eq!(ll.restrict_self(rs1), Ok(()));
+    assert_eq!(ll.add_rule(rs1, 1, read_only), Err(LandlockError::Einval));
+    assert_eq!(ll.restrict_self(rs2), Err(LandlockError::E2big));
+}
+
+#[test]
+fn deterministic_hash_state_matches_identical_runs() {
+    fn trace() -> u64 {
+        let mut ll: LandlockTable<4, 8, 4> = LandlockTable::new();
+        let Ok(handled) = AccessFs::from_raw(READ_FILE | WRITE_FILE | MAKE_DIR) else {
+            return 0;
+        };
+        let Ok(rs) = ll.create_ruleset(handled) else {
+            return 0;
+        };
+        let Ok(r) = AccessFs::from_raw(READ_FILE) else {
+            return 0;
+        };
+        let _ = ll.add_rule(rs, 42, r);
+        let _ = ll.restrict_self(rs);
+        ll.hash_state()
+    }
+
+    let h1 = trace();
+    let h2 = trace();
+    assert_eq!(h1, h2);
+    assert_ne!(h1, 0);
+}
