@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procdiskstats"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/diskstats parser and lookup"
+
+[lints]
+workspace = true

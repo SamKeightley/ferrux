@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetanycast6"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/net/anycast6 parser and lookup"
+
+[lints]
+workspace = true
