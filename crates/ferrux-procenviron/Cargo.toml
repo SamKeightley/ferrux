@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procenviron"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/<pid>/environ parser and lookup"
+
+[lints]
+workspace = true
