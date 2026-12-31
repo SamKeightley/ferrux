@@ -1,0 +1,12 @@
+[package]
+name = "ferrux-procnetnvmeportfdp"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux NVMe-oF port-level Flexible Data Placement (FDP) table parser"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true
