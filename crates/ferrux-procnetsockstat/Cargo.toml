@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetsockstat"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/net/sockstat and sockstat6 parser and lookup"
+
+[lints]
+workspace = true
