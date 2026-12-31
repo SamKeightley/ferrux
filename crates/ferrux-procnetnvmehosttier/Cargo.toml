@@ -1,0 +1,10 @@
+[package]
+name = "ferrux-procnetnvmehosttier"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true
