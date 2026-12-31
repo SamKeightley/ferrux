@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procneticmp6"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation parser and lookup for Linux /proc/net/icmp6"
+
+[lints]
+workspace = true

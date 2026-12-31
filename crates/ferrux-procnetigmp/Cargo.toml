@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetigmp"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/net/igmp multicast membership parser crate."
+
+[lints]
+workspace = true

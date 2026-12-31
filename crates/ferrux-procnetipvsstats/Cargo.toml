@@ -1,0 +1,9 @@
+[package]
+name = "ferrux-procnetipvsstats"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Zero-allocation parser for Linux /proc/net/ip_vs_stats"
+
+[lints]
+workspace = true
