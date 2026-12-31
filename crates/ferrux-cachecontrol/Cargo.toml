@@ -1,0 +1,13 @@
+[package]
+name = "ferrux-cachecontrol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic, zero-allocation HTTP Cache-Control header parser (RFC 9111 §5.2)."
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true

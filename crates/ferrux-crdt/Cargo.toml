@@ -1,0 +1,13 @@
+[package]
+name = "ferrux-crdt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic, zero-allocation CRDT (Lamport clock, vector clock entry, LWW-Register) wire codec."
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true
