@@ -131,6 +131,21 @@ members = [
     "crates/ferrux-wmi",
     "crates/ferrux-cpufreq",
     "crates/ferrux-smbios",
+    "crates/ferrux-virtio-balloon",
+    "crates/ferrux-virtio-console",
+    "crates/ferrux-virtio-fs",
+    "crates/ferrux-virtio-gpu",
+    "crates/ferrux-virtio-input",
+    "crates/ferrux-virtio-mem",
+    "crates/ferrux-virtio-rng",
+    "crates/ferrux-virtio-scsi",
+    "crates/ferrux-virtio-vsock",
+    "crates/ferrux-virtio-9p",
+    "crates/ferrux-virtio-can",
+    "crates/ferrux-virtio-crypto",
+    "crates/ferrux-virtio-gpio",
+    "crates/ferrux-virtio-i2c",
+    "crates/ferrux-virtio-mmio",
 ]
 
 [workspace.package]
