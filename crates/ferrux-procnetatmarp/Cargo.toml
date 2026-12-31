@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetatmarp"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation parser and lookup for Linux /proc/net/atm/arp"
+
+[lints]
+workspace = true

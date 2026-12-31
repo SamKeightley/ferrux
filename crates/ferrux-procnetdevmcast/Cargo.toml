@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetdevmcast"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/net/dev_mcast parser and lookup"
+
+[lints]
+workspace = true
