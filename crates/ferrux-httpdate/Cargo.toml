@@ -1,0 +1,13 @@
+[package]
+name = "ferrux-httpdate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic, zero-allocation RFC 9110 §5.6.7 HTTP-date (IMF-fixdate) parser and formatter."
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true
