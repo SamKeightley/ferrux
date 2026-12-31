@@ -1,0 +1,13 @@
+[package]
+name = "ferrux-procnetnvmeportloss"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic, zero-allocation Linux NVMe-oF port-level controller loss timeout and reconnect policy table parser and lookup crate."
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true
