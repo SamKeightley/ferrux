@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-proccrypto"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/crypto parser and lookup"
+
+[lints]
+workspace = true
