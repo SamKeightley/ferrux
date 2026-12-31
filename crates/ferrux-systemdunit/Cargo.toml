@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-systemdunit"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation systemd unit file (.service/.socket/.timer) parser and lookup crate."
+
+[lints]
+workspace = true
