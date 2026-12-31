@@ -100,4 +100,3 @@ fn sequence_tracking_completion_codes_and_hash_determinism() {
     assert_eq!(CompletionCode::from_raw(0xC3), CompletionCode::Timeout);
     assert_eq!(CompletionCode::from_raw(0xD5), CompletionCode::Unknown(0xD5));
 }
-EOF
