@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetroute"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/net/route parser and lookup crate."
+
+[lints]
+workspace = true
