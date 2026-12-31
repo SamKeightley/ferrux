@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procstatus"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/<pid>/status parser and lookup"
+
+[lints]
+workspace = true
