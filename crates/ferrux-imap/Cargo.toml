@@ -1,0 +1,13 @@
+[package]
+name = "ferrux-imap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic, zero-allocation IMAP4rev2 command tag, response line, and literal length framing codec."
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true
