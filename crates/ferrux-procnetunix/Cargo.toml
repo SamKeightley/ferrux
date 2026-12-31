@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetunix"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/net/unix socket table parser crate."
+
+[lints]
+workspace = true
