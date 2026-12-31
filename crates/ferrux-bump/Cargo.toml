@@ -1,0 +1,10 @@
+[package]
+name = "ferrux-bump"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ferrux-types = { path = "../ferrux-types" }
+
+[lints]
+workspace = true
