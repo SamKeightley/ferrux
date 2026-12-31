@@ -1,0 +1,188 @@
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+//! Deterministic, zero-allocation Linux NVMe-oF host-to-namespace visibility table parser and lookup crate.
+//!
+//! Parses lines of the form:
+//! `hostnqn subnqn nsid ana_state access_mode queue_depth`
+//! with an optional header line:
+//! `HostNQN  SubNQN  NSID  ANAState  Access  QDepth`
+
+use ferrux_types::Errno;
+
+/// A single parsed NVMe-oF host-to-namespace visibility table entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NvmeHostNsEntry<'a> {
+    /// Host NVMe Qualified Name (NQN).
+    pub hostnqn: &'a str,
+    /// Subsystem NVMe Qualified Name (NQN).
+    pub subnqn: &'a str,
+    /// Namespace identifier (`u32`).
+    pub nsid: u32,
+    /// Asymmetric Namespace Access (ANA) state (e.g. `optimized`, `non-optimized`, `inaccessible`).
+    pub ana_state: &'a str,
+    /// Access mode string (e.g. `rw`, `ro`).
+    pub access_mode: &'a str,
+    /// Queue depth (`u32`).
+    pub queue_depth: u32,
+}
+
+/// Returns `true` if `line` matches the optional NVMe-oF host-to-namespace table header.
+fn is_header_line(line: &str) -> bool {
+    let mut fields = line.split_ascii_whitespace();
+    matches!(
+        (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ),
+        (
+            Some(c0),
+            Some(c1),
+            Some(c2),
+            Some(c3),
+            Some(c4),
+            Some(c5),
+            None,
+        ) if c0.eq_ignore_ascii_case("HostNQN")
+            && c1.eq_ignore_ascii_case("SubNQN")
+            && c2.eq_ignore_ascii_case("NSID")
+            && c3.eq_ignore_ascii_case("ANAState")
+            && c4.eq_ignore_ascii_case("Access")
+            && c5.eq_ignore_ascii_case("QDepth")
+    )
+}
+
+/// Parses a single non-header, non-empty line into an [`NvmeHostNsEntry`].
+pub fn parse_line(line: &str) -> Result<NvmeHostNsEntry<'_>, Errno> {
+    let mut fields = line.split_ascii_whitespace();
+    let hostnqn = fields.next().ok_or(Errno::Einval)?;
+    let subnqn = fields.next().ok_or(Errno::Einval)?;
+    let nsid_tok = fields.next().ok_or(Errno::Einval)?;
+    let ana_state = fields.next().ok_or(Errno::Einval)?;
+    let access_mode = fields.next().ok_or(Errno::Einval)?;
+    let queue_depth_tok = fields.next().ok_or(Errno::Einval)?;
+
+    if fields.next().is_some() {
+        return Err(Errno::Einval);
+    }
+
+    let nsid = nsid_tok.parse::<u32>().map_err(|_| Errno::Einval)?;
+    let queue_depth = queue_depth_tok.parse::<u32>().map_err(|_| Errno::Einval)?;
+
+    Ok(NvmeHostNsEntry {
+        hostnqn,
+        subnqn,
+        nsid,
+        ana_state,
+        access_mode,
+        queue_depth,
+    })
+}
+
+/// Zero-allocation iterator over parsed NVMe-oF host-to-namespace visibility entries.
+#[derive(Debug, Clone)]
+pub struct NvmeHostNsIter<'a> {
+    lines: core::str::Lines<'a>,
+    saw_entry: bool,
+}
+
+impl<'a> Iterator for NvmeHostNsIter<'a> {
+    type Item = Result<NvmeHostNsEntry<'a>, Errno>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for raw in self.lines.by_ref() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if !self.saw_entry && is_header_line(line) {
+                continue;
+            }
+            self.saw_entry = true;
+            return Some(parse_line(line));
+        }
+        None
+    }
+}
+
+/// Returns a zero-allocation iterator over `input`, skipping blank lines and an optional header.
+pub fn iter_entries(input: &str) -> NvmeHostNsIter<'_> {
+    NvmeHostNsIter {
+        lines: input.lines(),
+        saw_entry: false,
+    }
+}
+
+/// Counts valid NVMe-oF host-to-namespace visibility entries in `input`, failing on any malformed line.
+pub fn count_entries(input: &str) -> Result<usize, Errno> {
+    let mut count: usize = 0;
+    for item in iter_entries(input) {
+        let _ = item?;
+        count = count.checked_add(1).ok_or(Errno::Einval)?;
+    }
+    Ok(count)
+}
+
+/// Parses all entries in `input` into the caller-provided slice `out`.
+///
+/// Returns the number of entries written, or [`Errno::Enomem`] if `out` is too small.
+pub fn parse_into<'a>(
+    input: &'a str,
+    out: &mut [NvmeHostNsEntry<'a>],
+) -> Result<usize, Errno> {
+    let mut idx: usize = 0;
+    for item in iter_entries(input) {
+        let entry = item?;
+        let slot = out.get_mut(idx).ok_or(Errno::Enomem)?;
+        *slot = entry;
+        idx = idx.checked_add(1).ok_or(Errno::Einval)?;
+    }
+    Ok(idx)
+}
+
+/// Finds the first entry matching `hostnqn` (case-sensitive exact match).
+pub fn find_by_hostnqn<'a>(
+    input: &'a str,
+    hostnqn: &str,
+) -> Result<Option<NvmeHostNsEntry<'a>>, Errno> {
+    for item in iter_entries(input) {
+        let entry = item?;
+        if entry.hostnqn == hostnqn {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// Finds the first entry matching `subnqn` (case-sensitive exact match).
+pub fn find_by_subnqn<'a>(
+    input: &'a str,
+    subnqn: &str,
+) -> Result<Option<NvmeHostNsEntry<'a>>, Errno> {
+    for item in iter_entries(input) {
+        let entry = item?;
+        if entry.subnqn == subnqn {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// Finds the first entry matching `nsid`.
+pub fn find_by_nsid<'a>(
+    input: &'a str,
+    nsid: u32,
+) -> Result<Option<NvmeHostNsEntry<'a>>, Errno> {
+    for item in iter_entries(input) {
+        let entry = item?;
+        if entry.nsid == nsid {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
