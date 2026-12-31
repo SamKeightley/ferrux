@@ -1,0 +1,8 @@
+[package]
+name = "ferrux-procnetnfconntrack"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-allocation Linux /proc/net/nf_conntrack parser and lookup"
+
+[lints]
+workspace = true
