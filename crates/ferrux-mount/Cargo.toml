@@ -7,6 +7,9 @@ repository.workspace = true
 
 [dependencies]
 ferrux-types = { path = "../ferrux-types" }
+ferrux-vfs = { path = "../ferrux-vfs" }
+ferrux-ext2 = { path = "../ferrux-ext2" }
+ferrux-initramfs = { path = "../ferrux-initramfs" }
 
 [lints]
 workspace = true

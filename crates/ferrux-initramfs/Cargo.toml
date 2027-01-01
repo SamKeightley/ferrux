@@ -7,6 +7,10 @@ repository = "https://github.com/SamKeightley/ferrux"
 
 [dependencies]
 ferrux-types = { path = "../ferrux-types" }
+ferrux-vfs = { path = "../ferrux-vfs" }
+
+[dev-dependencies]
+ferrux-abi = { path = "../ferrux-abi" }
 
 [lints]
 workspace = true

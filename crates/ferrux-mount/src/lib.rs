@@ -7,8 +7,16 @@
 //! updates with monotonic effective-flag propagation, `umount` with `EBUSY`
 //! protection and `MNT_DETACH` lazy detachment, longest-prefix path
 //! resolution, and deterministic FNV-1a state hashing.
+//!
+//! See [`root_mount`] for the unified [`RootMount`] adapter combining `MountTable` with
+//! `ferrux-vfs`, `ferrux-ext2`, and `ferrux-initramfs`.
 
 use ferrux_types::{DeterministicHasher, Errno};
+
+pub mod root_mount;
+pub use root_mount::{
+    EXT2_FS_ID, INITRAMFS_FS_ID, RAMFS_FS_ID, ResolvedMount, RootFsKind, RootMount,
+};
 
 // Linux UAPI mount flags (`include/uapi/linux/mount.h`).
 pub const MS_RDONLY: u32 = 1 << 0;
