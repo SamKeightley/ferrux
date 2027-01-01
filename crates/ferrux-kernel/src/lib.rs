@@ -224,11 +224,29 @@ impl DeterministicKernel {
 
     /// Allocates a new anonymous pipe in the kernel's [`PipeArena`].
     ///
-    /// Note: `ferrux-vfs` does not currently expose a pipe `InodeKind` or `FdTable`
-    /// insertion helper, so this remains an arena-level allocation until `ferrux-vfs`
-    /// adds pipe descriptor binding.
+    /// Prefer [`Self::sys_pipe`] or [`Self::pipe_create_fds`] for full VFS FD-table binding.
     pub fn pipe_create(&mut self) -> Result<GenId<Pipe>, Errno> {
         self.pipes.create_pipe()
+    }
+
+    /// Allocates a new anonymous pipe in [`PipeArena`] and binds its read/write ends to the
+    /// two lowest free FD slots of the currently running process (`pipe(2)` semantics).
+    pub fn pipe_create_fds(&mut self) -> Result<(Fd, Fd, GenId<Pipe>), Errno> {
+        let fd_table = self.sched.current_task().ok_or(Errno::Esrch)?.fd_table;
+        let pipe_id = self.pipes.create_pipe()?;
+        match self.vfs.insert_pipe_pair(fd_table, pipe_id) {
+            Ok((read_fd, write_fd)) => Ok((read_fd, write_fd, pipe_id)),
+            Err(e) => {
+                let _ = self.pipes.remove(pipe_id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Creates a POSIX anonymous pipe bound to `(read_fd, write_fd)` in the active process.
+    pub fn sys_pipe(&mut self) -> Result<(Fd, Fd), Errno> {
+        let (read_fd, write_fd, _pipe_id) = self.pipe_create_fds()?;
+        Ok((read_fd, write_fd))
     }
 
     /// Parses and validates a static little-endian `x86_64` ELF64 image via `ferrux-elf`.
@@ -487,16 +505,49 @@ impl DeterministicKernel {
                 Ok(SyscallResp::Fd(fd))
             }
             SyscallReq::Close { fd } => {
-                self.vfs.sys_close(fd_table, fd)?;
+                if let Some((pipe_id, readable, writable)) = self.vfs.close_fd(fd_table, fd)? {
+                    if readable {
+                        let _ = self.pipes.close_read(pipe_id);
+                    }
+                    if writable {
+                        let _ = self.pipes.close_write(pipe_id);
+                    }
+                }
                 Ok(SyscallResp::Unit)
             }
             SyscallReq::Read { fd, len } => {
-                let (bytes, count) = self.vfs.sys_read(fd_table, fd, len)?;
-                Ok(SyscallResp::ReadData { bytes, len: count })
+                if let Some((pipe_id, readable, _writable)) =
+                    self.vfs.pipe_id_for_fd(fd_table, fd)?
+                {
+                    if !readable {
+                        return Err(Errno::Ebadf);
+                    }
+                    let capped = len.min(256);
+                    let mut bytes = [0u8; 256];
+                    let count = if let Some(dst) = bytes.get_mut(..capped) {
+                        self.pipes.read(pipe_id, dst)?
+                    } else {
+                        0
+                    };
+                    Ok(SyscallResp::ReadData { bytes, len: count })
+                } else {
+                    let (bytes, count) = self.vfs.sys_read(fd_table, fd, len)?;
+                    Ok(SyscallResp::ReadData { bytes, len: count })
+                }
             }
             SyscallReq::Write { fd, data } => {
-                let count = self.vfs.sys_write(fd_table, fd, data, effects)?;
-                Ok(SyscallResp::Count(count))
+                if let Some((pipe_id, _readable, writable)) =
+                    self.vfs.pipe_id_for_fd(fd_table, fd)?
+                {
+                    if !writable {
+                        return Err(Errno::Ebadf);
+                    }
+                    let count = self.pipes.write(pipe_id, data)?;
+                    Ok(SyscallResp::Count(count))
+                } else {
+                    let count = self.vfs.sys_write(fd_table, fd, data, effects)?;
+                    Ok(SyscallResp::Count(count))
+                }
             }
             SyscallReq::Lseek { fd, offset, whence } => {
                 let pos = self.vfs.sys_lseek(fd_table, fd, offset, whence)?;
@@ -918,6 +969,81 @@ mod tests {
 
             k.pipes.close_write(pipe_id)?;
             k.pipes.close_read(pipe_id)?;
+            assert!(k.pipes.is_empty());
+            k.verify_all_invariants()
+        });
+        assert_eq!(result, Some(Ok(())));
+    }
+
+    #[test]
+    fn sys_pipe_binds_vfs_fds_round_trips_and_enforces_eof_epipe() {
+        let result = with_large_stack(|| -> Result<(), Errno> {
+            let mut k = DeterministicKernel::new();
+            assert_eq!(k.sys_pipe(), Err(Errno::Esrch));
+
+            let _p1 = k.spawn_process(Uid(1000), Gid(1000))?;
+            let (rfd, wfd) = k.sys_pipe()?;
+            assert_eq!(rfd, Fd(3));
+            assert_eq!(wfd, Fd(4));
+            assert_eq!(k.sys_fstat(rfd)?.mode, ferrux_vfs::S_IFIFO | 0o600);
+            k.verify_all_invariants()?;
+
+            // Direction checks: writing to read end and reading from write end fail with EBADF.
+            let bad_w = k.step(KernelEvent::Syscall(SyscallReq::Write {
+                fd: rfd,
+                data: b"no",
+            }))?;
+            assert_eq!(bad_w.syscall_result, Some(Err(Errno::Ebadf)));
+            let bad_r = k.step(KernelEvent::Syscall(SyscallReq::Read {
+                fd: wfd,
+                len: 8,
+            }))?;
+            assert_eq!(bad_r.syscall_result, Some(Err(Errno::Ebadf)));
+
+            // Round-trip through VFS FD table -> PipeArena.
+            let w_out = k.step(KernelEvent::Syscall(SyscallReq::Write {
+                fd: wfd,
+                data: b"pipe-vfs-ok",
+            }))?;
+            assert_eq!(w_out.syscall_result, Some(Ok(SyscallResp::Count(11))));
+
+            let r_out = k.step(KernelEvent::Syscall(SyscallReq::Read {
+                fd: rfd,
+                len: 32,
+            }))?;
+            match r_out.syscall_result {
+                Some(Ok(SyscallResp::ReadData { bytes, len })) => {
+                    assert_eq!(len, 11);
+                    assert_eq!(bytes.get(..11), Some(b"pipe-vfs-ok".as_slice()));
+                }
+                _ => return Err(Errno::Eio),
+            }
+
+            // Closing write end produces EOF (0 bytes) on subsequent reads.
+            let _ = k.step(KernelEvent::Syscall(SyscallReq::Close { fd: wfd }))?;
+            let eof_out = k.step(KernelEvent::Syscall(SyscallReq::Read {
+                fd: rfd,
+                len: 16,
+            }))?;
+            assert!(matches!(
+                eof_out.syscall_result,
+                Some(Ok(SyscallResp::ReadData { len: 0, .. }))
+            ));
+            let _ = k.step(KernelEvent::Syscall(SyscallReq::Close { fd: rfd }))?;
+            assert!(k.pipes.is_empty());
+            k.verify_all_invariants()?;
+
+            // Closing read end first causes EPIPE on subsequent writes.
+            let (r2, w2) = k.sys_pipe()?;
+            assert_eq!(r2, Fd(3));
+            assert_eq!(w2, Fd(4));
+            let _ = k.step(KernelEvent::Syscall(SyscallReq::Close { fd: r2 }))?;
+            let epipe_out = k.step(KernelEvent::Syscall(SyscallReq::Write {
+                fd: w2,
+                data: b"x",
+            }))?;
+            assert_eq!(epipe_out.syscall_result, Some(Err(Errno::Epipe)));
+            let _ = k.step(KernelEvent::Syscall(SyscallReq::Close { fd: w2 }))?;
             assert!(k.pipes.is_empty());
             k.verify_all_invariants()
         });

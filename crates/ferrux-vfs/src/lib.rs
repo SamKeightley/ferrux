@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use ferrux_abi::{EffectBatch, HardwareEffect, OpenFlags, Whence};
+use ferrux_ipc::Pipe;
 use ferrux_types::{Arena, DeterministicHasher, Errno, Fd, GenId};
 
 pub const MAX_INODES: usize = 32;
@@ -12,6 +13,7 @@ pub const MAX_FILE_BYTES: usize = 512;
 pub const MAX_PATH_LEN: usize = 64;
 
 /// POSIX file type bits for `FileStat::mode`.
+pub const S_IFIFO: u32 = 0o010_000;
 pub const S_IFCHR: u32 = 0o020_000;
 pub const S_IFDIR: u32 = 0o040_000;
 pub const S_IFREG: u32 = 0o100_000;
@@ -91,6 +93,7 @@ pub enum InodeKind {
     DevNull,
     DevZero,
     DevConsole,
+    Pipe { pipe_id: GenId<Pipe> },
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +252,9 @@ impl VfsState {
 
     #[must_use]
     pub fn find_inode(&self, path: &[u8]) -> Option<GenId<Inode>> {
+        if path.is_empty() {
+            return None;
+        }
         self.inodes
             .iter()
             .find(|(_, node)| node.path_bytes() == path)
@@ -327,14 +333,159 @@ impl VfsState {
         Ok(fd)
     }
 
-    pub fn sys_close(&mut self, table_id: GenId<FdTable>, fd: Fd) -> Result<(), Errno> {
+    /// Allocates an anonymous pipe inode referencing `pipe_id` and binds a read/write
+    /// FD pair (`pipe(2)` semantics) into `table_id` using the two lowest available FD slots.
+    pub fn insert_pipe_pair(
+        &mut self,
+        table_id: GenId<FdTable>,
+        pipe_id: GenId<Pipe>,
+    ) -> Result<(Fd, Fd), Errno> {
+        let free_slots = {
+            let table = self.fd_tables.get(table_id).ok_or(Errno::Ebadf)?;
+            let mut found = [0usize; 2];
+            let mut count = 0usize;
+            for (idx, slot) in table.slots.iter().enumerate() {
+                if slot.is_none() {
+                    if let Some(dst) = found.get_mut(count) {
+                        *dst = idx;
+                    }
+                    count = count.saturating_add(1);
+                    if count == 2 {
+                        break;
+                    }
+                }
+            }
+            if count < 2 {
+                return Err(Errno::Emfile);
+            }
+            found
+        };
+
+        let needed_open = self.open_files.len().checked_add(2).ok_or(Errno::Enomem)?;
+        if needed_open > self.open_files.capacity() {
+            return Err(Errno::Enomem);
+        }
+
+        let inode_id = self.inodes.insert(Inode {
+            path: [0u8; MAX_PATH_LEN],
+            path_len: 0,
+            kind: InodeKind::Pipe { pipe_id },
+        })?;
+
+        let read_flags = OpenFlags {
+            readable: true,
+            writable: false,
+            create: false,
+            truncate: false,
+            append: false,
+        };
+        let write_flags = OpenFlags {
+            readable: false,
+            writable: true,
+            create: false,
+            truncate: false,
+            append: false,
+        };
+
+        let read_open = match self.open_files.insert(OpenFile {
+            inode: inode_id,
+            flags: read_flags,
+            offset: 0,
+            ref_count: 1,
+        }) {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = self.inodes.remove(inode_id);
+                return Err(e);
+            }
+        };
+
+        let write_open = match self.open_files.insert(OpenFile {
+            inode: inode_id,
+            flags: write_flags,
+            offset: 0,
+            ref_count: 1,
+        }) {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = self.open_files.remove(read_open);
+                let _ = self.inodes.remove(inode_id);
+                return Err(e);
+            }
+        };
+
+        let read_idx = *free_slots.first().unwrap_or(&0);
+        let write_idx = *free_slots.get(1).unwrap_or(&0);
+        let (Ok(read_fd_u32), Ok(write_fd_u32)) =
+            (u32::try_from(read_idx), u32::try_from(write_idx))
+        else {
+            let _ = self.open_files.remove(write_open);
+            let _ = self.open_files.remove(read_open);
+            let _ = self.inodes.remove(inode_id);
+            return Err(Errno::Emfile);
+        };
+
+        if let Some(table) = self.fd_tables.get_mut(table_id) {
+            if let Some(s) = table.slots.get_mut(read_idx) {
+                *s = Some(read_open);
+            }
+            if let Some(s) = table.slots.get_mut(write_idx) {
+                *s = Some(write_open);
+            }
+        } else {
+            let _ = self.open_files.remove(write_open);
+            let _ = self.open_files.remove(read_open);
+            let _ = self.inodes.remove(inode_id);
+            return Err(Errno::Ebadf);
+        }
+
+        Ok((Fd(read_fd_u32), Fd(write_fd_u32)))
+    }
+
+    /// Returns `(pipe_id, readable, writable)` if `fd` refers to a pipe inode.
+    pub fn pipe_id_for_fd(
+        &self,
+        table_id: GenId<FdTable>,
+        fd: Fd,
+    ) -> Result<Option<(GenId<Pipe>, bool, bool)>, Errno> {
+        let idx = usize::try_from(fd.0).map_err(|_| Errno::Ebadf)?;
+        let file_id = self
+            .fd_tables
+            .get(table_id)
+            .ok_or(Errno::Ebadf)?
+            .slots
+            .get(idx)
+            .and_then(|s| *s)
+            .ok_or(Errno::Ebadf)?;
+        let of = self.open_files.get(file_id).ok_or(Errno::Ebadf)?;
+        let inode = self.inodes.get(of.inode).ok_or(Errno::Eio)?;
+        match inode.kind {
+            InodeKind::Pipe { pipe_id } => {
+                Ok(Some((pipe_id, of.flags.readable, of.flags.writable)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Closes `fd` in `table_id`. When closing the final reference to a pipe `OpenFile`,
+    /// returns `Some((pipe_id, readable, writable))` so the kernel can close the corresponding
+    /// end in `PipeArena`.
+    pub fn close_fd(
+        &mut self,
+        table_id: GenId<FdTable>,
+        fd: Fd,
+    ) -> Result<Option<(GenId<Pipe>, bool, bool)>, Errno> {
         let idx = usize::try_from(fd.0).map_err(|_| Errno::Ebadf)?;
         let file_id = {
             let table = self.fd_tables.get_mut(table_id).ok_or(Errno::Ebadf)?;
             let slot = table.slots.get_mut(idx).ok_or(Errno::Ebadf)?;
             slot.take().ok_or(Errno::Ebadf)?
         };
-        self.decrement_open_file(file_id);
+        Ok(self.decrement_open_file(file_id))
+    }
+
+    pub fn sys_close(&mut self, table_id: GenId<FdTable>, fd: Fd) -> Result<(), Errno> {
+        let _ = self.close_fd(table_id, fd)?;
         Ok(())
     }
 
@@ -363,6 +514,7 @@ impl VfsState {
             InodeKind::DevNull => (S_IFCHR | 0o666, 1, 0, makedev(1, 3)),
             InodeKind::DevZero => (S_IFCHR | 0o666, 1, 0, makedev(1, 5)),
             InodeKind::DevConsole => (S_IFCHR | 0o620, 1, 0, makedev(5, 1)),
+            InodeKind::Pipe { .. } => (S_IFIFO | 0o600, 1, 0, 0),
         };
         let blocks = size.div_ceil(512);
 
@@ -519,6 +671,7 @@ impl VfsState {
         let inode = self.inodes.get(inode_id).ok_or(Errno::Eio)?;
         let read_count = match &inode.kind {
             InodeKind::Directory => return Err(Errno::Eisdir),
+            InodeKind::Pipe { .. } => return Err(Errno::Einval),
             InodeKind::DevNull | InodeKind::DevConsole => 0,
             InodeKind::DevZero => capped,
             InodeKind::Regular { data, len } => {
@@ -572,6 +725,7 @@ impl VfsState {
         let mut new_offset = offset;
         let written = match &mut inode.kind {
             InodeKind::Directory => return Err(Errno::Eisdir),
+            InodeKind::Pipe { .. } => return Err(Errno::Einval),
             InodeKind::DevNull | InodeKind::DevZero => src.len(),
             InodeKind::DevConsole => {
                 let take_len = src.len().min(128);
@@ -643,7 +797,7 @@ impl VfsState {
         let inode = self.inodes.get(inode_id).ok_or(Errno::Eio)?;
         let file_len = match &inode.kind {
             InodeKind::Regular { len, .. } => *len,
-            InodeKind::DevConsole => return Err(Errno::Espipe),
+            InodeKind::DevConsole | InodeKind::Pipe { .. } => return Err(Errno::Espipe),
             InodeKind::Directory | InodeKind::DevNull | InodeKind::DevZero => 0,
         };
 
@@ -665,16 +819,32 @@ impl VfsState {
         Ok(target_u64)
     }
 
-    fn decrement_open_file(&mut self, file_id: GenId<OpenFile>) {
-        let should_remove = if let Some(of) = self.open_files.get_mut(file_id) {
+    fn decrement_open_file(
+        &mut self,
+        file_id: GenId<OpenFile>,
+    ) -> Option<(GenId<Pipe>, bool, bool)> {
+        let closed_info = if let Some(of) = self.open_files.get_mut(file_id) {
             of.ref_count = of.ref_count.saturating_sub(1);
-            of.ref_count == 0
+            if of.ref_count == 0 {
+                Some((of.inode, of.flags.readable, of.flags.writable))
+            } else {
+                None
+            }
         } else {
-            false
+            None
         };
-        if should_remove {
-            let _ = self.open_files.remove(file_id);
+        let (inode_id, readable, writable) = closed_info?;
+        let _ = self.open_files.remove(file_id);
+        let pipe_id = match self.inodes.get(inode_id).map(|n| &n.kind) {
+            Some(InodeKind::Pipe { pipe_id }) => *pipe_id,
+            _ => return None,
+        };
+        // Reclaim the anonymous pipe inode once no live OpenFile references it.
+        let still_referenced = self.open_files.iter().any(|(_, of)| of.inode == inode_id);
+        if !still_referenced {
+            let _ = self.inodes.remove(inode_id);
         }
+        Some((pipe_id, readable, writable))
     }
 
     /// Formal invariant check: verifies every open FD references a valid `OpenFile` and live
@@ -724,8 +894,13 @@ impl VfsState {
                 InodeKind::DevNull => 3u32,
                 InodeKind::DevZero => 4u32,
                 InodeKind::DevConsole => 5u32,
+                InodeKind::Pipe { .. } => 6u32,
             };
             hasher.write_u32(kind_tag);
+            if let InodeKind::Pipe { pipe_id } = &inode.kind {
+                hasher.write_u32(pipe_id.index());
+                hasher.write_u32(pipe_id.generation());
+            }
             if let InodeKind::Regular { data, len } = &inode.kind {
                 hasher.write_u32(u32::try_from(*len).unwrap_or(0));
                 if let Some(slice) = data.get(..*len) {
@@ -1037,6 +1212,33 @@ mod tests {
             of.ref_count = 99;
         }
         assert_eq!(vfs.verify_invariants(), Err(Errno::Einval));
+        Ok(())
+    }
+
+    #[test]
+    fn insert_pipe_pair_binds_lowest_fds_and_reclaims_inode() -> Result<(), Errno> {
+        let mut vfs = VfsState::new();
+        let table = vfs.create_fd_table()?;
+        let mut pipes: ferrux_ipc::PipeArena<4> = ferrux_ipc::PipeArena::new();
+        let pipe_id = pipes.create_pipe()?;
+
+        let (rfd, wfd) = vfs.insert_pipe_pair(table, pipe_id)?;
+        assert_eq!(rfd, Fd(3));
+        assert_eq!(wfd, Fd(4));
+        assert_eq!(vfs.pipe_id_for_fd(table, rfd)?, Some((pipe_id, true, false)));
+        assert_eq!(vfs.pipe_id_for_fd(table, wfd)?, Some((pipe_id, false, true)));
+        assert_eq!(vfs.pipe_id_for_fd(table, Fd(0))?, None);
+
+        let st = vfs.sys_fstat(table, rfd)?;
+        assert_eq!(st.mode, S_IFIFO | 0o600);
+        assert_eq!(vfs.sys_lseek(table, rfd, 0, Whence::SeekSet), Err(Errno::Espipe));
+        assert_eq!(vfs.verify_invariants(), Ok(()));
+
+        let closed_r = vfs.close_fd(table, rfd)?;
+        assert_eq!(closed_r, Some((pipe_id, true, false)));
+        let closed_w = vfs.close_fd(table, wfd)?;
+        assert_eq!(closed_w, Some((pipe_id, false, true)));
+        assert_eq!(vfs.verify_invariants(), Ok(()));
         Ok(())
     }
 
