@@ -419,6 +419,12 @@ impl<const N: usize> ShmTable<N> {
         self.arena.is_empty()
     }
 
+    /// Maximum number of concurrent shared memory segments supported.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.arena.capacity()
+    }
+
     /// Returns an immutable reference to the segment identified by `id`.
     #[must_use]
     pub fn get(&self, id: ShmId) -> Option<&ShmSegment> {
@@ -557,17 +563,57 @@ impl<const N: usize> ShmTable<N> {
         Ok(false)
     }
 
-    /// Computes a deterministic 64-bit FNV-1a hash of all live segments.
-    #[must_use]
-    pub fn hash_state(&self) -> u64 {
-        let mut hasher = DeterministicHasher::new();
+    /// Detaches `pid` from every attached shared memory segment on process exit.
+    ///
+    /// Reclaims any segment that was marked for destroy and drops to `nattch == 0`.
+    /// Returns the number of segments from which `pid` was detached.
+    pub fn detach_all_for_pid(&mut self, pid: Pid, tick: LogicalTick) -> usize {
+        let mut detached: usize = 0;
+        loop {
+            let target = self
+                .arena
+                .iter()
+                .find(|(_, seg)| seg.is_attached(pid))
+                .map(|(id, _)| id);
+            match target {
+                Some(id) => {
+                    if self.detach(id, pid, tick).is_ok() {
+                        detached = detached.saturating_add(1);
+                    } else {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        detached
+    }
+
+    /// Feeds the canonical state of all live segments into `hasher`.
+    pub fn hash_state_into(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u64(u64::try_from(self.arena.len()).unwrap_or(0));
         for (id, seg) in self.arena.iter() {
             hasher.write_u32(id.index());
             hasher.write_u32(id.generation());
-            seg.hash_into(&mut hasher);
+            seg.hash_into(hasher);
         }
+    }
+
+    /// Computes a deterministic 64-bit FNV-1a hash of all live segments.
+    #[must_use]
+    pub fn hash_state(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        self.hash_state_into(&mut hasher);
         hasher.finish()
+    }
+
+    /// Verifies invariants across all live segments, returning [`Errno::Einval`] on violation.
+    pub fn check_invariants(&self) -> Result<(), Errno> {
+        if self.verify_invariants() {
+            Ok(())
+        } else {
+            Err(Errno::Einval)
+        }
     }
 
     /// Verifies invariants across all live segments (no duplicate active keys).
@@ -1423,5 +1469,71 @@ impl IpcExtrasState {
         self.shm.verify_invariants()
             && self.fifos.verify_invariants()
             && self.mqs.verify_invariants()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_name_rejects_empty_nul_and_oversized() {
+        assert_eq!(IpcName::new(b""), Err(Errno::Einval));
+        assert_eq!(IpcName::new(b"bad\0name"), Err(Errno::Einval));
+        let too_long = [b'a'; SHM_MAX_NAME_LEN + 1];
+        assert_eq!(IpcName::new(&too_long), Err(Errno::Einval));
+        let exact = [b'z'; SHM_MAX_NAME_LEN];
+        assert!(IpcName::new(&exact).is_ok());
+    }
+
+    #[test]
+    fn shm_detach_all_for_pid_reclaims_marked_segments() {
+        let mut tbl: ShmTable<4> = ShmTable::new();
+        assert_eq!(tbl.capacity(), 4);
+        let pid_a = Pid(10);
+        let pid_b = Pid(20);
+        let s1 = tbl.create_posix(b"/seg1", 64, pid_a, true, LogicalTick(1)).unwrap();
+        let s2 = tbl.create_posix(b"/seg2", 64, pid_a, true, LogicalTick(2)).unwrap();
+        tbl.attach(s1, pid_a, true, LogicalTick(3)).unwrap();
+        tbl.attach(s2, pid_a, true, LogicalTick(4)).unwrap();
+        tbl.attach(s2, pid_b, false, LogicalTick(5)).unwrap();
+
+        // Mark both for destroy while attached.
+        assert_eq!(tbl.destroy(s1), Ok(false));
+        assert_eq!(tbl.destroy(s2), Ok(false));
+
+        // Exiting pid_a reclaims s1 immediately; s2 stays until pid_b exits.
+        assert_eq!(tbl.detach_all_for_pid(pid_a, LogicalTick(6)), 2);
+        assert!(tbl.get(s1).is_none());
+        assert!(tbl.get(s2).is_some());
+        assert_eq!(tbl.len(), 1);
+        assert_eq!(tbl.check_invariants(), Ok(()));
+
+        assert_eq!(tbl.detach_all_for_pid(pid_b, LogicalTick(7)), 1);
+        assert!(tbl.is_empty());
+        assert_eq!(tbl.check_invariants(), Ok(()));
+    }
+
+    #[test]
+    fn shm_read_only_write_and_offset_bounds() {
+        let mut tbl: ShmTable<2> = ShmTable::new();
+        let pid = Pid(7);
+        let id = tbl.create_sysv(IPC_PRIVATE, 16, pid, false, LogicalTick(1)).unwrap();
+        tbl.attach(id, pid, false, LogicalTick(2)).unwrap();
+        assert_eq!(tbl.write(id, pid, 0, b"hi"), Err(Errno::Eacces));
+        let mut buf = [0u8; 8];
+        assert_eq!(tbl.read(id, pid, 17, &mut buf), Err(Errno::Einval));
+        assert_eq!(tbl.read(id, pid, 16, &mut buf), Ok(0));
+        assert_eq!(tbl.read(id, Pid(99), 0, &mut buf), Err(Errno::Eacces));
+    }
+
+    #[test]
+    fn shm_hash_state_into_matches_hash_state() {
+        let mut tbl: ShmTable<2> = ShmTable::new();
+        let id = tbl.create_posix(b"/h", 32, Pid(1), true, LogicalTick(1)).unwrap();
+        tbl.attach(id, Pid(1), true, LogicalTick(2)).unwrap();
+        let mut hasher = DeterministicHasher::new();
+        tbl.hash_state_into(&mut hasher);
+        assert_eq!(hasher.finish(), tbl.hash_state());
     }
 }
