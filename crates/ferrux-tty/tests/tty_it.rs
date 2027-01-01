@@ -1,4 +1,5 @@
 use ferrux_tty::{
+    CharDevice, ConsoleDevice, TtyDevice, poll,
     IoctlArg, IoctlResult, MAX_TTYS, RingBuf, TTY_BUF_SIZE, Termios, Tty, TtySignal, TtyTable,
     WinSize, cc, iflag, ioctl, lflag, oflag,
 };
@@ -264,5 +265,36 @@ fn tty_table_deterministic_hash_and_stale_handle_rejection() -> Result<(), Errno
         let _ = table.allocate()?;
     }
     assert_eq!(table.allocate(), Err(Errno::Enomem));
+    Ok(())
+}
+
+#[test]
+fn char_and_console_device_traits_drive_tty_deterministically() -> Result<(), Errno> {
+    fn write_banner<C: ConsoleDevice>(con: &mut C, msg: &[u8]) -> Result<usize, Errno> {
+        assert!(con.is_console_ready());
+        let n = con.char_write(msg)?;
+        con.flush()?;
+        Ok(n)
+    }
+
+    let mut tty = Tty::new();
+    let written = write_banner(&mut tty, b"boot\n")?;
+    assert_eq!(written, 5);
+    assert_ne!(tty.poll_master() & poll::POLLIN, 0);
+
+    let mut master_buf = [0u8; 16];
+    let n = tty.master_read(&mut master_buf)?;
+    assert_eq!(master_buf.get(..n), Some(b"boot\r\n".as_slice()));
+
+    let mut t = TtyDevice::termios(&tty);
+    t.make_raw();
+    TtyDevice::set_termios(&mut tty, t);
+    let _ = tty.master_write(b"ok")?;
+    assert_ne!(tty.poll_ready() & poll::POLLIN, 0);
+
+    let mut slave_buf = [0u8; 8];
+    let rn = CharDevice::char_read(&mut tty, &mut slave_buf)?;
+    assert_eq!(slave_buf.get(..rn), Some(b"ok".as_slice()));
+    tty.verify_invariants()?;
     Ok(())
 }

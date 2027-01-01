@@ -1,5 +1,6 @@
 use ferrux_types::Errno;
 use ferrux_uart::{
+    CharDevice, ConsoleDevice,
     FCR_CLEAR_RX, FCR_CLEAR_TX, FCR_FIFO_EN, IER_RDI, IER_RLSI, LCR_DLAB, LCR_EPS, LCR_PEN,
     LCR_STB, LCR_WLS_MASK, LSR_DR, LSR_OE, LSR_TEMT, LSR_THRE, MCR_LOOP, Parity, REG_IER_DLM,
     REG_IIR_FCR, REG_LCR, REG_LSR, REG_MCR, REG_RBR_THR_DLL, REG_SCR, StopBits, Uart16550,
@@ -104,4 +105,24 @@ fn deterministic_hash_state_matches_identical_runs() {
     let h2 = trace();
     assert_eq!(h1, h2);
     assert_ne!(h1, 0);
+}
+
+#[test]
+fn uart_loopback_works_through_console_device_trait() -> Result<(), Errno> {
+    fn echo_roundtrip<C: ConsoleDevice>(con: &mut C, payload: &[u8]) -> Result<usize, Errno> {
+        assert!(con.is_console_ready());
+        let written = con.char_write(payload)?;
+        con.flush()?;
+        Ok(written)
+    }
+
+    let mut uart: Uart16550<4> = Uart16550::new();
+    uart.write_reg(REG_MCR, MCR_LOOP)?;
+    assert_eq!(echo_roundtrip(&mut uart, b"OK!")?, 3);
+
+    let mut buf = [0u8; 8];
+    let n = CharDevice::char_read(&mut uart, &mut buf)?;
+    assert_eq!(buf.get(..n), Some(b"OK!".as_slice()));
+    assert_eq!(CharDevice::char_read(&mut uart, &mut buf), Err(Errno::Eagain));
+    Ok(())
 }

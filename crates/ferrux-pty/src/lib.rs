@@ -13,6 +13,9 @@
 //! - Peer-close semantics (`EIO`/`EOF` and hangup flags) and a deterministic
 //!   [`PtyMux::hash_state`] helper using [`DeterministicHasher`].
 
+pub use ferrux_tty::{CharDevice, ConsoleDevice, TtyDevice};
+
+use ferrux_tty::{IoctlArg, IoctlResult, Termios, WinSize, iflag, lflag, oflag};
 use ferrux_types::{DeterministicHasher, Errno};
 
 /// Maximum number of concurrent PTY pairs managed by [`PtyMux`].
@@ -838,5 +841,285 @@ impl PtyMux {
             return Err(Errno::Ebadf);
         }
         Ok(slot)
+    }
+}
+
+impl From<Winsize> for WinSize {
+    fn from(ws: Winsize) -> Self {
+        Self {
+            ws_row: ws.ws_row,
+            ws_col: ws.ws_col,
+            ws_xpixel: ws.ws_xpixel,
+            ws_ypixel: ws.ws_ypixel,
+        }
+    }
+}
+
+impl From<WinSize> for Winsize {
+    fn from(ws: WinSize) -> Self {
+        Self {
+            ws_row: ws.ws_row,
+            ws_col: ws.ws_col,
+            ws_xpixel: ws.ws_xpixel,
+            ws_ypixel: ws.ws_ypixel,
+        }
+    }
+}
+
+impl From<LineDiscipline> for Termios {
+    fn from(ld: LineDiscipline) -> Self {
+        let mut t = Self::sane();
+        if ld.icanon {
+            t.c_lflag |= lflag::ICANON;
+        } else {
+            t.c_lflag &= !lflag::ICANON;
+        }
+        if ld.echo {
+            t.c_lflag |= lflag::ECHO;
+        } else {
+            t.c_lflag &= !lflag::ECHO;
+        }
+        if ld.icrnl {
+            t.c_iflag |= iflag::ICRNL;
+        } else {
+            t.c_iflag &= !iflag::ICRNL;
+        }
+        if ld.onlcr {
+            t.c_oflag |= oflag::ONLCR | oflag::OPOST;
+        } else {
+            t.c_oflag &= !oflag::ONLCR;
+        }
+        if ld.ocrnl {
+            t.c_oflag |= oflag::OCRNL | oflag::OPOST;
+        } else {
+            t.c_oflag &= !oflag::OCRNL;
+        }
+        t
+    }
+}
+
+impl From<Termios> for LineDiscipline {
+    fn from(t: Termios) -> Self {
+        let opost = t.is_opost();
+        Self {
+            icanon: t.is_canonical(),
+            echo: t.is_echo(),
+            icrnl: (t.c_iflag & iflag::ICRNL) != 0,
+            onlcr: opost && (t.c_oflag & oflag::ONLCR) != 0,
+            ocrnl: opost && (t.c_oflag & oflag::OCRNL) != 0,
+        }
+    }
+}
+
+impl PtyMux {
+    /// Returns a [`CharDevice`] / [`TtyDevice`] adapter for the master side (`/dev/ptmx`).
+    pub fn master(&mut self, handle: PtyHandle) -> PtyMaster<'_> {
+        PtyMaster { mux: self, handle }
+    }
+
+    /// Returns a [`CharDevice`] / [`ConsoleDevice`] / [`TtyDevice`] adapter for the slave side (`/dev/pts/N`).
+    pub fn slave(&mut self, handle: PtyHandle) -> PtySlave<'_> {
+        PtySlave { mux: self, handle }
+    }
+
+    fn handle_tty_ioctl(
+        &mut self,
+        handle: PtyHandle,
+        request: u64,
+        arg: IoctlArg,
+    ) -> Result<IoctlResult, Errno> {
+        match request {
+            ferrux_tty::ioctl::TCGETS => Ok(IoctlResult::Termios(self.get_ldisc(handle)?.into())),
+            ferrux_tty::ioctl::TCSETS => match arg {
+                IoctlArg::Termios(t) => {
+                    self.set_ldisc(handle, t.into())?;
+                    Ok(IoctlResult::Ok)
+                }
+                _ => Err(Errno::Einval),
+            },
+            ioctl::TIOCGWINSZ => Ok(IoctlResult::WinSize(self.get_winsize(handle)?.into())),
+            ioctl::TIOCSWINSZ => match arg {
+                IoctlArg::WinSize(ws) => {
+                    self.set_winsize(handle, ws.into())?;
+                    Ok(IoctlResult::Ok)
+                }
+                _ => Err(Errno::Einval),
+            },
+            ioctl::FIONREAD => {
+                let bytes = self.ioctl_scalar(handle, ioctl::FIONREAD, 0)?;
+                let n = u32::try_from(bytes).map_err(|_| Errno::Eoverflow)?;
+                Ok(IoctlResult::ReadableBytes(n))
+            }
+            _ => Err(Errno::Enotty),
+        }
+    }
+}
+
+/// Borrowed master-end adapter for a [`PtyPair`] inside [`PtyMux`].
+#[derive(Debug)]
+pub struct PtyMaster<'a> {
+    mux: &'a mut PtyMux,
+    handle: PtyHandle,
+}
+
+impl PtyMaster<'_> {
+    /// Returns the underlying [`PtyHandle`].
+    #[must_use]
+    pub const fn handle(&self) -> PtyHandle {
+        self.handle
+    }
+}
+
+impl CharDevice for PtyMaster<'_> {
+    fn char_read(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
+        self.mux.read_master(self.handle, out)
+    }
+
+    fn char_write(&mut self, src: &[u8]) -> Result<usize, Errno> {
+        self.mux.write_master(self.handle, src)
+    }
+
+    fn poll_ready(&self) -> u32 {
+        self.mux.poll_master(self.handle).unwrap_or(poll::POLLERR)
+    }
+
+    fn ioctl_char(&mut self, request: u64, arg: IoctlArg) -> Result<IoctlResult, Errno> {
+        self.mux.handle_tty_ioctl(self.handle, request, arg)
+    }
+}
+
+impl TtyDevice for PtyMaster<'_> {
+    fn termios(&self) -> Termios {
+        self.mux
+            .get_ldisc(self.handle)
+            .map(Termios::from)
+            .unwrap_or_else(|_| Termios::sane())
+    }
+
+    fn set_termios(&mut self, termios: Termios) {
+        let _ = self.mux.set_ldisc(self.handle, termios.into());
+    }
+
+    fn winsize(&self) -> WinSize {
+        self.mux
+            .get_winsize(self.handle)
+            .map(WinSize::from)
+            .unwrap_or_default()
+    }
+
+    fn set_winsize(&mut self, winsize: WinSize) {
+        let _ = self.mux.set_winsize(self.handle, winsize.into());
+    }
+
+    fn is_hung_up(&self) -> bool {
+        self.mux
+            .poll_master(self.handle)
+            .map(|flags| (flags & poll::POLLHUP) != 0)
+            .unwrap_or(true)
+    }
+}
+
+/// Borrowed slave-end adapter for a [`PtyPair`] inside [`PtyMux`].
+///
+/// Implements [`ConsoleDevice`] so a `/dev/pts/N` slave can bind directly to
+/// console and `ferrux-vfs` character-device interfaces.
+#[derive(Debug)]
+pub struct PtySlave<'a> {
+    mux: &'a mut PtyMux,
+    handle: PtyHandle,
+}
+
+impl PtySlave<'_> {
+    /// Returns the underlying [`PtyHandle`].
+    #[must_use]
+    pub const fn handle(&self) -> PtyHandle {
+        self.handle
+    }
+}
+
+impl CharDevice for PtySlave<'_> {
+    fn char_read(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
+        self.mux.read_slave(self.handle, out)
+    }
+
+    fn char_write(&mut self, src: &[u8]) -> Result<usize, Errno> {
+        self.mux.write_slave(self.handle, src)
+    }
+
+    fn poll_ready(&self) -> u32 {
+        self.mux.poll_slave(self.handle).unwrap_or(poll::POLLERR)
+    }
+
+    fn ioctl_char(&mut self, request: u64, arg: IoctlArg) -> Result<IoctlResult, Errno> {
+        self.mux.handle_tty_ioctl(self.handle, request, arg)
+    }
+}
+
+impl ConsoleDevice for PtySlave<'_> {}
+
+impl TtyDevice for PtySlave<'_> {
+    fn termios(&self) -> Termios {
+        self.mux
+            .get_ldisc(self.handle)
+            .map(Termios::from)
+            .unwrap_or_else(|_| Termios::sane())
+    }
+
+    fn set_termios(&mut self, termios: Termios) {
+        let _ = self.mux.set_ldisc(self.handle, termios.into());
+    }
+
+    fn winsize(&self) -> WinSize {
+        self.mux
+            .get_winsize(self.handle)
+            .map(WinSize::from)
+            .unwrap_or_default()
+    }
+
+    fn set_winsize(&mut self, winsize: WinSize) {
+        let _ = self.mux.set_winsize(self.handle, winsize.into());
+    }
+
+    fn is_hung_up(&self) -> bool {
+        self.mux
+            .poll_slave(self.handle)
+            .map(|flags| (flags & poll::POLLHUP) != 0)
+            .unwrap_or(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winsize_and_ldisc_convert_roundtrip() {
+        let ws = Winsize {
+            ws_row: 30,
+            ws_col: 100,
+            ws_xpixel: 800,
+            ws_ypixel: 600,
+        };
+        let tty_ws: WinSize = ws.into();
+        assert_eq!(Winsize::from(tty_ws), ws);
+
+        let raw = LineDiscipline::raw();
+        let t_raw: Termios = raw.into();
+        assert_eq!(LineDiscipline::from(t_raw), raw);
+
+        let sane = LineDiscipline::default();
+        let t_sane: Termios = sane.into();
+        assert_eq!(LineDiscipline::from(t_sane), sane);
+    }
+
+    #[test]
+    fn stale_handle_poll_reports_pollerr_and_hung_up() -> Result<(), Errno> {
+        let mut mux = PtyMux::new();
+        let h = mux.alloc()?;
+        mux.release(h)?;
+        let master = mux.master(h);
+        assert_eq!(master.poll_ready(), poll::POLLERR);
+        assert!(master.is_hung_up());
+        Ok(())
     }
 }
