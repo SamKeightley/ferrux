@@ -9,8 +9,8 @@
 ## Summary Status at `09dc080c`
 
 - **Tracked Core Linux Entries:** 50
-  - **Completed:** 9
-  - **Partial:** 36
+  - **Completed:** 10
+  - **Partial:** 35
   - **Not Started:** 5
 - **Repository Inventory at `09dc080c`:**
   - **Root `src/`:** 166 files (162 `.rs` files; 141 excluding `_tests.rs`, `_kunit_data.rs`, and `_tables.rs`)
@@ -21,7 +21,7 @@
 
 ## Next Real Task Queue (`rlinux-nrp` Critical Path)
 
-1. **Bind `pipe_create()` into `ferrux-vfs` (`fs/pipe.c`):** Add a pipe `InodeKind` and `FdTable` insertion helper in `crates/ferrux-vfs` and wire `pipe`/`pipe2` in `crates/ferrux-kernel/src/lib.rs` (currently line 227 explicitly notes it remains an arena-only allocation in `PipeArena`).
+1. ~~**Bind `pipe_create()` into `ferrux-vfs` (`fs/pipe.c`):**~~ **Completed** in `feat/fs-pipe-vfs-binding` (`InodeKind::Pipe`, `S_IFIFO`, `insert_pipe_pair`, `pipe_id_for_fd`, `close_fd`, `sys_pipe`, and `Read`/`Write`/`Close` dispatch in `ferrux-kernel`).
 2. **Implement `fork` / `clone` and `execve` lifecycle (`kernel/fork.c`, `fs/binfmt_elf.c`):** Add address-space cloning (with CoW foundation in `ferrux-mm`), FD-table cloning, and end-to-end `execve` dispatch in `crates/ferrux-kernel` (currently 0 `fork`/`Fork` handlers and only static `parse_elf64`).
 3. **Add `stat` / `getdents64` and readiness hooks (`fs/open.c`, `fs/eventpoll.c`):** Expose directory enumeration and inode metadata in `ferrux-vfs`, and hook pipes/sockets/TTYs into `ferrux-epoll` readiness notifications.
 4. **Wire `ferrux-hal-tcb` and `ferrux-hal-x86-64` into a bootable target (`arch/x86/`):** Connect the existing safe Ring-B HAL crate to a real bare-metal x86_64 entry/trap/CR3 stub and runnable `ferrux-sim` deterministic harness.
@@ -79,7 +79,7 @@
 | Upstream `torvalds/linux` File | Ferrux Path / Crate | Status | Notes & Remaining Gaps |
 | :--- | :--- | :--- | :--- |
 | `fs/open.c`, `fs/read_write.c`, `fs/file.c` | `crates/ferrux-vfs` (1,133 lines, wired) | Partial | Lowest-slot FD table with `open`/`read`/`write`/`lseek`/`fcntl`; lacks full `stat`/`getdents64` and mount tree. |
-| `fs/pipe.c` (`pipe`, `pipe2`) | `src/ipc.rs`, `crates/ferrux-ipc` (491 lines, wired), `crates/ferrux-vfs` | Partial | `pipe_create()` allocates in `PipeArena`, but `ferrux-vfs` lacks a pipe `InodeKind` and `FdTable` insertion helper. |
+| `fs/pipe.c` (`pipe`, `pipe2`) | `src/ipc.rs`, `crates/ferrux-ipc`, `crates/ferrux-vfs`, `crates/ferrux-kernel` | Completed | `InodeKind::Pipe` + `insert_pipe_pair`/`close_fd` wired to `sys_pipe()`, `Read`, `Write`, `Close`, `fstat` (`S_IFIFO`), and `lseek` (`ESPIPE`); EOF/`EPIPE` and `verify_all_invariants()` tested. |
 | `fs/binfmt_elf.c` (`execve` ELF loader) | `src/elf64.rs`, `crates/ferrux-elf` (wired) | Partial | `parse_elf64` wired; `execve` syscall path not yet wired end-to-end in `ferrux-kernel`; no `PT_INTERP`. |
 | `fs/ramfs/inode.c`, `mm/shmem.c` (`tmpfs`) | `crates/ferrux-vfs`, `ferrux-tmpfs` (1,216 lines, unwired), `ferrux-devtmpfs` (449, unwired) | Partial | Volatile RamFS wired; `ferrux-tmpfs` and `ferrux-devtmpfs` remain unwired. |
 | `fs/eventpoll.c` (`epoll`) | `crates/ferrux-epoll` (992 lines, wired) | Partial | Wired into `ferrux-kernel`; lacks unified readiness notifications from pipes/sockets/TTYs. |
