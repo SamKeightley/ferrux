@@ -200,6 +200,23 @@ impl<const QSIZE: usize> SplitVirtqueue<QSIZE> {
         self.used_idx.wrapping_sub(self.last_used_idx) as usize
     }
 
+    /// Returns `true` when no entries are waiting in the available ring.
+    #[must_use]
+    pub const fn is_avail_empty(&self) -> bool {
+        self.avail_pending() == 0
+    }
+
+    /// Returns `true` when no completions are waiting in the used ring.
+    #[must_use]
+    pub const fn is_used_empty(&self) -> bool {
+        self.used_pending() == 0
+    }
+
+    /// Resets all descriptors, rings, and indices to the initial empty state.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
     fn slot_index(idx: u16) -> Result<usize, Errno> {
         if QSIZE == 0 {
             return Err(Errno::Einval);
@@ -334,5 +351,69 @@ impl<const QSIZE: usize> SplitVirtqueue<QSIZE> {
             u.write_hash(&mut h);
         }
         h.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_capacity_queue_rejects_operations() {
+        let mut vq: SplitVirtqueue<0> = SplitVirtqueue::new();
+        assert_eq!(vq.capacity(), 0);
+        assert!(vq.is_avail_empty());
+        assert!(vq.is_used_empty());
+        assert_eq!(vq.validate_chain(0), Err(Errno::Einval));
+        assert_eq!(vq.set_desc(0, VirtqDesc::default()), Err(Errno::Einval));
+        assert_eq!(vq.get_desc(0), Err(Errno::Einval));
+        assert_eq!(vq.push_avail(0), Err(Errno::Einval));
+        assert_eq!(vq.pop_avail(), Err(Errno::Eagain));
+        assert_eq!(vq.push_used(VirtqUsedElem::default()), Err(Errno::Einval));
+        assert_eq!(vq.pop_used(), Err(Errno::Eagain));
+    }
+
+    #[test]
+    fn reset_restores_initial_state_and_digest() {
+        let mut vq: SplitVirtqueue<4> = SplitVirtqueue::new();
+        let initial_hash = vq.hash_state();
+        vq.set_desc(
+            0,
+            VirtqDesc {
+                addr: 0x4000,
+                len: 512,
+                flags: VRING_DESC_F_WRITE,
+                next: 0,
+            },
+        )
+        .unwrap();
+        vq.push_avail(0).unwrap();
+        vq.push_used(VirtqUsedElem { id: 0, len: 512 }).unwrap();
+        assert!(!vq.is_avail_empty());
+        assert!(!vq.is_used_empty());
+        assert_ne!(vq.hash_state(), initial_hash);
+
+        vq.reset();
+        assert!(vq.is_avail_empty());
+        assert!(vq.is_used_empty());
+        assert_eq!(vq.hash_state(), initial_hash);
+    }
+
+    #[test]
+    fn desc_wire_layout_is_strictly_little_endian() {
+        let desc = VirtqDesc {
+            addr: 0x0102_0304_0506_0708,
+            len: 0x1122_3344,
+            flags: 0x0003,
+            next: 0x0005,
+        };
+        let bytes = desc.encode();
+        assert_eq!(
+            bytes,
+            [
+                0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x44, 0x33, 0x22, 0x11, 0x03, 0x00,
+                0x05, 0x00
+            ]
+        );
     }
 }
