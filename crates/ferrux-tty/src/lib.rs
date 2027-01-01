@@ -9,6 +9,10 @@
 //! `TCSETS` / `TIOCSWINSZ`) ioctl handling, and deterministic `hash_state` /
 //! `verify_invariants` hooks for simulation testing.
 
+pub mod device;
+
+pub use device::{CharDevice, ConsoleDevice, TtyDevice, dev, poll};
+
 use core::slice;
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId};
 
@@ -621,6 +625,38 @@ impl Tty {
         self.canon_len
     }
 
+    /// Returns poll readiness/hangup flags for the slave side (`/dev/console`).
+    #[must_use]
+    pub const fn poll_slave(&self) -> u32 {
+        let mut flags = 0u32;
+        if !self.input_queue.is_empty() || self.eof_pending > 0 {
+            flags |= poll::POLLIN;
+        }
+        if !self.hung_up && !self.output_queue.is_full() {
+            flags |= poll::POLLOUT;
+        }
+        if self.hung_up {
+            flags |= poll::POLLHUP;
+        }
+        flags
+    }
+
+    /// Returns poll readiness/hangup flags for the master side.
+    #[must_use]
+    pub const fn poll_master(&self) -> u32 {
+        let mut flags = 0u32;
+        if !self.output_queue.is_empty() {
+            flags |= poll::POLLIN;
+        }
+        if self.master_open && (self.termios.is_canonical() || !self.input_queue.is_full()) {
+            flags |= poll::POLLOUT;
+        }
+        if !self.slave_open {
+            flags |= poll::POLLHUP;
+        }
+        flags
+    }
+
     /// Handles Linux UAPI ioctl commands (`TCGETS`, `TCSETS`, `TIOCGWINSZ`, `TIOCSWINSZ`, `FIONREAD`).
     pub fn ioctl(&mut self, request: u64, arg: IoctlArg) -> Result<IoctlResult, Errno> {
         match request {
@@ -970,5 +1006,97 @@ impl TtyTable {
             hasher.write_u32(id.generation());
             tty.hash_state(hasher);
         }
+    }
+}
+
+impl CharDevice for Tty {
+    fn char_read(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
+        self.slave_read(out)
+    }
+
+    fn char_write(&mut self, src: &[u8]) -> Result<usize, Errno> {
+        self.slave_write(src)
+    }
+
+    fn poll_ready(&self) -> u32 {
+        self.poll_slave()
+    }
+
+    fn ioctl_char(&mut self, request: u64, arg: IoctlArg) -> Result<IoctlResult, Errno> {
+        self.ioctl(request, arg)
+    }
+}
+
+impl ConsoleDevice for Tty {}
+
+impl TtyDevice for Tty {
+    fn termios(&self) -> Termios {
+        Tty::termios(self)
+    }
+
+    fn set_termios(&mut self, termios: Termios) {
+        Tty::set_termios(self, termios);
+    }
+
+    fn winsize(&self) -> WinSize {
+        Tty::winsize(self)
+    }
+
+    fn set_winsize(&mut self, winsize: WinSize) {
+        Tty::set_winsize(self, winsize);
+    }
+
+    fn is_hung_up(&self) -> bool {
+        Tty::is_hung_up(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_device_read_write_and_poll_bits() -> Result<(), Errno> {
+        let mut tty = Tty::new();
+        assert!(ConsoleDevice::is_console_ready(&tty));
+        assert_eq!(tty.poll_slave(), poll::POLLOUT);
+        assert_eq!(ConsoleDevice::read_byte(&mut tty)?, None);
+
+        let _ = tty.master_write(b"a\n")?;
+        assert_ne!(tty.poll_slave() & poll::POLLIN, 0);
+        assert_eq!(ConsoleDevice::read_byte(&mut tty)?, Some(b'a'));
+        assert_eq!(ConsoleDevice::read_byte(&mut tty)?, Some(b'\n'));
+        assert_eq!(ConsoleDevice::read_byte(&mut tty)?, None);
+
+        ConsoleDevice::write_byte(&mut tty, b'Z')?;
+        let mut out = [0u8; 8];
+        let n = tty.master_read(&mut out)?;
+        assert_eq!(out.get(..n), Some(b"a\r\nZ".as_slice()));
+        Ok(())
+    }
+
+    #[test]
+    fn makedev_matches_console_and_ptmx_constants() {
+        assert_eq!(dev::makedev(dev::TTYAUX_MAJOR, dev::CONSOLE_MINOR), 0x0501);
+        assert_eq!(dev::makedev(dev::TTYAUX_MAJOR, dev::PTMX_MINOR), 0x0502);
+        assert_eq!(dev::makedev(dev::PTS_MAJOR, 0), 0x8800);
+    }
+
+    #[test]
+    fn tty_device_trait_ioctl_and_hangup() -> Result<(), Errno> {
+        let mut tty = Tty::new();
+        let dev: &mut dyn TtyDevice = &mut tty;
+        let ws = WinSize::new(42, 100);
+        dev.set_winsize(ws);
+        assert_eq!(
+            dev.ioctl_char(ioctl::TIOCGWINSZ, IoctlArg::None)?,
+            IoctlResult::WinSize(ws)
+        );
+        assert!(!dev.is_hung_up());
+        tty.close_master();
+        assert!(TtyDevice::is_hung_up(&tty));
+        assert_ne!(tty.poll_ready() & poll::POLLHUP, 0);
+        assert_eq!(tty.poll_ready() & poll::POLLOUT, 0);
+        Ok(())
     }
 }
