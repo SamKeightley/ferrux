@@ -1,4 +1,5 @@
 use ferrux_pty::{
+    CharDevice, ConsoleDevice, TtyDevice,
     LineDiscipline, MAX_PTYS, PTY_BUF_SIZE, PtyMux, Winsize, ioctl, poll,
 };
 use ferrux_types::Errno;
@@ -175,4 +176,46 @@ fn hash_state_is_deterministic() {
         assert_eq!(mux.write_master(h, b"hello\n"), Ok(6));
     }
     assert_eq!(a.hash_state(), b.hash_state());
+}
+
+#[test]
+fn pty_master_and_slave_adapters_implement_unified_traits() -> Result<(), Errno> {
+    let mut mux = PtyMux::new();
+    let h = mux.alloc()?;
+    mux.set_locked(h, false)?;
+    mux.open_slave(h)?;
+
+    {
+        let mut master = mux.master(h);
+        let mut t = master.termios();
+        t.make_raw();
+        master.set_termios(t);
+        assert_eq!(master.char_write(b"ping")?, 4);
+    }
+
+    {
+        let mut slave = mux.slave(h);
+        assert!(slave.is_console_ready());
+        let mut buf = [0u8; 8];
+        let n = slave.char_read(&mut buf)?;
+        assert_eq!(buf.get(..n), Some(b"ping".as_slice()));
+        ConsoleDevice::write_byte(&mut slave, b'!')?;
+        let ws = ferrux_tty::WinSize::new(50, 120);
+        assert_eq!(
+            slave.ioctl_char(
+                ferrux_tty::ioctl::TIOCSWINSZ,
+                ferrux_tty::IoctlArg::WinSize(ws)
+            )?,
+            ferrux_tty::IoctlResult::Ok
+        );
+        assert_eq!(slave.winsize(), ws);
+    }
+
+    {
+        let mut master = mux.master(h);
+        let mut buf = [0u8; 8];
+        let n = master.char_read(&mut buf)?;
+        assert_eq!(buf.get(..n), Some(b"!".as_slice()));
+    }
+    Ok(())
 }
