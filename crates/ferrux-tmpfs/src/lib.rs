@@ -12,6 +12,17 @@
 //! explicit Linux errno equivalents (`ENOSPC`, `ENFILE`, `ENOTEMPTY`, `ELOOP`, etc.).
 
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId, Gid, LogicalTick, Uid};
+use ferrux_vfs::{
+    FileStat, Inode as VfsInode, InodeKind as VfsInodeKind, MAX_FILE_BYTES as VFS_MAX_FILE_BYTES,
+    S_IFDIR, S_IFREG, VfsState,
+};
+
+/// Filesystem type identifier reported in `/proc/mounts`.
+pub const VFS_FSTYPE: &str = "tmpfs";
+/// Default mount target path for `tmpfs`.
+pub const DEFAULT_MOUNT_TARGET: &str = "/tmp";
+/// POSIX symbolic link file-type bit for `ferrux_vfs::FileStat::mode`.
+pub const S_IFLNK: u32 = 0o120_000;
 
 /// Default maximum number of inodes (including root `/`).
 pub const DEFAULT_MAX_INODES: usize = 64;
@@ -92,6 +103,18 @@ impl TmpfsError {
             Self::Enametoolong | Self::Enotempty | Self::Eloop => None,
         }
     }
+
+    /// Maps every `TmpfsError` variant to a `ferrux_types::Errno` for VFS adapter calls.
+    ///
+    /// Variants without a direct `ferrux_types::Errno` representation (`Enametoolong`,
+    /// `Enotempty`, `Eloop`) map deterministically to `Errno::Einval`.
+    #[must_use]
+    pub const fn into_errno(self) -> Errno {
+        match self.to_ferrux_errno() {
+            Some(errno) => errno,
+            None => Errno::Einval,
+        }
+    }
 }
 
 /// Explicit capacity limits enforced by `tmpfs` (matching `-o nr_inodes` and `-o size`).
@@ -127,6 +150,28 @@ pub struct Stat {
     pub gid: Gid,
     pub mtime: LogicalTick,
     pub ctime: LogicalTick,
+}
+
+impl Stat {
+    /// Converts `tmpfs` metadata into a `ferrux_vfs::FileStat` snapshot.
+    #[must_use]
+    pub const fn to_vfs_stat(&self, block_size: usize) -> FileStat {
+        let ftype = match self.kind {
+            FileKind::Regular => S_IFREG,
+            FileKind::Directory => S_IFDIR,
+            FileKind::Symlink => S_IFLNK,
+        };
+        let mode = ftype | (self.mode as u32 & 0o7777);
+        FileStat {
+            ino: self.ino,
+            mode,
+            nlink: self.nlink,
+            size: self.size,
+            rdev: 0,
+            blksize: block_size as u64,
+            blocks: self.size.div_ceil(512),
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -999,6 +1044,61 @@ impl<
         Ok(inode.to_stat())
     }
 
+    /// VFS adapter: returns `ferrux_vfs::FileStat` for `path`, following symlinks.
+    pub fn vfs_stat(&self, path: &str) -> Result<FileStat, Errno> {
+        self.stat(path)
+            .map(|st| st.to_vfs_stat(BLOCK_SIZE))
+            .map_err(TmpfsError::into_errno)
+    }
+
+    /// VFS adapter: returns `ferrux_vfs::FileStat` for `path` without following a final symlink.
+    pub fn vfs_lstat(&self, path: &str) -> Result<FileStat, Errno> {
+        self.lstat(path)
+            .map(|st| st.to_vfs_stat(BLOCK_SIZE))
+            .map_err(TmpfsError::into_errno)
+    }
+
+    /// VFS adapter: reads up to `max_len.min(256)` bytes starting at `offset`,
+    /// matching the return layout of `ferrux_vfs::VfsState::sys_read`.
+    pub fn vfs_read(&self, path: &str, offset: usize, max_len: usize) -> Result<([u8; 256], usize), Errno> {
+        let capped = max_len.min(256);
+        let mut out = [0u8; 256];
+        let dst = out.get_mut(..capped).ok_or(Errno::Einval)?;
+        let n = self.read(path, offset, dst).map_err(TmpfsError::into_errno)?;
+        Ok((out, n))
+    }
+
+    /// VFS adapter: writes `src` starting at `offset` into the regular file at `path`.
+    pub fn vfs_write(&mut self, path: &str, offset: usize, src: &[u8]) -> Result<usize, Errno> {
+        self.write(path, offset, src).map_err(TmpfsError::into_errno)
+    }
+
+    /// Exports a `tmpfs` directory or regular file (bounded by `ferrux_vfs::MAX_FILE_BYTES`)
+    /// into `vfs` at `vfs_path`.
+    pub fn export_inode_to_vfs(
+        &self,
+        vfs: &mut VfsState,
+        src_path: &str,
+        vfs_path: &[u8],
+    ) -> Result<GenId<VfsInode>, Errno> {
+        let st = self.stat(src_path).map_err(TmpfsError::into_errno)?;
+        match st.kind {
+            FileKind::Directory => vfs.create_inode(vfs_path, VfsInodeKind::Directory),
+            FileKind::Regular => {
+                let size = usize::try_from(st.size).map_err(|_| Errno::Enospc)?;
+                if size > VFS_MAX_FILE_BYTES {
+                    return Err(Errno::Enospc);
+                }
+                let mut buf = [0u8; VFS_MAX_FILE_BYTES];
+                let dst = buf.get_mut(..size).ok_or(Errno::Enospc)?;
+                let n = self.read(src_path, 0, dst).map_err(TmpfsError::into_errno)?;
+                let content = buf.get(..n).ok_or(Errno::Eio)?;
+                vfs.create_static_file(vfs_path, content)
+            }
+            FileKind::Symlink => Err(Errno::Einval),
+        }
+    }
+
     fn alloc_inode_number(&self) -> Result<u64, TmpfsError> {
         if self.next_ino == u64::MAX {
             Err(TmpfsError::Enfile)
@@ -1213,4 +1313,94 @@ fn split_parent_leaf(bytes: &[u8]) -> Result<(&[u8], &[u8]), TmpfsError> {
         idx = prev;
     }
     Ok((&[], bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vfs_stat_and_lstat_map_file_kinds_and_modes() -> Result<(), Errno> {
+        let mut fs: Tmpfs<16, 32, 16, 64> = Tmpfs::new().map_err(TmpfsError::into_errno)?;
+        fs.mkdir("/run", 0o755).map_err(TmpfsError::into_errno)?;
+        fs.create("/run/pid", 0o640).map_err(TmpfsError::into_errno)?;
+        let written = fs.vfs_write("/run/pid", 0, b"1234\n")?;
+        assert_eq!(written, 5);
+        fs.symlink("/run/pid", "/run/current").map_err(TmpfsError::into_errno)?;
+
+        let dir_st = fs.vfs_stat("/run")?;
+        assert_eq!(dir_st.mode, S_IFDIR | 0o755);
+        assert_eq!(dir_st.rdev, 0);
+        assert_eq!(dir_st.blksize, 64);
+
+        let file_st = fs.vfs_stat("/run/pid")?;
+        assert_eq!(file_st.mode, S_IFREG | 0o640);
+        assert_eq!(file_st.size, 5);
+        assert_eq!(file_st.blocks, 1);
+
+        let link_st = fs.vfs_lstat("/run/current")?;
+        assert_eq!(link_st.mode, S_IFLNK | 0o777);
+
+        let followed_st = fs.vfs_stat("/run/current")?;
+        assert_eq!(followed_st.ino, file_st.ino);
+        assert_eq!(followed_st.mode, S_IFREG | 0o640);
+        Ok(())
+    }
+
+    #[test]
+    fn vfs_read_caps_at_256_and_matches_offset_semantics() -> Result<(), Errno> {
+        let mut fs: Tmpfs<8, 16, 8, 64> = Tmpfs::new().map_err(TmpfsError::into_errno)?;
+        fs.create("/blob", 0o644).map_err(TmpfsError::into_errno)?;
+        let payload = [0x5Au8; 300];
+        assert_eq!(fs.vfs_write("/blob", 0, &payload)?, 300);
+
+        let (buf1, n1) = fs.vfs_read("/blob", 0, 512)?;
+        assert_eq!(n1, 256);
+        assert_eq!(buf1.get(..256), Some([0x5Au8; 256].as_slice()));
+
+        let (buf2, n2) = fs.vfs_read("/blob", 256, 256)?;
+        assert_eq!(n2, 44);
+        assert_eq!(buf2.get(..44), Some([0x5Au8; 44].as_slice()));
+
+        assert_eq!(fs.vfs_read("/blob", 300, 16)?.1, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn export_inode_to_vfs_copies_dir_and_regular_file() -> Result<(), Errno> {
+        let mut fs: Tmpfs<8, 16, 16, 64> = Tmpfs::new().map_err(TmpfsError::into_errno)?;
+        fs.mkdir("/etc", 0o755).map_err(TmpfsError::into_errno)?;
+        fs.create("/etc/note", 0o644).map_err(TmpfsError::into_errno)?;
+        fs.vfs_write("/etc/note", 0, b"tmpfs-adapter")?;
+
+        let mut vfs = VfsState::new();
+        let _ = fs.export_inode_to_vfs(&mut vfs, "/etc", b"/tmp/etc")?;
+        let _ = fs.export_inode_to_vfs(&mut vfs, "/etc/note", b"/tmp/note")?;
+        let table = vfs.create_fd_table()?;
+        let fd = vfs.sys_openat(
+            table,
+            b"/tmp/note",
+            ferrux_abi::OpenFlags {
+                readable: true,
+                writable: false,
+                create: false,
+                truncate: false,
+                append: false,
+            },
+        )?;
+        let (buf, n) = vfs.sys_read(table, fd, 64)?;
+        assert_eq!(n, 13);
+        assert_eq!(buf.get(..13), Some(b"tmpfs-adapter".as_slice()));
+        assert_eq!(vfs.verify_invariants(), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn tmpfs_error_into_errno_maps_all_variants() {
+        assert_eq!(TmpfsError::Enoent.into_errno(), Errno::Enoent);
+        assert_eq!(TmpfsError::Enospc.into_errno(), Errno::Enospc);
+        assert_eq!(TmpfsError::Enametoolong.into_errno(), Errno::Einval);
+        assert_eq!(TmpfsError::Enotempty.into_errno(), Errno::Einval);
+        assert_eq!(TmpfsError::Eloop.into_errno(), Errno::Einval);
+    }
 }
