@@ -18,6 +18,17 @@
 
 use core::cmp::Ordering;
 use ferrux_types::{DeterministicHasher, Errno, LogicalTick};
+use ferrux_vfs::{
+    FileStat, InodeKind as VfsInodeKind, MAX_FILE_BYTES as VFS_MAX_FILE_BYTES,
+    MAX_PATH_LEN as VFS_MAX_PATH_LEN, S_IFCHR, VfsState,
+};
+
+/// Filesystem type identifier reported in `/proc/mounts`.
+pub const VFS_FSTYPE: &str = "devtmpfs";
+/// Default mount target path for `devtmpfs`.
+pub const DEFAULT_MOUNT_TARGET: &str = "/dev";
+/// POSIX block device file-type bit for `ferrux_vfs::FileStat::mode`.
+pub const S_IFBLK: u32 = 0o060_000;
 
 /// Maximum byte length of a `/dev` entry name.
 pub const DEV_MAX_NAME_LEN: usize = 32;
@@ -170,6 +181,27 @@ pub struct DevStat {
     pub mtime: LogicalTick,
 }
 
+impl DevStat {
+    /// Converts `devtmpfs` metadata into a `ferrux_vfs::FileStat` snapshot.
+    #[must_use]
+    pub const fn to_vfs_stat(&self) -> FileStat {
+        let ftype = match self.kind {
+            DevKind::Char => S_IFCHR,
+            DevKind::Block => S_IFBLK,
+        };
+        let mode = ftype | (self.mode as u32 & DEV_MODE_MASK as u32);
+        FileStat {
+            ino: self.id,
+            mode,
+            nlink: 1,
+            size: 0,
+            rdev: self.rdev.encode_linux(),
+            blksize: VFS_MAX_FILE_BYTES as u64,
+            blocks: 0,
+        }
+    }
+}
+
 /// Single entry inside [`DevTmpFs`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct DevNode {
@@ -184,6 +216,20 @@ pub struct DevNode {
 }
 
 impl DevNode {
+    /// Maps this node to a `ferrux_vfs::InodeKind` when the VFS ADT models it directly.
+    #[must_use]
+    pub const fn to_vfs_inode_kind(&self) -> Option<VfsInodeKind> {
+        if !matches!(self.kind, DevKind::Char) {
+            return None;
+        }
+        match self.rdev {
+            DEV_NULL => Some(VfsInodeKind::DevNull),
+            DEV_ZERO => Some(VfsInodeKind::DevZero),
+            DEV_CONSOLE => Some(VfsInodeKind::DevConsole),
+            _ => None,
+        }
+    }
+
     /// Returns a [`DevStat`] snapshot for this node.
     #[must_use]
     pub const fn to_stat(&self) -> DevStat {
@@ -342,6 +388,61 @@ impl DevTmpFs {
         self.lookup(name).map(DevNode::to_stat)
     }
 
+    /// VFS adapter: returns `ferrux_vfs::FileStat` for the named device node.
+    pub fn vfs_stat(&self, name: &[u8]) -> Result<FileStat, Errno> {
+        self.stat(name).map(|st| st.to_vfs_stat())
+    }
+
+    /// VFS adapter: reads up to `max_len.min(256)` bytes from a built-in character device,
+    /// matching the return layout of `ferrux_vfs::VfsState::sys_read`.
+    pub fn vfs_read(&self, name: &[u8], max_len: usize) -> Result<([u8; 256], usize), Errno> {
+        let capped = max_len.min(256);
+        let mut out = [0u8; 256];
+        let dst = out.get_mut(..capped).ok_or(Errno::Einval)?;
+        let n = self.read(name, dst)?;
+        Ok((out, n))
+    }
+
+    /// Idempotently mounts `/dev` and all built-in nodes supported by `ferrux_vfs::InodeKind`
+    /// into `vfs` without overwriting existing inodes. Returns the number of newly created inodes.
+    pub fn mount_builtin_into_vfs(&self, vfs: &mut VfsState) -> usize {
+        let mut created = 0usize;
+        if vfs.find_inode(b"/dev").is_none()
+            && vfs.create_inode(b"/dev", VfsInodeKind::Directory).is_ok()
+        {
+            created = created.saturating_add(1);
+        }
+        for node in self.slots.iter().filter_map(Option::as_ref) {
+            let Some(kind) = node.to_vfs_inode_kind() else {
+                continue;
+            };
+            let prefix = b"/dev/";
+            let name = node.name.as_bytes();
+            let total = prefix.len().saturating_add(name.len());
+            if total > VFS_MAX_PATH_LEN {
+                continue;
+            }
+            let mut path_buf = [0u8; VFS_MAX_PATH_LEN];
+            if let Some(dst) = path_buf.get_mut(..prefix.len()) {
+                dst.copy_from_slice(prefix);
+            } else {
+                continue;
+            }
+            if let Some(dst) = path_buf.get_mut(prefix.len()..total) {
+                dst.copy_from_slice(name);
+            } else {
+                continue;
+            }
+            let Some(path) = path_buf.get(..total) else {
+                continue;
+            };
+            if vfs.find_inode(path).is_none() && vfs.create_inode(path, kind).is_ok() {
+                created = created.saturating_add(1);
+            }
+        }
+        created
+    }
+
     /// Copies active device nodes into `out` and returns the number written.
     pub fn list(&self, out: &mut [DevNode]) -> usize {
         let mut written: usize = 0;
@@ -445,5 +546,52 @@ impl DevTmpFs {
             }
         }
         hasher.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vfs_stat_encodes_char_and_block_devices_with_rdev() -> Result<(), Errno> {
+        let mut fs = DevTmpFs::new(LogicalTick(1));
+        let null_st = fs.vfs_stat(b"null")?;
+        assert_eq!(null_st.mode, S_IFCHR | 0o666);
+        assert_eq!(null_st.rdev, DEV_NULL.encode_linux());
+        assert_eq!(null_st.size, 0);
+        assert_eq!(null_st.nlink, 1);
+
+        let _ = fs.mknod(b"vda", DevKind::Block, DevNum::new(254, 0), 0o660, LogicalTick(2))?;
+        let vda_st = fs.vfs_stat(b"vda")?;
+        assert_eq!(vda_st.mode, S_IFBLK | 0o660);
+        assert_eq!(vda_st.rdev, DevNum::new(254, 0).encode_linux());
+        Ok(())
+    }
+
+    #[test]
+    fn vfs_read_matches_null_zero_full_and_caps_buffer() -> Result<(), Errno> {
+        let fs = DevTmpFs::new(LogicalTick(1));
+        assert_eq!(fs.vfs_read(b"null", 128)?.1, 0);
+        let (zbuf, zn) = fs.vfs_read(b"zero", 512)?;
+        assert_eq!(zn, 256);
+        assert_eq!(zbuf, [0u8; 256]);
+        let (fbuf, fn_) = fs.vfs_read(b"full", 16)?;
+        assert_eq!(fn_, 16);
+        assert_eq!(fbuf.get(..16), Some([0u8; 16].as_slice()));
+        assert_eq!(fs.vfs_read(b"random", 8), Err(Errno::Enodev));
+        Ok(())
+    }
+
+    #[test]
+    fn mount_builtin_into_vfs_is_idempotent() -> Result<(), Errno> {
+        let fs = DevTmpFs::new(LogicalTick(1));
+        let mut vfs = VfsState::new();
+        // VfsState::new() already has /dev/null, /dev/zero, /dev/console; only /dev dir is added.
+        assert_eq!(fs.mount_builtin_into_vfs(&mut vfs), 1);
+        assert!(vfs.find_inode(b"/dev").is_some());
+        assert_eq!(fs.mount_builtin_into_vfs(&mut vfs), 0);
+        assert_eq!(vfs.verify_invariants(), Ok(()));
+        Ok(())
     }
 }
