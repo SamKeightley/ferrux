@@ -20,7 +20,16 @@
 
 use core::fmt::{self, Write};
 use core::str;
-use ferrux_types::{DeterministicHasher, Errno, Gid, LogicalTick, Pid, ProtFlags, Uid, VirtAddr};
+use ferrux_types::{DeterministicHasher, Errno, GenId, Gid, LogicalTick, Pid, ProtFlags, Uid, VirtAddr};
+use ferrux_vfs::{
+    FileStat, Inode as VfsInode, MAX_FILE_BYTES as VFS_MAX_FILE_BYTES,
+    MAX_PATH_LEN as VFS_MAX_PATH_LEN, S_IFREG, VfsState,
+};
+
+/// Filesystem type identifier reported in `/proc/mounts`.
+pub const VFS_FSTYPE: &str = "proc";
+/// Default mount target path for `procfs`.
+pub const DEFAULT_MOUNT_TARGET: &str = "/proc";
 
 /// Default kernel release string emitted by `/proc/version`.
 pub const KERNEL_VERSION: &str = "7.4.0-ferrux";
@@ -192,7 +201,32 @@ impl ProcFile {
             Self::SelfStatus => "self/status",
         }
     }
+
+    /// Returns a deterministic non-zero inode number for `ferrux_vfs::FileStat`.
+    #[must_use]
+    pub const fn vfs_ino(self) -> u64 {
+        match self {
+            Self::Version => 1,
+            Self::Cmdline => 2,
+            Self::Meminfo => 3,
+            Self::Cpuinfo => 4,
+            Self::Uptime => 5,
+            Self::Stat => 6,
+            Self::Maps => 7,
+            Self::Mounts => 8,
+            Self::SelfStatus => 9,
+        }
+    }
 }
+
+/// Core real Linux `/proc` views required for deterministic system introspection.
+pub const CORE_VIEWS: [ProcFile; 5] = [
+    ProcFile::Stat,
+    ProcFile::Meminfo,
+    ProcFile::Maps,
+    ProcFile::Cmdline,
+    ProcFile::Mounts,
+];
 
 /// Snapshot of system memory counters rendered in `/proc/meminfo` (all values in KiB).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -754,6 +788,100 @@ impl Procfs {
         self.read_file(file, offset, out)
     }
 
+    /// VFS adapter: returns read-only `ferrux_vfs::FileStat` metadata for `file`.
+    pub fn vfs_stat(&self, file: ProcFile) -> Result<FileStat, Errno> {
+        let len = self.render_len(file)?;
+        let size = u64::try_from(len).unwrap_or(0);
+        Ok(FileStat {
+            ino: file.vfs_ino(),
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            size,
+            rdev: 0,
+            blksize: u64::try_from(VFS_MAX_FILE_BYTES).unwrap_or(512),
+            blocks: size.div_ceil(512),
+        })
+    }
+
+    /// VFS adapter: resolves `path` and returns read-only `ferrux_vfs::FileStat` metadata.
+    pub fn vfs_stat_path(&self, path: &str) -> Result<FileStat, Errno> {
+        let file = ProcFile::from_path(path)?;
+        self.vfs_stat(file)
+    }
+
+    /// VFS adapter: reads up to `max_len.min(256)` bytes starting at `offset`,
+    /// matching the return layout of `ferrux_vfs::VfsState::sys_read`.
+    pub fn vfs_read(
+        &self,
+        file: ProcFile,
+        offset: usize,
+        max_len: usize,
+    ) -> Result<([u8; 256], usize), Errno> {
+        let capped = max_len.min(256);
+        let mut out = [0u8; 256];
+        let dst = out.get_mut(..capped).ok_or(Errno::Einval)?;
+        let n = self.read_file(file, offset, dst)?;
+        Ok((out, n))
+    }
+
+    /// VFS adapter: resolves `path` and reads up to `max_len.min(256)` bytes starting at `offset`.
+    pub fn vfs_read_path(
+        &self,
+        path: &str,
+        offset: usize,
+        max_len: usize,
+    ) -> Result<([u8; 256], usize), Errno> {
+        let file = ProcFile::from_path(path)?;
+        self.vfs_read(file, offset, max_len)
+    }
+
+    /// Materializes a single `/proc/<path>` virtual file snapshot into `vfs`.
+    /// Fails with `Errno::Enospc` if the rendered content exceeds `ferrux_vfs::MAX_FILE_BYTES`.
+    pub fn export_to_vfs(&self, vfs: &mut VfsState, file: ProcFile) -> Result<GenId<VfsInode>, Errno> {
+        let prefix = b"/proc/";
+        let rel = file.path().as_bytes();
+        let path_total = prefix.len().checked_add(rel.len()).ok_or(Errno::Einval)?;
+        if path_total > VFS_MAX_PATH_LEN {
+            return Err(Errno::Einval);
+        }
+        let mut path_buf = [0u8; VFS_MAX_PATH_LEN];
+        if let Some(dst) = path_buf.get_mut(..prefix.len()) {
+            dst.copy_from_slice(prefix);
+        } else {
+            return Err(Errno::Einval);
+        }
+        if let Some(dst) = path_buf.get_mut(prefix.len()..path_total) {
+            dst.copy_from_slice(rel);
+        } else {
+            return Err(Errno::Einval);
+        }
+        let full_path = path_buf.get(..path_total).ok_or(Errno::Einval)?;
+
+        let total_len = self.render_len(file)?;
+        if total_len > VFS_MAX_FILE_BYTES {
+            return Err(Errno::Enospc);
+        }
+        let mut content = [0u8; VFS_MAX_FILE_BYTES];
+        let dst = content.get_mut(..total_len).ok_or(Errno::Enospc)?;
+        let n = self.read_file(file, 0, dst)?;
+        let slice = content.get(..n).ok_or(Errno::Eio)?;
+        vfs.create_static_file(full_path, slice)
+    }
+
+    /// Idempotently exports all [`CORE_VIEWS`] (`stat`, `meminfo`, `maps`, `cmdline`, `mounts`)
+    /// into `vfs`, skipping any path that already exists. Returns the number of newly created inodes.
+    pub fn export_core_views(&self, vfs: &mut VfsState) -> Result<usize, Errno> {
+        let mut created = 0usize;
+        for file in CORE_VIEWS {
+            match self.export_to_vfs(vfs, file) {
+                Ok(_) => created = created.saturating_add(1),
+                Err(Errno::Eexist) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(created)
+    }
+
     /// Computes a deterministic 64-bit FNV-1a hash of the entire procfs state.
     #[must_use]
     pub fn hash_state(&self) -> u64 {
@@ -1055,5 +1183,83 @@ mod kani_invariant_tests {
             assert_eq!(snap.uptime_secs, up / NANOS_PER_SEC);
             assert_eq!(snap.idle_secs, idle / NANOS_PER_SEC);
         }
+    }
+}
+
+#[cfg(test)]
+mod vfs_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn vfs_stat_and_read_cover_all_core_views() -> Result<(), Errno> {
+        let mut procfs = Procfs::new();
+        procfs.set_cmdline("console=ttyS0 quiet")?;
+        let mount = MountEntry::new("tmpfs", "/tmp", "tmpfs", "rw")?;
+        procfs.add_mount(mount)?;
+        let map = MapEntry::new(
+            VirtAddr(0x0040_0000),
+            VirtAddr(0x0040_1000),
+            ProtFlags {
+                read: true,
+                write: false,
+                exec: true,
+            },
+            true,
+            0,
+            "/bin/sh",
+        )?;
+        procfs.add_map(map)?;
+
+        let mut seen_inos = [0u64; CORE_VIEWS.len()];
+        for (idx, file) in CORE_VIEWS.into_iter().enumerate() {
+            let st = procfs.vfs_stat(file)?;
+            assert_eq!(st.mode, S_IFREG | 0o444);
+            assert_eq!(st.nlink, 1);
+            assert_eq!(st.rdev, 0);
+            assert!(st.ino > 0);
+            assert!(!seen_inos.contains(&st.ino));
+            if let Some(slot) = seen_inos.get_mut(idx) {
+                *slot = st.ino;
+            }
+
+            let expected_len = procfs.render_len(file)?;
+            assert_eq!(st.size, u64::try_from(expected_len).unwrap_or(0));
+            let (_, n) = procfs.vfs_read(file, 0, 256)?;
+            assert_eq!(n, expected_len.min(256));
+            assert_eq!(procfs.vfs_read_path(file.path(), expected_len, 16)?.1, 0);
+        }
+        assert_eq!(procfs.vfs_stat_path("/proc/missing"), Err(Errno::Enoent));
+        Ok(())
+    }
+
+    #[test]
+    fn export_core_views_materializes_into_vfs_idempotently() -> Result<(), Errno> {
+        let mut procfs = Procfs::new();
+        procfs.set_cmdline("root=/dev/ram0")?;
+        let mount = MountEntry::new("proc", "/proc", "proc", "rw,nosuid")?;
+        procfs.add_mount(mount)?;
+
+        let mut vfs = VfsState::new();
+        let created = procfs.export_core_views(&mut vfs)?;
+        assert_eq!(created, CORE_VIEWS.len());
+        // Second export skips existing inodes cleanly.
+        assert_eq!(procfs.export_core_views(&mut vfs)?, 0);
+
+        let table = vfs.create_fd_table()?;
+        let fd = vfs.sys_openat(
+            table,
+            b"/proc/cmdline",
+            ferrux_abi::OpenFlags {
+                readable: true,
+                writable: false,
+                create: false,
+                truncate: false,
+                append: false,
+            },
+        )?;
+        let (buf, n) = vfs.sys_read(table, fd, 64)?;
+        assert_eq!(buf.get(..n), Some(b"root=/dev/ram0\n".as_slice()));
+        assert_eq!(vfs.verify_invariants(), Ok(()));
+        Ok(())
     }
 }
