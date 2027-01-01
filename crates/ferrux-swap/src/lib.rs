@@ -4,12 +4,16 @@
 //!
 //! Provides:
 //! - [`SwapManager`] managing up to [`SWAP_MAX_AREAS`] concurrent swap areas,
-//!   each with a signed priority (`i16`), fixed slot bitmap, and free/used counts.
+//!   each with a signed priority (`i16`), fixed slot bitmap, per-slot reference
+//!   counts (`swap_map` equivalent for CoW-shared swapped pages), and free/used counts.
 //! - [`SwapEntry`] encoding `(area_id, slot)` into a single `u64`.
+//! - [`SwapAllocator`] trait abstracting slot allocation, duplication, release,
+//!   and statistics for clean `ferrux-mm` / page-cache integration.
 //! - [`SwapManager::swapon`] (`Ebusy` on duplicate name), [`SwapManager::swapoff`]
 //!   (`Ebusy` while slots are in use), [`SwapManager::alloc_slot`] (highest
 //!   priority first, deterministic `area_id` tie-break, `Enospc` when full),
-//!   [`SwapManager::free_slot`], and [`SwapManager::swap_stats`].
+//!   [`SwapManager::dup_slot`], [`SwapManager::free_slot`], [`SwapManager::slot_refcount`],
+//!   [`SwapManager::slot_meta`], and [`SwapManager::swap_stats`].
 //! - Deterministic [`SwapManager::hash_state`] and [`SwapManager::verify_invariants`]
 //!   helpers for deterministic simulation testing (DST).
 
@@ -100,6 +104,9 @@ impl SwapName {
 pub struct SwapEntry(pub u64);
 
 impl SwapEntry {
+    /// Sentinel value representing no swap backing entry.
+    pub const INVALID: Self = Self(0);
+
     /// Encodes `(area_id, slot)` into a [`SwapEntry`].
     #[must_use]
     pub const fn encode(area_id: u32, slot: u32) -> Self {
@@ -123,6 +130,34 @@ impl SwapEntry {
     pub const fn raw(self) -> u64 {
         self.0
     }
+
+    /// Returns `true` when this entry equals [`Self::INVALID`].
+    #[must_use]
+    pub const fn is_invalid(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Metadata snapshot for a single allocated swap slot, suitable for page-cache / CoW tracking.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct SwapPageMeta {
+    pub entry: SwapEntry,
+    pub refcount: u16,
+    pub priority: i16,
+}
+
+/// Trait abstracting swap slot allocation and refcounted sharing for `mm` / page-cache callers.
+pub trait SwapAllocator {
+    /// Allocates a fresh swap slot with reference count 1.
+    fn alloc_swap_slot(&mut self) -> Result<SwapEntry, Errno>;
+    /// Increments the reference count of an already-allocated swap slot (for CoW `fork()`).
+    fn dup_swap_slot(&mut self, entry: SwapEntry) -> Result<u16, Errno>;
+    /// Decrements the reference count of a swap slot and frees it when the count reaches 0.
+    fn free_swap_slot(&mut self, entry: SwapEntry) -> Result<(), Errno>;
+    /// Queries the current reference count of an allocated swap slot.
+    fn swap_slot_refcount(&self, entry: SwapEntry) -> Result<u16, Errno>;
+    /// Returns aggregate swap usage statistics.
+    fn swap_usage(&self) -> SwapStats;
 }
 
 /// Per-area usage snapshot.
@@ -144,7 +179,7 @@ pub struct SwapStats {
     pub free_slots: usize,
 }
 
-/// Single fixed-capacity swap area with slot allocation bitmap.
+/// Single fixed-capacity swap area with slot allocation bitmap and per-slot refcounts.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct SwapArea {
     id: u32,
@@ -153,6 +188,7 @@ pub struct SwapArea {
     total_slots: usize,
     used_slots: usize,
     bitmap: [u64; SWAP_BITMAP_WORDS],
+    slot_refs: [u16; SWAP_MAX_SLOTS],
 }
 
 impl SwapArea {
@@ -164,6 +200,7 @@ impl SwapArea {
             total_slots,
             used_slots: 0,
             bitmap: [0u64; SWAP_BITMAP_WORDS],
+            slot_refs: [0u16; SWAP_MAX_SLOTS],
         }
     }
 
@@ -200,12 +237,63 @@ impl SwapArea {
             if slot >= self.total_slots {
                 return Err(Errno::Enospc);
             }
-            let mask = 1u64.checked_shl(u32::try_from(bit).unwrap_or(64)).ok_or(Errno::Enospc)?;
+            let mask = 1u64
+                .checked_shl(u32::try_from(bit).unwrap_or(64))
+                .ok_or(Errno::Enospc)?;
+            let ref_slot = self.slot_refs.get_mut(slot).ok_or(Errno::Enospc)?;
             *word |= mask;
+            *ref_slot = 1;
             self.used_slots = self.used_slots.saturating_add(1);
             return u32::try_from(slot).map_err(|_| Errno::Eoverflow);
         }
         Err(Errno::Enospc)
+    }
+
+    fn is_slot_allocated(&self, slot: u32) -> bool {
+        let Ok(slot_usize) = usize::try_from(slot) else {
+            return false;
+        };
+        if slot_usize >= self.total_slots {
+            return false;
+        }
+        let Some(word_idx) = slot_usize.checked_div(64) else {
+            return false;
+        };
+        let Some(bit) = slot_usize.checked_rem(64) else {
+            return false;
+        };
+        let Some(&word) = self.bitmap.get(word_idx) else {
+            return false;
+        };
+        let Some(mask) = u32::try_from(bit).ok().and_then(|b| 1u64.checked_shl(b)) else {
+            return false;
+        };
+        (word & mask) != 0
+    }
+
+    fn slot_refcount(&self, slot: u32) -> Result<u16, Errno> {
+        let slot_usize = usize::try_from(slot).map_err(|_| Errno::Einval)?;
+        if slot_usize >= self.total_slots {
+            return Err(Errno::Einval);
+        }
+        if !self.is_slot_allocated(slot) {
+            return Err(Errno::Einval);
+        }
+        self.slot_refs.get(slot_usize).copied().ok_or(Errno::Einval)
+    }
+
+    fn dup_slot(&mut self, slot: u32) -> Result<u16, Errno> {
+        let slot_usize = usize::try_from(slot).map_err(|_| Errno::Einval)?;
+        if slot_usize >= self.total_slots || !self.is_slot_allocated(slot) {
+            return Err(Errno::Einval);
+        }
+        let rc = self.slot_refs.get_mut(slot_usize).ok_or(Errno::Einval)?;
+        if *rc == 0 {
+            return Err(Errno::Einval);
+        }
+        let next = rc.checked_add(1).ok_or(Errno::Eoverflow)?;
+        *rc = next;
+        Ok(next)
     }
 
     fn free_slot(&mut self, slot: u32) -> Result<(), Errno> {
@@ -222,8 +310,15 @@ impl SwapArea {
         if (*word & mask) == 0 {
             return Err(Errno::Einval);
         }
-        *word &= !mask;
-        self.used_slots = self.used_slots.saturating_sub(1);
+        let rc = self.slot_refs.get_mut(slot_usize).ok_or(Errno::Einval)?;
+        if *rc == 0 {
+            return Err(Errno::Einval);
+        }
+        *rc = rc.saturating_sub(1);
+        if *rc == 0 {
+            *word &= !mask;
+            self.used_slots = self.used_slots.saturating_sub(1);
+        }
         Ok(())
     }
 
@@ -242,11 +337,15 @@ impl SwapArea {
             for bit in 0usize..64 {
                 let slot = base.saturating_add(bit);
                 let mask = 1u64.wrapping_shl(u32::try_from(bit).unwrap_or(0));
-                if (word & mask) != 0 {
-                    if slot >= self.total_slots {
+                let allocated = (word & mask) != 0;
+                let rc = self.slot_refs.get(slot).copied().unwrap_or(0);
+                if allocated {
+                    if slot >= self.total_slots || rc == 0 {
                         return false;
                     }
                     set_bits = set_bits.saturating_add(1);
+                } else if rc != 0 {
+                    return false;
                 }
             }
         }
@@ -262,6 +361,11 @@ impl SwapArea {
         for &word in &self.bitmap {
             hasher.write_u64(word);
         }
+        for &rc in self.slot_refs.iter().take(self.total_slots) {
+            if rc != 0 {
+                hasher.write_u32(u32::from(rc));
+            }
+        }
     }
 }
 
@@ -275,6 +379,28 @@ pub struct SwapManager {
 impl Default for SwapManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl SwapAllocator for SwapManager {
+    fn alloc_swap_slot(&mut self) -> Result<SwapEntry, Errno> {
+        self.alloc_slot()
+    }
+
+    fn dup_swap_slot(&mut self, entry: SwapEntry) -> Result<u16, Errno> {
+        self.dup_slot(entry)
+    }
+
+    fn free_swap_slot(&mut self, entry: SwapEntry) -> Result<(), Errno> {
+        self.free_slot(entry)
+    }
+
+    fn swap_slot_refcount(&self, entry: SwapEntry) -> Result<u16, Errno> {
+        self.slot_refcount(entry)
+    }
+
+    fn swap_usage(&self) -> SwapStats {
+        self.swap_stats()
     }
 }
 
@@ -377,7 +503,21 @@ impl SwapManager {
         Ok(SwapEntry::encode(area_id, slot))
     }
 
-    /// Releases a previously allocated [`SwapEntry`].
+    /// Increments the reference count for an allocated [`SwapEntry`] (for CoW `fork()` sharing).
+    pub fn dup_slot(&mut self, entry: SwapEntry) -> Result<u16, Errno> {
+        let target_id = entry.area_id();
+        let target_slot = entry.slot();
+        for slot in &mut self.areas {
+            if let Some(area) = slot
+                && area.id == target_id
+            {
+                return area.dup_slot(target_slot);
+            }
+        }
+        Err(Errno::Enoent)
+    }
+
+    /// Decrements the reference count for a [`SwapEntry`] and releases it when refcount hits 0.
     pub fn free_slot(&mut self, entry: SwapEntry) -> Result<(), Errno> {
         let target_id = entry.area_id();
         let target_slot = entry.slot();
@@ -386,6 +526,48 @@ impl SwapManager {
                 && area.id == target_id
             {
                 return area.free_slot(target_slot);
+            }
+        }
+        Err(Errno::Enoent)
+    }
+
+    /// Returns whether `entry` currently references an allocated swap slot.
+    #[must_use]
+    pub fn is_allocated(&self, entry: SwapEntry) -> bool {
+        let target_id = entry.area_id();
+        let target_slot = entry.slot();
+        for area in self.areas.iter().filter_map(Option::as_ref) {
+            if area.id == target_id {
+                return area.is_slot_allocated(target_slot);
+            }
+        }
+        false
+    }
+
+    /// Returns the reference count of an allocated [`SwapEntry`].
+    pub fn slot_refcount(&self, entry: SwapEntry) -> Result<u16, Errno> {
+        let target_id = entry.area_id();
+        let target_slot = entry.slot();
+        for area in self.areas.iter().filter_map(Option::as_ref) {
+            if area.id == target_id {
+                return area.slot_refcount(target_slot);
+            }
+        }
+        Err(Errno::Enoent)
+    }
+
+    /// Returns page-cache / CoW metadata for an allocated [`SwapEntry`].
+    pub fn slot_meta(&self, entry: SwapEntry) -> Result<SwapPageMeta, Errno> {
+        let target_id = entry.area_id();
+        let target_slot = entry.slot();
+        for area in self.areas.iter().filter_map(Option::as_ref) {
+            if area.id == target_id {
+                let refcount = area.slot_refcount(target_slot)?;
+                return Ok(SwapPageMeta {
+                    entry,
+                    refcount,
+                    priority: area.priority,
+                });
             }
         }
         Err(Errno::Enoent)
