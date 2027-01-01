@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use ferrux_swap::{SWAP_MAX_AREAS, SWAP_MAX_SLOTS, SwapEntry, SwapManager};
+use ferrux_swap::{SWAP_MAX_AREAS, SWAP_MAX_SLOTS, SwapAllocator, SwapEntry, SwapManager};
 use ferrux_types::Errno;
 
 #[test]
@@ -16,18 +16,18 @@ fn priority_allocation_and_fallback_to_lower_priority() {
     assert_ne!(high, 0);
 
     // First two allocations come from `high` (slots 0, 1)
-    let e1 = mgr.alloc_slot().unwrap_or(SwapEntry(0));
-    let e2 = mgr.alloc_slot().unwrap_or(SwapEntry(0));
+    let e1 = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
+    let e2 = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
     assert_eq!((e1.area_id(), e1.slot()), (high, 0));
     assert_eq!((e2.area_id(), e2.slot()), (high, 1));
 
     // Next falls back to `mid`
-    let e3 = mgr.alloc_slot().unwrap_or(SwapEntry(0));
+    let e3 = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
     assert_eq!((e3.area_id(), e3.slot()), (mid, 0));
 
     // Next two fall back to `low`
-    let e4 = mgr.alloc_slot().unwrap_or(SwapEntry(0));
-    let e5 = mgr.alloc_slot().unwrap_or(SwapEntry(0));
+    let e4 = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
+    let e5 = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
     assert_eq!((e4.area_id(), e4.slot()), (low, 0));
     assert_eq!((e5.area_id(), e5.slot()), (low, 1));
 
@@ -36,7 +36,7 @@ fn priority_allocation_and_fallback_to_lower_priority() {
 
     // Freeing a slot in `high` causes the next alloc to reuse `high`
     assert_eq!(mgr.free_slot(e1), Ok(()));
-    let e6 = mgr.alloc_slot().unwrap_or(SwapEntry(0));
+    let e6 = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
     assert_eq!((e6.area_id(), e6.slot()), (high, 0));
 
     let stats = mgr.swap_stats();
@@ -64,7 +64,7 @@ fn swapon_duplicate_ebusy_and_swapoff_protection() {
     assert_eq!(mgr.swapon(b"swap0", 2, 5), Err(Errno::Ebusy));
 
     // Allocate one slot: swapoff must fail with EBUSY
-    let e1 = mgr.alloc_slot().unwrap_or(SwapEntry(0));
+    let e1 = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
     assert_eq!(mgr.swapoff(b"swap0"), Err(Errno::Ebusy));
 
     // Double free and out-of-range free -> EINVAL
@@ -93,11 +93,14 @@ fn enospc_when_max_areas_reached_and_hash_state_deterministic() {
         let mut mgr = SwapManager::new();
         for idx in 0..SWAP_MAX_AREAS {
             let name = [b's', b'0' + u8::try_from(idx).unwrap_or(0)];
-            assert!(mgr.swapon(&name, 2, i16::try_from(idx).unwrap_or(0)).is_ok());
+            assert!(
+                mgr.swapon(&name, 2, i16::try_from(idx).unwrap_or(0))
+                    .is_ok()
+            );
         }
         assert_eq!(mgr.swapon(b"extra", 2, 0), Err(Errno::Enospc));
         let h0 = mgr.hash_state();
-        let entry = mgr.alloc_slot().unwrap_or(SwapEntry(0));
+        let entry = mgr.alloc_slot().unwrap_or(SwapEntry::INVALID);
         let h1 = mgr.hash_state();
         let _ = mgr.free_slot(entry);
         let h2 = mgr.hash_state();
@@ -112,4 +115,46 @@ fn enospc_when_max_areas_reached_and_hash_state_deterministic() {
     // Highest priority index (SWAP_MAX_AREAS - 1) was allocated first
     assert_eq!(ae.area_id(), u32::try_from(SWAP_MAX_AREAS).unwrap_or(0));
     assert_eq!(ae.slot(), 0);
+}
+
+#[test]
+fn swap_refcount_sharing_and_allocator_trait() {
+    let mut mgr = SwapManager::new();
+    assert!(SwapEntry::INVALID.is_invalid());
+    assert!(mgr.swapon(b"swap_cow", 2, 7).is_ok());
+
+    let entry = mgr.alloc_swap_slot().unwrap_or(SwapEntry::INVALID);
+    assert!(!entry.is_invalid());
+    assert!(mgr.is_allocated(entry));
+    assert_eq!(mgr.swap_slot_refcount(entry), Ok(1));
+
+    let meta = mgr.slot_meta(entry);
+    assert!(meta.is_ok());
+    if let Ok(m) = meta {
+        assert_eq!(m.entry, entry);
+        assert_eq!(m.refcount, 1);
+        assert_eq!(m.priority, 7);
+    }
+
+    // Duplicate for CoW fork sharing -> refcount becomes 2; single free keeps slot allocated.
+    let h_ref1 = mgr.hash_state();
+    assert_eq!(mgr.dup_swap_slot(entry), Ok(2));
+    let h_ref2 = mgr.hash_state();
+    assert_ne!(h_ref1, h_ref2);
+    assert_eq!(mgr.swap_slot_refcount(entry), Ok(2));
+    assert_eq!(mgr.swap_usage().used_slots, 1);
+    assert!(mgr.verify_invariants());
+
+    assert_eq!(mgr.free_swap_slot(entry), Ok(()));
+    assert!(mgr.is_allocated(entry));
+    assert_eq!(mgr.swap_slot_refcount(entry), Ok(1));
+    assert_eq!(mgr.swapoff(b"swap_cow"), Err(Errno::Ebusy));
+
+    // Final free drops refcount 1 -> 0 and reclaims the slot.
+    assert_eq!(mgr.free_swap_slot(entry), Ok(()));
+    assert!(!mgr.is_allocated(entry));
+    assert_eq!(mgr.swap_slot_refcount(entry), Err(Errno::Einval));
+    assert_eq!(mgr.swap_usage().used_slots, 0);
+    assert_eq!(mgr.swapoff(b"swap_cow"), Ok(()));
+    assert!(mgr.verify_invariants());
 }
