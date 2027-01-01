@@ -816,9 +816,105 @@ impl<const N: usize, const MAX_PENDING: usize> EventTable<N, MAX_PENDING> {
         self.objects.is_empty()
     }
 
+    /// Returns the maximum number of live notification descriptors.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.objects.capacity()
+    }
+
     /// Allocates a new notification descriptor inside the arena.
     pub fn insert(&mut self, obj: EventObject<MAX_PENDING>) -> Result<EventId<MAX_PENDING>, Errno> {
         self.objects.insert(obj)
+    }
+
+    /// Creates and inserts a new `eventfd` descriptor from raw Linux `EFD_*` flags.
+    pub fn create_eventfd(
+        &mut self,
+        initval: u32,
+        raw_flags: u32,
+    ) -> Result<EventId<MAX_PENDING>, Errno> {
+        let efd = Eventfd::from_raw_flags(initval, raw_flags)?;
+        self.insert(EventObject::Event(efd))
+    }
+
+    /// Creates and inserts a new `signalfd` descriptor from raw Linux `SFD_*` flags.
+    pub fn create_signalfd(
+        &mut self,
+        mask: SignalMask,
+        raw_flags: u32,
+    ) -> Result<EventId<MAX_PENDING>, Errno> {
+        let sfd = Signalfd::from_raw_flags(mask, raw_flags)?;
+        self.insert(EventObject::Signal(sfd))
+    }
+
+    /// Creates and inserts a new disarmed `timerfd` descriptor from raw Linux clock ID and flags.
+    pub fn create_timerfd(
+        &mut self,
+        clock_raw: u32,
+        raw_flags: u32,
+    ) -> Result<EventId<MAX_PENDING>, Errno> {
+        let tfd = Timerfd::from_raw(clock_raw, raw_flags)?;
+        self.insert(EventObject::Timer(tfd))
+    }
+
+    /// Reads the counter of an `eventfd` entry (`Ebadf` if stale, `Einval` if wrong kind).
+    pub fn eventfd_read(&mut self, id: EventId<MAX_PENDING>) -> Result<u64, Errno> {
+        match self.objects.get_mut(id).ok_or(Errno::Ebadf)? {
+            EventObject::Event(efd) => efd.read(),
+            _ => Err(Errno::Einval),
+        }
+    }
+
+    /// Writes `val` to an `eventfd` entry (`Ebadf` if stale, `Einval` if wrong kind).
+    pub fn eventfd_write(&mut self, id: EventId<MAX_PENDING>, val: u64) -> Result<(), Errno> {
+        match self.objects.get_mut(id).ok_or(Errno::Ebadf)? {
+            EventObject::Event(efd) => efd.write(val),
+            _ => Err(Errno::Einval),
+        }
+    }
+
+    /// Returns `POLLIN`/`POLLOUT` readiness bits for `id`, or `Errno::Ebadf` if stale.
+    pub fn poll_events(&self, id: EventId<MAX_PENDING>) -> Result<u32, Errno> {
+        Ok(self.objects.get(id).ok_or(Errno::Ebadf)?.poll_events())
+    }
+
+    /// Reads an 8-byte little-endian `u64` counter from an `eventfd` or `timerfd`.
+    ///
+    /// Matches Linux `read(2)` ABI: returns `Errno::Einval` when `dst.len() < 8`
+    /// or when `id` refers to a `signalfd`.
+    pub fn read_u64_bytes(
+        &mut self,
+        id: EventId<MAX_PENDING>,
+        dst: &mut [u8],
+    ) -> Result<usize, Errno> {
+        if dst.len() < 8 {
+            return Err(Errno::Einval);
+        }
+        let val = match self.objects.get_mut(id).ok_or(Errno::Ebadf)? {
+            EventObject::Event(efd) => efd.read()?,
+            EventObject::Timer(tfd) => tfd.read()?,
+            EventObject::Signal(_) => return Err(Errno::Einval),
+        };
+        let out = dst.get_mut(..8).ok_or(Errno::Einval)?;
+        out.copy_from_slice(&val.to_le_bytes());
+        Ok(8)
+    }
+
+    /// Writes an 8-byte little-endian `u64` delta to an `eventfd`.
+    ///
+    /// Matches Linux `write(2)` ABI: returns `Errno::Einval` when `src.len() < 8`
+    /// or when `id` does not refer to an `eventfd`.
+    pub fn write_u64_bytes(
+        &mut self,
+        id: EventId<MAX_PENDING>,
+        src: &[u8],
+    ) -> Result<usize, Errno> {
+        let slice = src.get(..8).ok_or(Errno::Einval)?;
+        let mut raw = [0u8; 8];
+        raw.copy_from_slice(slice);
+        let val = u64::from_le_bytes(raw);
+        self.eventfd_write(id, val)?;
+        Ok(8)
     }
 
     #[must_use]
@@ -863,5 +959,63 @@ impl<const N: usize, const MAX_PENDING: usize> EventTable<N, MAX_PENDING> {
             hasher.write_u32(id.generation());
             obj.hash_state(hasher);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_table_typed_dispatch_and_u64_abi() {
+        let mut tbl: EventTable<8> = EventTable::new();
+        assert_eq!(tbl.capacity(), 8);
+
+        let eid = tbl.create_eventfd(0, EFD_NONBLOCK).unwrap();
+        assert_eq!(tbl.poll_events(eid), Ok(POLLOUT));
+
+        let mut small = [0u8; 4];
+        assert_eq!(tbl.read_u64_bytes(eid, &mut small), Err(Errno::Einval));
+        assert_eq!(tbl.write_u64_bytes(eid, &small), Err(Errno::Einval));
+
+        let delta = 42u64.to_le_bytes();
+        assert_eq!(tbl.write_u64_bytes(eid, &delta), Ok(8));
+        assert_eq!(tbl.poll_events(eid), Ok(POLLIN | POLLOUT));
+
+        let mut out = [0u8; 8];
+        assert_eq!(tbl.read_u64_bytes(eid, &mut out), Ok(8));
+        assert_eq!(u64::from_le_bytes(out), 42);
+        assert_eq!(tbl.read_u64_bytes(eid, &mut out), Err(Errno::Eagain));
+
+        assert!(tbl.remove(eid).is_some());
+        assert_eq!(tbl.poll_events(eid), Err(Errno::Ebadf));
+        assert_eq!(tbl.eventfd_read(eid), Err(Errno::Ebadf));
+        assert_eq!(tbl.eventfd_write(eid, 1), Err(Errno::Ebadf));
+    }
+
+    #[test]
+    fn event_table_rejects_wrong_object_kind() {
+        let mut tbl: EventTable<4> = EventTable::new();
+        let tid = tbl.create_timerfd(1, TFD_NONBLOCK).unwrap();
+        let sid = tbl.create_signalfd(SignalMask::EMPTY, SFD_NONBLOCK).unwrap();
+
+        assert_eq!(tbl.eventfd_read(tid), Err(Errno::Einval));
+        assert_eq!(tbl.eventfd_write(tid, 1), Err(Errno::Einval));
+
+        let mut out = [0u8; 8];
+        assert_eq!(tbl.read_u64_bytes(sid, &mut out), Err(Errno::Einval));
+        assert_eq!(tbl.write_u64_bytes(sid, &1u64.to_le_bytes()), Err(Errno::Einval));
+        assert_eq!(tbl.verify_invariants(), Ok(()));
+    }
+
+    #[test]
+    fn eventfd_overflow_preserves_counter() {
+        let mut efd = Eventfd::from_raw_flags(0, EFD_NONBLOCK).unwrap();
+        assert_eq!(efd.write(u64::MAX), Err(Errno::Einval));
+        assert_eq!(efd.write(EFD_COUNTER_MAX), Ok(()));
+        assert_eq!(efd.poll_events(), POLLIN);
+        assert_eq!(efd.write(1), Err(Errno::Eagain));
+        assert_eq!(efd.counter(), EFD_COUNTER_MAX);
+        assert_eq!(efd.verify_invariants(), Ok(()));
     }
 }
