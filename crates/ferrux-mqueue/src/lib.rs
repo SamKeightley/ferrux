@@ -53,6 +53,11 @@ pub const O_NONBLOCK: u32 = 0x800;
 
 const KNOWN_OPEN_FLAGS: u32 = O_ACCMODE | O_CREAT | O_EXCL | O_NONBLOCK;
 
+/// Linux `POLLIN` readiness bit (`include/uapi/asm-generic/poll.h`).
+pub const POLLIN: u32 = 0x0001;
+/// Linux `POLLOUT` readiness bit (`include/uapi/asm-generic/poll.h`).
+pub const POLLOUT: u32 = 0x0004;
+
 /// POSIX message queue error codes matching Linux UAPI `errno` numbers.
 ///
 /// Defined locally so `EMSGSIZE` (90) is represented explicitly without
@@ -110,6 +115,22 @@ impl MqError {
             Self::Emfile => Some(Errno::Emfile),
             Self::Enospc => Some(Errno::Enospc),
             Self::Emsgsize => None,
+        }
+    }
+
+    /// Maps a [`ferrux_types::Errno`] into [`MqError`] when represented.
+    #[must_use]
+    pub const fn from_errno(err: Errno) -> Option<Self> {
+        match err {
+            Errno::Enoent => Some(Self::Enoent),
+            Errno::Ebadf => Some(Self::Ebadf),
+            Errno::Eagain => Some(Self::Eagain),
+            Errno::Eacces => Some(Self::Eacces),
+            Errno::Eexist => Some(Self::Eexist),
+            Errno::Einval => Some(Self::Einval),
+            Errno::Emfile => Some(Self::Emfile),
+            Errno::Enospc => Some(Self::Enospc),
+            _ => None,
         }
     }
 }
@@ -830,23 +851,83 @@ impl<
         Ok(old_attr)
     }
 
-    /// Computes a deterministic 64-bit FNV-1a digest over all queues and descriptors.
-    #[must_use]
-    pub fn hash_state(&self) -> u64 {
-        let mut hasher = DeterministicHasher::new();
+    /// Returns `POLLIN` / `POLLOUT` readiness bits for open descriptor `desc`.
+    ///
+    /// - `POLLIN` is set when the descriptor allows reads and `mq_curmsgs > 0`.
+    /// - `POLLOUT` is set when the descriptor allows writes and `mq_curmsgs < mq_maxmsg`.
+    pub fn poll_events(&self, desc: MqDesc) -> Result<u32, MqError> {
+        let entry = self.descriptors.get(desc.0).ok_or(MqError::Ebadf)?;
+        let qid = self
+            .find_queue_id_by_raw(entry.queue_index, entry.queue_gen)
+            .ok_or(MqError::Ebadf)?;
+        let q = self.queues.get(qid).ok_or(MqError::Ebadf)?;
+        let mut mask = 0;
+        if entry.access_mode.can_read() && q.len > 0 {
+            mask |= POLLIN;
+        }
+        if entry.access_mode.can_write() && q.len < q.maxmsg {
+            mask |= POLLOUT;
+        }
+        Ok(mask)
+    }
+
+    /// Closes all open message queue descriptors owned by `pid` on process exit.
+    ///
+    /// Reclaims any unlinked queues whose open count drops to zero.
+    /// Returns the number of descriptors closed.
+    pub fn close_process(&mut self, pid: Pid) -> usize {
+        let mut closed: usize = 0;
+        loop {
+            let next = self
+                .descriptors
+                .iter()
+                .find(|(_, d)| d.owner == pid)
+                .map(|(id, _)| MqDesc(id));
+            match next {
+                Some(desc) => {
+                    if self.mq_close(desc).is_ok() {
+                        closed = closed.saturating_add(1);
+                    } else {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        closed
+    }
+
+    /// Feeds the canonical state of all queues and descriptors into `hasher`.
+    pub fn hash_state_into(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u64(u64::try_from(self.queues.len()).unwrap_or(0));
         hasher.write_u64(u64::try_from(self.descriptors.len()).unwrap_or(0));
         for (id, q) in self.queues.iter() {
             hasher.write_u32(id.index());
             hasher.write_u32(id.generation());
-            q.hash_into(&mut hasher);
+            q.hash_into(hasher);
         }
         for (id, d) in self.descriptors.iter() {
             hasher.write_u32(id.index());
             hasher.write_u32(id.generation());
-            d.hash_into(&mut hasher);
+            d.hash_into(hasher);
         }
+    }
+
+    /// Computes a deterministic 64-bit FNV-1a digest over all queues and descriptors.
+    #[must_use]
+    pub fn hash_state(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        self.hash_state_into(&mut hasher);
         hasher.finish()
+    }
+
+    /// Verifies invariants across all queues and descriptors, returning [`Errno::Einval`] on violation.
+    pub fn check_invariants(&self) -> Result<(), Errno> {
+        if self.verify_invariants() {
+            Ok(())
+        } else {
+            Err(Errno::Einval)
+        }
     }
 
     /// Checks all structural, capacity, uniqueness, and reference-count invariants.
@@ -883,5 +964,89 @@ impl<
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mq_error_errno_round_trip() {
+        for err in [
+            MqError::Enoent,
+            MqError::Ebadf,
+            MqError::Eagain,
+            MqError::Eacces,
+            MqError::Eexist,
+            MqError::Einval,
+            MqError::Emfile,
+            MqError::Enospc,
+        ] {
+            let mapped = err.as_errno().expect("errno mapping expected");
+            assert_eq!(MqError::from_errno(mapped), Some(err));
+            assert_eq!(err.to_kernel_ret(), mapped.to_kernel_ret());
+        }
+        assert_eq!(MqError::Emsgsize.as_errno(), None);
+        assert_eq!(MqError::Emsgsize.to_kernel_ret(), -90);
+    }
+
+    #[test]
+    fn poll_events_reflect_access_mode_and_fill_state() {
+        let mut tbl: MqTable<2, 4, 1, 16> = MqTable::new();
+        let rw = tbl
+            .mq_open(b"/pollq", O_CREAT | O_RDWR, Some(MqAttr::new(1, 16)), Pid(1), LogicalTick(1))
+            .unwrap();
+        let ro = tbl.mq_open(b"/pollq", O_RDONLY, None, Pid(2), LogicalTick(2)).unwrap();
+
+        assert_eq!(tbl.poll_events(rw), Ok(POLLOUT));
+        assert_eq!(tbl.poll_events(ro), Ok(0));
+
+        tbl.mq_send(rw, b"hi", 1, LogicalTick(3)).unwrap();
+        assert_eq!(tbl.poll_events(rw), Ok(POLLIN));
+        assert_eq!(tbl.poll_events(ro), Ok(POLLIN));
+
+        let mut buf = [0u8; 16];
+        assert_eq!(tbl.mq_receive(ro, &mut buf, LogicalTick(4)), Ok((2, 1)));
+        assert_eq!(tbl.poll_events(rw), Ok(POLLOUT));
+        assert_eq!(tbl.poll_events(ro), Ok(0));
+    }
+
+    #[test]
+    fn close_process_reclaims_unlinked_queues() {
+        let mut tbl: MqTable<2, 4, 4, 16> = MqTable::new();
+        let d1 = tbl
+            .mq_open(b"/exitq", O_CREAT | O_RDWR, None, Pid(42), LogicalTick(1))
+            .unwrap();
+        let _d2 = tbl.mq_open(b"/exitq", O_RDONLY, None, Pid(42), LogicalTick(2)).unwrap();
+        let d3 = tbl.mq_open(b"/exitq", O_RDONLY, None, Pid(99), LogicalTick(3)).unwrap();
+
+        tbl.mq_unlink(b"/exitq").unwrap();
+        assert_eq!(tbl.linked_queue_count(), 0);
+        assert_eq!(tbl.queue_count(), 1);
+
+        assert_eq!(tbl.close_process(Pid(42)), 2);
+        assert_eq!(tbl.open_descriptor_count(), 1);
+        assert_eq!(tbl.queue_count(), 1);
+        assert_eq!(tbl.mq_getattr(d1), Err(MqError::Ebadf));
+        assert_eq!(tbl.check_invariants(), Ok(()));
+
+        assert_eq!(tbl.close_process(Pid(99)), 1);
+        assert_eq!(tbl.open_descriptor_count(), 0);
+        assert_eq!(tbl.queue_count(), 0);
+        assert_eq!(tbl.mq_getattr(d3), Err(MqError::Ebadf));
+        assert_eq!(tbl.check_invariants(), Ok(()));
+    }
+
+    #[test]
+    fn hash_state_into_matches_hash_state() {
+        let mut tbl: MqTable<2, 2, 4, 16> = MqTable::new();
+        let d = tbl
+            .mq_open(b"/h", O_CREAT | O_RDWR, None, Pid(1), LogicalTick(1))
+            .unwrap();
+        tbl.mq_send(d, b"abc", 2, LogicalTick(2)).unwrap();
+        let mut hasher = DeterministicHasher::new();
+        tbl.hash_state_into(&mut hasher);
+        assert_eq!(hasher.finish(), tbl.hash_state());
     }
 }

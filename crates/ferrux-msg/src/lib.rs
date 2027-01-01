@@ -92,6 +92,22 @@ impl MsgError {
         }
     }
 
+    /// Converts to [`ferrux_types::Errno`] when representable in `Errno`.
+    #[must_use]
+    pub const fn as_errno(self) -> Option<Errno> {
+        match self {
+            Self::Eperm => Some(Errno::Eperm),
+            Self::Enoent => Some(Errno::Enoent),
+            Self::E2big => Some(Errno::E2big),
+            Self::Eagain => Some(Errno::Eagain),
+            Self::Eacces => Some(Errno::Eacces),
+            Self::Eexist => Some(Errno::Eexist),
+            Self::Einval => Some(Errno::Einval),
+            Self::Enospc => Some(Errno::Enospc),
+            Self::Enomsg | Self::Eidrm => None,
+        }
+    }
+
     /// Maps a [`ferrux_types::Errno`] into [`MsgError`] when represented.
     #[must_use]
     pub const fn from_errno(err: Errno) -> Option<Self> {
@@ -652,10 +668,42 @@ impl MsgTable {
         true
     }
 
-    /// Computes a deterministic 64-bit FNV-1a state digest of the entire table.
+    /// Returns the maximum number of concurrent message queues (`MSGMNI`).
     #[must_use]
-    pub fn hash_state(&self) -> u64 {
-        let mut hasher = DeterministicHasher::new();
+    pub const fn capacity(&self) -> usize {
+        MSGMNI
+    }
+
+    /// Returns the number of currently active message queues.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Returns `true` when no message queues are currently active.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.iter().all(Option::is_none)
+    }
+
+    /// Looks up an active queue by identifier for read-only inspection.
+    #[must_use]
+    pub fn get(&self, msqid: MsqId) -> Option<&MsgQueue> {
+        let idx = self.find_slot_by_id(msqid).ok()?;
+        self.slots.get(idx).and_then(Option::as_ref)
+    }
+
+    /// Verifies invariants across all active queues, returning [`Errno::Einval`] on violation.
+    pub fn check_invariants(&self) -> Result<(), Errno> {
+        if self.verify_invariants() {
+            Ok(())
+        } else {
+            Err(Errno::Einval)
+        }
+    }
+
+    /// Feeds the canonical state of the table into `hasher`.
+    pub fn hash_state_into(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u32(self.next_id.to_ne_bytes().iter().fold(0u32, |acc, &b| {
             acc.wrapping_shl(8) | u32::from(b)
         }));
@@ -672,10 +720,86 @@ impl MsgTable {
                 None => hasher.write_u32(0),
                 Some(q) => {
                     hasher.write_u32(1);
-                    q.hash_into(&mut hasher);
+                    q.hash_into(hasher);
                 }
             }
         }
+    }
+
+    /// Computes a deterministic 64-bit FNV-1a state digest of the entire table.
+    #[must_use]
+    pub fn hash_state(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        self.hash_state_into(&mut hasher);
         hasher.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msg_error_errno_round_trip() {
+        for err in [
+            MsgError::Eperm,
+            MsgError::Enoent,
+            MsgError::E2big,
+            MsgError::Eagain,
+            MsgError::Eacces,
+            MsgError::Eexist,
+            MsgError::Einval,
+            MsgError::Enospc,
+        ] {
+            let mapped = err.as_errno().expect("errno mapping expected");
+            assert_eq!(MsgError::from_errno(mapped), Some(err));
+            assert_eq!(err.to_kernel_ret(), mapped.to_kernel_ret());
+        }
+        assert_eq!(MsgError::Enomsg.as_errno(), None);
+        assert_eq!(MsgError::Eidrm.as_errno(), None);
+        assert_eq!(MsgError::Enomsg.to_kernel_ret(), -42);
+        assert_eq!(MsgError::Eidrm.to_kernel_ret(), -43);
+    }
+
+    #[test]
+    fn table_accessors_invariants_and_hash_into() {
+        let mut tbl = MsgTable::new();
+        assert_eq!(tbl.capacity(), MSGMNI);
+        assert!(tbl.is_empty());
+        assert_eq!(tbl.len(), 0);
+
+        let id = tbl.msgget(IPC_PRIVATE, 0o600, LogicalTick(1)).unwrap();
+        assert!(!tbl.is_empty());
+        assert_eq!(tbl.len(), 1);
+        assert_eq!(tbl.get(id).map(MsgQueue::id), Some(id));
+        assert_eq!(tbl.check_invariants(), Ok(()));
+
+        let mut hasher = DeterministicHasher::new();
+        tbl.hash_state_into(&mut hasher);
+        assert_eq!(hasher.finish(), tbl.hash_state());
+
+        assert_eq!(tbl.msgctl(id, IPC_RMID, LogicalTick(2)), Ok(None));
+        assert!(tbl.is_empty());
+        assert!(tbl.get(id).is_none());
+        assert_eq!(tbl.check_invariants(), Ok(()));
+    }
+
+    #[test]
+    fn invalid_mtype_and_oversized_payload_rejected() {
+        let mut tbl = MsgTable::new();
+        let id = tbl.msgget(IPC_PRIVATE, 0o600, LogicalTick(1)).unwrap();
+        assert_eq!(
+            tbl.msgsnd(id, 0, b"x", IPC_NOWAIT, Pid(1), LogicalTick(2)),
+            Err(MsgError::Einval)
+        );
+        assert_eq!(
+            tbl.msgsnd(id, -5, b"x", IPC_NOWAIT, Pid(1), LogicalTick(2)),
+            Err(MsgError::Einval)
+        );
+        let too_big = [0xAAu8; MSGMAX + 1];
+        assert_eq!(
+            tbl.msgsnd(id, 1, &too_big, IPC_NOWAIT, Pid(1), LogicalTick(2)),
+            Err(MsgError::Einval)
+        );
     }
 }
