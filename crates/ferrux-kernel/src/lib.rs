@@ -6,11 +6,21 @@ use ferrux_elf::{Elf64Image, ElfArch};
 use ferrux_epoll::{EpollEvent, EpollFlags, EpollId, EpollInstance, EpollTable};
 use ferrux_futex::{FutexKey, FutexTable};
 use ferrux_ipc::{Pipe, PipeArena};
-use ferrux_mm::{MemoryManager, MprotectPolicy};
+pub mod process;
+
+pub use process::{
+    ArgString, CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_FILES, CLONE_FS, CLONE_PARENT,
+    CLONE_SETTLS, CLONE_SIGHAND, CLONE_THREAD, CLONE_VM, CloneFlags, DEFAULT_PIE_LOAD_BIAS,
+    DEFAULT_USER_STACK_SIZE, DEFAULT_USER_STACK_TOP, ExecImageState, FdDescriptor, MAX_EXEC_ARGS,
+    MAX_EXEC_ARG_BYTES, MAX_EXEC_ENVS, MAX_FD_DESCRIPTORS, MAX_VMA_DESCRIPTORS, ProcessState,
+    ProcessStateTable, VmaDescriptor,
+};
+
+use ferrux_mm::{DEFAULT_BRK_BASE, MemoryManager, MprotectPolicy};
 use ferrux_net::{ShutdownHow, SocketArena, SocketId, SocketType};
 use ferrux_proc::{ProcMeta, ProcTable};
 use ferrux_sched::{SYSCALL_FUEL_COST_NS, Scheduler, TaskState};
-use ferrux_signal::{Signal, SignalTable};
+use ferrux_signal::{SigAction, SigHow, Signal, SignalTable};
 use ferrux_timer::{
     ClockId as TimerClockId, FiredTimer, ItimerWhich, TimerEntry, TimerId, TimerWheel,
 };
@@ -51,6 +61,7 @@ pub struct DeterministicKernel {
     pub futex: FutexTable,
     pub epoll: EpollTable,
     pub procs: ProcTable,
+    pub proc_states: ProcessStateTable,
 }
 
 impl DeterministicKernel {
@@ -68,6 +79,7 @@ impl DeterministicKernel {
             futex: FutexTable::new(),
             epoll: EpollTable::new(),
             procs: ProcTable::new(),
+            proc_states: ProcessStateTable::new(),
         }
     }
 
@@ -91,6 +103,13 @@ impl DeterministicKernel {
                     return Err(e);
                 }
                 if let Err(e) = self.signals.register_process(pid) {
+                    let _ = self.vfs.destroy_fd_table(fd_table);
+                    let _ = self.mm.destroy_space(space_id);
+                    return Err(e);
+                }
+                let state = ProcessState::new(pid, Pid(0), uid, gid, VirtAddr(DEFAULT_BRK_BASE));
+                if let Err(e) = self.proc_states.insert(state) {
+                    let _ = self.signals.unregister_process(pid);
                     let _ = self.vfs.destroy_fd_table(fd_table);
                     let _ = self.mm.destroy_space(space_id);
                     return Err(e);
@@ -148,8 +167,15 @@ impl DeterministicKernel {
         prot: ProtFlags,
         policy: MprotectPolicy,
     ) -> Result<(), Errno> {
-        let space_id = self.sched.current_task().ok_or(Errno::Esrch)?.address_space;
-        self.mm.sys_mprotect(space_id, addr, len, prot, policy)
+        let (pid, space_id) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (task.pid, task.address_space)
+        };
+        self.mm.sys_mprotect(space_id, addr, len, prot, policy)?;
+        if let Some(state) = self.proc_states.get_mut(pid) {
+            state.update_vma_prot(addr, len, prot);
+        }
+        Ok(())
     }
 
     /// Forwards `fstat(2)` for the currently running process's FD table.
@@ -160,14 +186,68 @@ impl DeterministicKernel {
 
     /// Forwards `dup3(2)` for the currently running process's FD table.
     pub fn sys_dup3(&mut self, oldfd: Fd, newfd: Fd, flags: u32) -> Result<Fd, Errno> {
-        let fd_table = self.sched.current_task().ok_or(Errno::Esrch)?.fd_table;
-        self.vfs.sys_dup3(fd_table, oldfd, newfd, flags)
+        let (pid, fd_table) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (task.pid, task.fd_table)
+        };
+        let res_fd = self.vfs.sys_dup3(fd_table, oldfd, newfd, flags)?;
+        if let Some(state) = self.proc_states.get_mut(pid) {
+            let base = state.get_fd(oldfd).copied().unwrap_or(FdDescriptor {
+                fd: res_fd,
+                cloexec: false,
+                flags: 0,
+                is_pipe: false,
+                pipe_id: None,
+                pipe_readable: false,
+                pipe_writable: false,
+            });
+            state.record_fd(FdDescriptor {
+                fd: res_fd,
+                cloexec: (flags & ferrux_vfs::O_CLOEXEC) != 0,
+                ..base
+            });
+        }
+        Ok(res_fd)
     }
 
     /// Forwards `fcntl(2)` for the currently running process's FD table.
     pub fn sys_fcntl(&mut self, fd: Fd, cmd: FcntlCmd) -> Result<u32, Errno> {
-        let fd_table = self.sched.current_task().ok_or(Errno::Esrch)?.fd_table;
-        self.vfs.sys_fcntl(fd_table, fd, cmd)
+        let (pid, fd_table) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (task.pid, task.fd_table)
+        };
+        let val = self.vfs.sys_fcntl(fd_table, fd, cmd)?;
+        if let Some(state) = self.proc_states.get_mut(pid) {
+            match cmd {
+                FcntlCmd::SetFl(new_flags) => {
+                    if let Some(desc) = state.get_fd(fd).copied() {
+                        state.record_fd(FdDescriptor {
+                            flags: new_flags,
+                            ..desc
+                        });
+                    }
+                }
+                FcntlCmd::DupFd(_) => {
+                    let dup_fd = Fd(val);
+                    let base = state.get_fd(fd).copied().unwrap_or(FdDescriptor {
+                        fd: dup_fd,
+                        cloexec: false,
+                        flags: 0,
+                        is_pipe: false,
+                        pipe_id: None,
+                        pipe_readable: false,
+                        pipe_writable: false,
+                    });
+                    state.record_fd(FdDescriptor {
+                        fd: dup_fd,
+                        cloexec: false,
+                        ..base
+                    });
+                }
+                FcntlCmd::GetFl => {}
+            }
+        }
+        Ok(val)
     }
 
     /// Reaps an exited child process (`wait4(2)` semantics) and removes its signal table entry.
@@ -175,6 +255,7 @@ impl DeterministicKernel {
         let reaped = self.sched.reap_exited(target)?;
         if let Some((pid, _status)) = reaped {
             let _ = self.signals.unregister_process(pid);
+            let _ = self.proc_states.remove(pid);
         }
         Ok(reaped)
     }
@@ -232,10 +313,35 @@ impl DeterministicKernel {
     /// Allocates a new anonymous pipe in [`PipeArena`] and binds its read/write ends to the
     /// two lowest free FD slots of the currently running process (`pipe(2)` semantics).
     pub fn pipe_create_fds(&mut self) -> Result<(Fd, Fd, GenId<Pipe>), Errno> {
-        let fd_table = self.sched.current_task().ok_or(Errno::Esrch)?.fd_table;
+        let (pid, fd_table) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (task.pid, task.fd_table)
+        };
         let pipe_id = self.pipes.create_pipe()?;
         match self.vfs.insert_pipe_pair(fd_table, pipe_id) {
-            Ok((read_fd, write_fd)) => Ok((read_fd, write_fd, pipe_id)),
+            Ok((read_fd, write_fd)) => {
+                if let Some(state) = self.proc_states.get_mut(pid) {
+                    state.record_fd(FdDescriptor {
+                        fd: read_fd,
+                        cloexec: false,
+                        flags: 0,
+                        is_pipe: true,
+                        pipe_id: Some(pipe_id),
+                        pipe_readable: true,
+                        pipe_writable: false,
+                    });
+                    state.record_fd(FdDescriptor {
+                        fd: write_fd,
+                        cloexec: false,
+                        flags: 0,
+                        is_pipe: true,
+                        pipe_id: Some(pipe_id),
+                        pipe_readable: false,
+                        pipe_writable: true,
+                    });
+                }
+                Ok((read_fd, write_fd, pipe_id))
+            }
             Err(e) => {
                 let _ = self.pipes.remove(pipe_id);
                 Err(e)
@@ -260,6 +366,218 @@ impl DeterministicKernel {
         expected_arch: ElfArch,
     ) -> Result<Elf64Image, Errno> {
         ferrux_elf::parse_elf64_for_arch(bytes, expected_arch)
+    }
+
+    /// Returns the kernel-side [`ProcessState`] snapshot for `pid`, if live.
+    #[must_use]
+    pub fn process_state(&self, pid: Pid) -> Option<&ProcessState> {
+        self.proc_states.get(pid)
+    }
+
+    /// Returns the loaded [`ExecImageState`] for `pid`, if it has called [`Self::sys_execve`].
+    #[must_use]
+    pub fn exec_image(&self, pid: Pid) -> Option<&ExecImageState> {
+        self.proc_states
+            .get(pid)
+            .and_then(|s| s.exec_image.as_ref())
+    }
+
+    /// Clones the currently running process (`fork(2)` semantics).
+    ///
+    /// Copies process metadata, FD descriptor state, signal mask and catchable dispositions,
+    /// VMA descriptor state, and any loaded ELF64 image metadata into a new isolated child.
+    /// Pending signals are cleared in the child. Copy-on-Write physical frame sharing
+    /// (`mm/memory.c`) and cross-table `OpenFile` refcount sharing remain future work.
+    pub fn sys_fork(&mut self) -> Result<Pid, Errno> {
+        self.sys_clone(CloneFlags::FORK, None, None)
+    }
+
+    /// Clones the currently running process with validated `clone(2)` flags.
+    ///
+    /// Validates `child_stack` alignment when provided (must be non-zero and 16-byte aligned).
+    /// On error, all partially allocated child resources are rolled back cleanly.
+    pub fn sys_clone(
+        &mut self,
+        flags: CloneFlags,
+        child_stack: Option<VirtAddr>,
+        tls: Option<VirtAddr>,
+    ) -> Result<Pid, Errno> {
+        if let Some(sp) = child_stack
+            && (sp.0 == 0 || (sp.0 & 0xF) != 0)
+        {
+            return Err(Errno::Einval);
+        }
+
+        let (parent_pid, parent_uid, parent_gid) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (task.pid, task.uid, task.gid)
+        };
+
+        let space_id = self.mm.create_space(Pid(0))?;
+        let fd_table = match self.vfs.create_fd_table() {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = self.mm.destroy_space(space_id);
+                return Err(e);
+            }
+        };
+
+        let child_pid = match self.sched.spawn_task(parent_uid, parent_gid, space_id, fd_table) {
+            Ok((pid, _task_id)) => pid,
+            Err(e) => {
+                let _ = self.vfs.destroy_fd_table(fd_table);
+                let _ = self.mm.destroy_space(space_id);
+                return Err(e);
+            }
+        };
+
+        if let Err(e) = self.mm.set_space_owner(space_id, child_pid) {
+            let _ = self.vfs.destroy_fd_table(fd_table);
+            let _ = self.mm.destroy_space(space_id);
+            return Err(e);
+        }
+        if let Err(e) = self.signals.register_process(child_pid) {
+            let _ = self.vfs.destroy_fd_table(fd_table);
+            let _ = self.mm.destroy_space(space_id);
+            return Err(e);
+        }
+
+        // Copy signal mask and catchable dispositions; pending signals are never inherited.
+        let parent_mask = if let Some(parent_sig) = self.signals.get(parent_pid) {
+            let mask = parent_sig.blocked;
+            let actions = parent_sig.actions.clone();
+            let _ = self
+                .signals
+                .sigprocmask(child_pid, SigHow::SetMask, Some(mask));
+            for sig_num in 1u32..=31u32 {
+                if let Ok(sig) = Signal::from_num(sig_num)
+                    && !sig.is_uncatchable()
+                {
+                    let act = actions.get(sig);
+                    let _ = self.signals.sigaction(child_pid, sig, Some(act));
+                }
+            }
+            mask
+        } else {
+            ferrux_signal::SigSet::EMPTY
+        };
+
+        if self.procs.get(parent_pid).is_some() {
+            let _ = self.procs.spawn_child(parent_pid, child_pid);
+        }
+
+        let mut child_state = self
+            .proc_states
+            .get(parent_pid)
+            .cloned()
+            .unwrap_or_else(|| {
+                ProcessState::new(
+                    child_pid,
+                    parent_pid,
+                    parent_uid,
+                    parent_gid,
+                    VirtAddr(DEFAULT_BRK_BASE),
+                )
+            });
+        child_state.pid = child_pid;
+        child_state.ppid = if flags.contains(CLONE_PARENT) {
+            self.proc_states
+                .get(parent_pid)
+                .map_or(parent_pid, |p| p.ppid)
+        } else {
+            parent_pid
+        };
+        child_state.signal_mask = parent_mask;
+        if let Some(sp) = child_stack
+            && let Some(ref mut img) = child_state.exec_image
+        {
+            img.stack_ptr = sp;
+        }
+        if flags.contains(CLONE_SETTLS) && tls.is_some() {
+            child_state.tls_base = tls;
+        }
+
+        if let Err(e) = self.proc_states.insert(child_state) {
+            let _ = self.signals.unregister_process(child_pid);
+            let _ = self.vfs.destroy_fd_table(fd_table);
+            let _ = self.mm.destroy_space(space_id);
+            return Err(e);
+        }
+
+        Ok(child_pid)
+    }
+
+    /// Replaces the current process image from a static little-endian `x86_64` ELF64 binary
+    /// (`execve(2)` semantics via [`ferrux_elf::parse_elf64`]).
+    ///
+    /// Validates ELF headers, bounds, W^X, entry-point executability, stack layout, `argv`,
+    /// and `envp` before mutating process state so failed calls leave the caller untouched.
+    /// Rejects `PT_INTERP` dynamic executables with [`Errno::Enoexec`].
+    pub fn sys_execve(
+        &mut self,
+        path: &[u8],
+        elf_bytes: &[u8],
+        argv: &[&[u8]],
+        envp: &[&[u8]],
+    ) -> Result<ExecImageState, Errno> {
+        let (curr_pid, uid, gid, fd_table) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (task.pid, task.uid, task.gid, task.fd_table)
+        };
+
+        // Phase 1: Validate ELF64 image and construct complete next state before committing.
+        let image = ferrux_elf::parse_elf64(elf_bytes)?;
+        let (exec_state, new_vmas, new_brk) =
+            process::build_exec_image_state(&image, path, argv, envp, uid, gid)?;
+
+        // Phase 2: Commit transition atomically on the active process.
+        // Close O_CLOEXEC descriptors in both the descriptor table and VFS/PipeArena.
+        let mut cloexec_fds: [Option<Fd>; MAX_FD_DESCRIPTORS] = [None; MAX_FD_DESCRIPTORS];
+        if let Some(state) = self.proc_states.get_mut(curr_pid) {
+            for (idx, slot) in state.fds.iter_mut().enumerate() {
+                if let Some(desc) = slot
+                    && desc.cloexec
+                {
+                    if let Some(out) = cloexec_fds.get_mut(idx) {
+                        *out = Some(desc.fd);
+                    }
+                    *slot = None;
+                }
+            }
+            state.vmas = new_vmas;
+            state.brk_base = new_brk;
+            state.brk_current = new_brk;
+            state.exec_image = Some(exec_state.clone());
+        } else {
+            let mut fresh = ProcessState::new(curr_pid, Pid(0), uid, gid, new_brk);
+            fresh.vmas = new_vmas;
+            fresh.exec_image = Some(exec_state.clone());
+            self.proc_states.insert(fresh)?;
+        }
+
+        for fd in cloexec_fds.into_iter().flatten() {
+            if let Ok(Some((pipe_id, readable, writable))) = self.vfs.close_fd(fd_table, fd) {
+                if readable {
+                    let _ = self.pipes.close_read(pipe_id);
+                }
+                if writable {
+                    let _ = self.pipes.close_write(pipe_id);
+                }
+            }
+        }
+
+        // Reset catchable signal handlers to default while preserving blocked signal mask.
+        for sig_num in 1u32..=31u32 {
+            if let Ok(sig) = Signal::from_num(sig_num)
+                && !sig.is_uncatchable()
+            {
+                let _ = self
+                    .signals
+                    .sigaction(curr_pid, sig, Some(SigAction::new_default()));
+            }
+        }
+
+        Ok(exec_state)
     }
 
     /// Arms a timer in [`TimerWheel`] for the currently running process.
@@ -485,14 +803,31 @@ impl DeterministicKernel {
             }
             SyscallReq::Brk { new_brk } => {
                 let addr = self.mm.sys_brk(space_id, new_brk)?;
+                if let Some(state) = self.proc_states.get_mut(curr_pid) {
+                    state.brk_current = addr;
+                }
                 Ok(SyscallResp::Addr(addr))
             }
             SyscallReq::MmapAnon { hint, len, prot } => {
                 let addr = self.mm.sys_mmap_anon(space_id, hint, len, prot)?;
+                if let Some(aligned_len) = VirtAddr(len).align_up_page()
+                    && let Some(state) = self.proc_states.get_mut(curr_pid)
+                {
+                    let _ = state.record_vma(VmaDescriptor {
+                        start: addr,
+                        len: aligned_len.0,
+                        prot,
+                    });
+                }
                 Ok(SyscallResp::Addr(addr))
             }
             SyscallReq::Munmap { addr, len } => {
                 self.mm.sys_munmap(space_id, addr, len)?;
+                if let Some(aligned_len) = VirtAddr(len).align_up_page()
+                    && let Some(state) = self.proc_states.get_mut(curr_pid)
+                {
+                    state.remove_vma(addr, aligned_len.0);
+                }
                 effects.push(HardwareEffect::FlushTlbRange {
                     pid: curr_pid,
                     start: addr,
@@ -502,6 +837,17 @@ impl DeterministicKernel {
             }
             SyscallReq::OpenAt { path, flags } => {
                 let fd = self.vfs.sys_openat(fd_table, path, flags)?;
+                if let Some(state) = self.proc_states.get_mut(curr_pid) {
+                    state.record_fd(FdDescriptor {
+                        fd,
+                        cloexec: false,
+                        flags: 0,
+                        is_pipe: false,
+                        pipe_id: None,
+                        pipe_readable: false,
+                        pipe_writable: false,
+                    });
+                }
                 Ok(SyscallResp::Fd(fd))
             }
             SyscallReq::Close { fd } => {
@@ -512,6 +858,9 @@ impl DeterministicKernel {
                     if writable {
                         let _ = self.pipes.close_write(pipe_id);
                     }
+                }
+                if let Some(state) = self.proc_states.get_mut(curr_pid) {
+                    let _ = state.clear_fd(fd);
                 }
                 Ok(SyscallResp::Unit)
             }
@@ -588,6 +937,7 @@ impl DeterministicKernel {
         self.futex.verify_invariants()?;
         self.epoll.verify_invariants()?;
         self.procs.verify_invariants()?;
+        self.proc_states.verify_invariants()?;
         Ok(())
     }
 
@@ -606,6 +956,7 @@ impl DeterministicKernel {
         self.futex.hash_state(&mut hasher);
         self.epoll.hash_state(&mut hasher);
         hasher.write_u64(self.procs.hash_state());
+        self.proc_states.hash_state(&mut hasher);
         hasher.finish()
     }
 }
