@@ -13,6 +13,30 @@ pub const DEFAULT_SQ_CAP: usize = 32;
 /// Default completion queue ring capacity.
 pub const DEFAULT_CQ_CAP: usize = 32;
 
+/// Linux UAPI `IOSQE_*` submission queue entry flags (`include/uapi/linux/io_uring.h`).
+pub const IOSQE_FIXED_FILE: u8 = 1 << 0;
+pub const IOSQE_IO_DRAIN: u8 = 1 << 1;
+pub const IOSQE_IO_LINK: u8 = 1 << 2;
+pub const IOSQE_IO_HARDLINK: u8 = 1 << 3;
+pub const IOSQE_ASYNC: u8 = 1 << 4;
+pub const IOSQE_BUFFER_SELECT: u8 = 1 << 5;
+pub const IOSQE_CQE_SKIP_SUCCESS: u8 = 1 << 6;
+
+/// Bitmask of all recognized `IOSQE_*` flags.
+pub const IOSQE_SUPPORTED_MASK: u8 = IOSQE_FIXED_FILE
+    | IOSQE_IO_DRAIN
+    | IOSQE_IO_LINK
+    | IOSQE_IO_HARDLINK
+    | IOSQE_ASYNC
+    | IOSQE_BUFFER_SELECT
+    | IOSQE_CQE_SKIP_SUCCESS;
+
+/// Kernel-facing dispatch interface for validated `io_uring` SQEs.
+pub trait IoUringDispatcher {
+    /// Executes a validated SQE and returns either `(res, cqe_flags)` or an [`Errno`].
+    fn dispatch(&mut self, opcode: IoUringOpcode, sqe: &IoUringSqe) -> Result<(i32, u32), Errno>;
+}
+
 /// Supported Linux `io_uring` operation codes (`enum io_uring_op`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -50,6 +74,15 @@ impl IoUringOpcode {
     #[must_use]
     pub const fn to_raw(self) -> u8 {
         self as u8
+    }
+
+    /// Returns `true` if this opcode operates on a file descriptor (`sqe.fd >= 0`).
+    #[must_use]
+    pub const fn requires_fd(self) -> bool {
+        matches!(
+            self,
+            Self::Fsync | Self::PollAdd | Self::Close | Self::Read | Self::Write
+        )
     }
 }
 
@@ -183,6 +216,35 @@ impl IoUringSqe {
         })
     }
 
+    /// Validates SQE fields for strict kernel-facing dispatch.
+    ///
+    /// Checks:
+    /// - `opcode` is a recognized [`IoUringOpcode`] (`Errno::Einval`),
+    /// - `flags` contains only recognized `IOSQE_*` bits (`Errno::Einval`),
+    /// - reserved `pad2` words are zero (`Errno::Einval`),
+    /// - `fd >= 0` for fd-bearing opcodes (`Errno::Ebadf`),
+    /// - `addr != 0` when `len > 0` for `Read`/`Write` (`Errno::Efault`).
+    pub const fn validate_for_dispatch(&self) -> Result<IoUringOpcode, Errno> {
+        let op = match IoUringOpcode::from_raw(self.opcode) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        if (self.flags & !IOSQE_SUPPORTED_MASK) != 0 {
+            return Err(Errno::Einval);
+        }
+        if self.pad2[0] != 0 || self.pad2[1] != 0 {
+            return Err(Errno::Einval);
+        }
+        if op.requires_fd() && self.fd < 0 {
+            return Err(Errno::Ebadf);
+        }
+        if matches!(op, IoUringOpcode::Read | IoUringOpcode::Write) && self.len > 0 && self.addr == 0
+        {
+            return Err(Errno::Efault);
+        }
+        Ok(op)
+    }
+
     fn hash_state(&self, hasher: &mut DeterministicHasher) {
         hasher.write_bytes(&self.encode_le());
     }
@@ -197,6 +259,36 @@ pub struct IoUringCqe {
 }
 
 impl IoUringCqe {
+    /// Constructs a new [`IoUringCqe`].
+    #[must_use]
+    pub const fn new(user_data: u64, res: i32, flags: u32) -> Self {
+        Self {
+            user_data,
+            res,
+            flags,
+        }
+    }
+
+    /// Constructs a successful CQE with `res` and `flags`.
+    #[must_use]
+    pub const fn ok(user_data: u64, res: i32, flags: u32) -> Self {
+        Self {
+            user_data,
+            res,
+            flags,
+        }
+    }
+
+    /// Constructs an error CQE encoding `errno` as a negative Linux ABI result.
+    #[must_use]
+    pub const fn from_errno(user_data: u64, errno: Errno) -> Self {
+        Self {
+            user_data,
+            res: (errno as i32).saturating_neg(),
+            flags: 0,
+        }
+    }
+
     /// Encodes the CQE into its canonical 16-byte little-endian wire layout.
     #[must_use]
     pub fn encode_le(&self) -> [u8; CQE_SIZE] {
@@ -270,6 +362,14 @@ impl<T: Copy, const N: usize> Ring<T, N> {
         Ok(())
     }
 
+    fn peek(&self) -> Option<&T> {
+        if self.len() == 0 {
+            return None;
+        }
+        let idx = Self::slot_index(self.head)?;
+        self.slots.get(idx)?.as_ref()
+    }
+
     fn pop(&mut self) -> Option<T> {
         if self.len() == 0 {
             return None;
@@ -279,6 +379,38 @@ impl<T: Copy, const N: usize> Ring<T, N> {
         let item = slot.take();
         self.head = self.head.wrapping_add(1);
         item
+    }
+
+    fn verify_invariants(&self) -> Result<(), Errno> {
+        if N == 0 {
+            return Err(Errno::Einval);
+        }
+        let count = self.len();
+        if count > N {
+            return Err(Errno::Einval);
+        }
+        // Check that occupied slots correspond exactly to `[head, tail)` mod N.
+        let mut occupied_seen = 0usize;
+        for slot in &self.slots {
+            if slot.is_some() {
+                occupied_seen = occupied_seen.saturating_add(1);
+            }
+        }
+        if occupied_seen != count {
+            return Err(Errno::Einval);
+        }
+        let mut cursor = self.head;
+        let mut checked = 0usize;
+        while checked < count {
+            let idx = Self::slot_index(cursor).ok_or(Errno::Einval)?;
+            let slot = self.slots.get(idx).ok_or(Errno::Einval)?;
+            if slot.is_none() {
+                return Err(Errno::Einval);
+            }
+            cursor = cursor.wrapping_add(1);
+            checked = checked.saturating_add(1);
+        }
+        Ok(())
     }
 
     fn iter_fifo(&self, mut f: impl FnMut(&T)) {
@@ -358,6 +490,105 @@ impl<const SQ_CAP: usize, const CQ_CAP: usize> IoUring<SQ_CAP, CQ_CAP> {
     #[must_use]
     pub const fn cq_tail(&self) -> u32 {
         self.cq.tail
+    }
+
+    #[must_use]
+    pub const fn sq_capacity(&self) -> usize {
+        SQ_CAP
+    }
+
+    #[must_use]
+    pub const fn cq_capacity(&self) -> usize {
+        CQ_CAP
+    }
+
+    #[must_use]
+    pub const fn sq_is_empty(&self) -> bool {
+        self.sq.len() == 0
+    }
+
+    #[must_use]
+    pub const fn sq_is_full(&self) -> bool {
+        self.sq.len() >= SQ_CAP
+    }
+
+    #[must_use]
+    pub const fn cq_is_empty(&self) -> bool {
+        self.cq.len() == 0
+    }
+
+    #[must_use]
+    pub const fn cq_is_full(&self) -> bool {
+        self.cq.len() >= CQ_CAP
+    }
+
+    /// Peeks at the next pending SQE without removing it.
+    #[must_use]
+    pub fn peek_sqe(&self) -> Option<&IoUringSqe> {
+        self.sq.peek()
+    }
+
+    /// Peeks at the next available CQE without removing it.
+    #[must_use]
+    pub fn peek_cqe(&self) -> Option<&IoUringCqe> {
+        self.cq.peek()
+    }
+
+    /// Enqueues a single strictly validated SQE (`validate_for_dispatch`) into the SQ ring.
+    pub fn submit_validated(&mut self, sqe: IoUringSqe) -> Result<(), Errno> {
+        let _op = sqe.validate_for_dispatch()?;
+        self.sq.push(sqe)
+    }
+
+    /// Atomically validates (`validate_for_dispatch`) and enqueues a batch of SQEs.
+    pub fn submit_validated_batch(&mut self, sqes: &[IoUringSqe]) -> Result<usize, Errno> {
+        for sqe in sqes {
+            let _op = sqe.validate_for_dispatch()?;
+        }
+        if sqes.len() > self.sq.free() {
+            return Err(Errno::Eagain);
+        }
+        let mut submitted: usize = 0;
+        for &sqe in sqes {
+            self.sq.push(sqe)?;
+            submitted = submitted.saturating_add(1);
+        }
+        Ok(submitted)
+    }
+
+    /// Dispatches up to `max` queued SQEs through a kernel-facing [`IoUringDispatcher`],
+    /// validating each SQE before dispatch and converting errors into `-errno` CQEs.
+    ///
+    /// Stops early without popping the next SQE when the CQ ring is full.
+    pub fn dispatch_batch(
+        &mut self,
+        dispatcher: &mut impl IoUringDispatcher,
+        max: usize,
+    ) -> usize {
+        let mut completed: usize = 0;
+        while completed < max && self.cq.free() > 0 {
+            let Some(sqe) = self.sq.pop() else {
+                break;
+            };
+            let cqe = match sqe.validate_for_dispatch() {
+                Ok(op) => match dispatcher.dispatch(op, &sqe) {
+                    Ok((res, flags)) => IoUringCqe::ok(sqe.user_data, res, flags),
+                    Err(err) => IoUringCqe::from_errno(sqe.user_data, err),
+                },
+                Err(err) => IoUringCqe::from_errno(sqe.user_data, err),
+            };
+            if self.cq.push(cqe).is_err() {
+                break;
+            }
+            completed = completed.saturating_add(1);
+        }
+        completed
+    }
+
+    /// Verifies structural invariants of both the submission and completion rings.
+    pub fn verify_invariants(&self) -> Result<(), Errno> {
+        self.sq.verify_invariants()?;
+        self.cq.verify_invariants()
     }
 
     /// Enqueues a single validated SQE into the submission ring.
