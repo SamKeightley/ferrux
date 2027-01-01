@@ -1,0 +1,243 @@
+//! Unified readiness-notification helpers and traits for `epoll`-watchable
+//! kernel objects (pipes, sockets, `eventfd`, and TTYs).
+//!
+//! All types and helpers are `no_std`, zero-allocation, and deterministic so
+//! subsystems can report Linux-compatible [`EpollFlags`] readiness without
+//! coupling directly to `ferrux-epoll` internals.
+
+use crate::{EpollEvent, EpollFlags, EpollId};
+use ferrux_types::Fd;
+
+/// Kernel object class reporting readiness through `epoll`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum ReadinessSourceKind {
+    /// Anonymous or named pipe (`fs/pipe.c`).
+    Pipe,
+    /// Network or Unix domain socket (`net/`).
+    Socket,
+    /// Event counter descriptor (`fs/eventfd.c`).
+    EventFd,
+    /// Terminal / PTY line discipline (`drivers/tty/`).
+    Tty,
+    /// Generic or caller-defined readiness source.
+    Unknown,
+}
+
+/// Snapshot of a descriptor's current readiness bits and source classification.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct ReadinessSnapshot {
+    pub kind: ReadinessSourceKind,
+    pub flags: EpollFlags,
+}
+
+impl ReadinessSnapshot {
+    /// Constructs a snapshot, stripping any modifier bits (`EPOLLET`, `EPOLLONESHOT`).
+    #[must_use]
+    pub const fn new(kind: ReadinessSourceKind, flags: EpollFlags) -> Self {
+        Self {
+            kind,
+            flags: flags.readiness_bits(),
+        }
+    }
+
+    /// Constructs an empty (not-ready) snapshot for `kind`.
+    #[must_use]
+    pub const fn empty(kind: ReadinessSourceKind) -> Self {
+        Self {
+            kind,
+            flags: EpollFlags::empty(),
+        }
+    }
+
+    /// Builds a readiness snapshot for a pipe endpoint.
+    #[must_use]
+    pub const fn pipe(readable: bool, writable: bool, peer_closed: bool, has_error: bool) -> Self {
+        Self::new(
+            ReadinessSourceKind::Pipe,
+            pipe_readiness(readable, writable, peer_closed, has_error),
+        )
+    }
+
+    /// Builds a readiness snapshot for a socket descriptor.
+    #[must_use]
+    pub const fn socket(
+        readable: bool,
+        writable: bool,
+        peer_shutdown: bool,
+        urgent: bool,
+        hangup: bool,
+        has_error: bool,
+    ) -> Self {
+        Self::new(
+            ReadinessSourceKind::Socket,
+            socket_readiness(readable, writable, peer_shutdown, urgent, hangup, has_error),
+        )
+    }
+
+    /// Builds a readiness snapshot for an `eventfd` counter.
+    #[must_use]
+    pub const fn eventfd(counter_nonzero: bool, below_max: bool, has_error: bool) -> Self {
+        Self::new(
+            ReadinessSourceKind::EventFd,
+            eventfd_readiness(counter_nonzero, below_max, has_error),
+        )
+    }
+
+    /// Builds a readiness snapshot for a TTY / PTY endpoint.
+    #[must_use]
+    pub const fn tty(
+        input_available: bool,
+        output_space: bool,
+        hangup: bool,
+        has_error: bool,
+    ) -> Self {
+        Self::new(
+            ReadinessSourceKind::Tty,
+            tty_readiness(input_available, output_space, hangup, has_error),
+        )
+    }
+}
+
+/// Computes canonical `epoll` readiness bits for a pipe endpoint.
+#[must_use]
+pub const fn pipe_readiness(
+    readable: bool,
+    writable: bool,
+    peer_closed: bool,
+    has_error: bool,
+) -> EpollFlags {
+    let mut bits = 0u32;
+    if readable {
+        bits |= EpollFlags::EPOLLIN.bits();
+    }
+    if writable {
+        bits |= EpollFlags::EPOLLOUT.bits();
+    }
+    if peer_closed {
+        bits |= EpollFlags::EPOLLHUP.bits();
+    }
+    if has_error {
+        bits |= EpollFlags::EPOLLERR.bits();
+    }
+    EpollFlags::from_bits_truncate(bits)
+}
+
+/// Computes canonical `epoll` readiness bits for a socket.
+#[must_use]
+pub const fn socket_readiness(
+    readable: bool,
+    writable: bool,
+    peer_shutdown: bool,
+    urgent: bool,
+    hangup: bool,
+    has_error: bool,
+) -> EpollFlags {
+    let mut bits = 0u32;
+    if readable {
+        bits |= EpollFlags::EPOLLIN.bits();
+    }
+    if urgent {
+        bits |= EpollFlags::EPOLLPRI.bits();
+    }
+    if writable {
+        bits |= EpollFlags::EPOLLOUT.bits();
+    }
+    if peer_shutdown {
+        bits |= EpollFlags::EPOLLRDHUP.bits();
+    }
+    if hangup {
+        bits |= EpollFlags::EPOLLHUP.bits();
+    }
+    if has_error {
+        bits |= EpollFlags::EPOLLERR.bits();
+    }
+    EpollFlags::from_bits_truncate(bits)
+}
+
+/// Computes canonical `epoll` readiness bits for an `eventfd`.
+///
+/// Matches Linux `eventfd_poll`: readable when the counter is non-zero,
+/// writable when the counter is below `u64::MAX - 1` (`below_max`).
+#[must_use]
+pub const fn eventfd_readiness(
+    counter_nonzero: bool,
+    below_max: bool,
+    has_error: bool,
+) -> EpollFlags {
+    let mut bits = 0u32;
+    if counter_nonzero {
+        bits |= EpollFlags::EPOLLIN.bits();
+    }
+    if below_max {
+        bits |= EpollFlags::EPOLLOUT.bits();
+    }
+    if has_error {
+        bits |= EpollFlags::EPOLLERR.bits();
+    }
+    EpollFlags::from_bits_truncate(bits)
+}
+
+/// Computes canonical `epoll` readiness bits for a TTY or PTY endpoint.
+#[must_use]
+pub const fn tty_readiness(
+    input_available: bool,
+    output_space: bool,
+    hangup: bool,
+    has_error: bool,
+) -> EpollFlags {
+    let mut bits = 0u32;
+    if input_available {
+        bits |= EpollFlags::EPOLLIN.bits();
+    }
+    if output_space {
+        bits |= EpollFlags::EPOLLOUT.bits();
+    }
+    if hangup {
+        bits |= EpollFlags::EPOLLHUP.bits();
+    }
+    if has_error {
+        bits |= EpollFlags::EPOLLERR.bits();
+    }
+    EpollFlags::from_bits_truncate(bits)
+}
+
+/// Trait implemented by kernel objects (pipes, sockets, `eventfd`, TTYs) that
+/// expose `epoll` readiness.
+pub trait ReadinessSource {
+    /// Returns the object class for diagnostics and dispatch.
+    fn readiness_kind(&self) -> ReadinessSourceKind;
+
+    /// Returns the object's current readiness bits (modifiers are stripped by callers).
+    fn readiness_flags(&self) -> EpollFlags;
+
+    /// Returns a classified [`ReadinessSnapshot`] for this object.
+    fn readiness_snapshot(&self) -> ReadinessSnapshot {
+        ReadinessSnapshot::new(self.readiness_kind(), self.readiness_flags())
+    }
+}
+
+/// Trait implemented by a kernel FD table or subsystem router that can query
+/// readiness for an arbitrary [`Fd`].
+pub trait ReadinessProvider {
+    /// Queries current readiness bits for `fd`.
+    ///
+    /// Implementors should return [`EpollFlags::empty`] for unknown or
+    /// non-pollable descriptors (or [`EpollFlags::EPOLLHUP`] / [`EpollFlags::EPOLLERR`]
+    /// if the descriptor has hung up or faulted).
+    fn poll_fd_readiness(&self, fd: Fd) -> EpollFlags;
+}
+
+/// Dispatched notification emitted when a readiness push matches an epoll watch.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct EpollNotification {
+    pub epoll_id: EpollId,
+    pub event: EpollEvent,
+}
+
+impl EpollNotification {
+    /// Creates a new [`EpollNotification`].
+    #[must_use]
+    pub const fn new(epoll_id: EpollId, event: EpollEvent) -> Self {
+        Self { epoll_id, event }
+    }
+}

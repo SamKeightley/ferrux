@@ -4,6 +4,13 @@
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 use ferrux_types::{Arena, DeterministicHasher, Errno, Fd, GenId};
 
+pub mod readiness;
+
+pub use readiness::{
+    EpollNotification, ReadinessProvider, ReadinessSnapshot, ReadinessSource,
+    ReadinessSourceKind, eventfd_readiness, pipe_readiness, socket_readiness, tty_readiness,
+};
+
 /// Maximum number of watched file descriptors per [`EpollInstance`].
 pub const MAX_EPOLL_WATCHES: usize = 64;
 
@@ -391,6 +398,71 @@ impl EpollInstance {
         written
     }
 
+    /// Evaluates readiness using a [`ReadinessProvider`] in ascending `Fd` order.
+    pub fn poll_with_provider(
+        &mut self,
+        provider: &impl ReadinessProvider,
+        out: &mut [EpollEvent],
+    ) -> usize {
+        self.poll_ready(|fd| provider.poll_fd_readiness(fd), out)
+    }
+
+    /// Returns `true` if reporting `ready` for `fd` would trigger an event right now
+    /// without mutating edge-tracking or one-shot state.
+    #[must_use]
+    pub fn would_trigger(&self, fd: Fd, ready: EpollFlags) -> bool {
+        let Some(idx) = self.find_index(fd) else {
+            return false;
+        };
+        let Some(entry) = self.entries.get(idx).and_then(Option::as_ref) else {
+            return false;
+        };
+        if !entry.armed {
+            return false;
+        }
+        let current = ready.readiness_bits();
+        let matched = current & entry.events.effective_interest();
+        if entry.events.is_edge_triggered() {
+            (matched.bits() & !entry.last_ready.bits()) != 0
+        } else {
+            !matched.is_empty()
+        }
+    }
+
+    /// Delivers a single readiness notification for `fd` (e.g. from a pipe, socket,
+    /// `eventfd`, or TTY wakeup).
+    ///
+    /// Returns `Some(EpollEvent)` and updates edge/one-shot state if `fd` is watched,
+    /// armed, and triggered by `ready`; otherwise updates `last_ready` for watched
+    /// descriptors so subsequent rising edges are detected and returns `None`.
+    pub fn notify_fd(&mut self, fd: Fd, ready: EpollFlags) -> Option<EpollEvent> {
+        let idx = self.find_index(fd)?;
+        let entry = self.entries.get_mut(idx).and_then(Option::as_mut)?;
+        let current = ready.readiness_bits();
+        let matched = current & entry.events.effective_interest();
+
+        if !entry.armed {
+            entry.last_ready = current;
+            return None;
+        }
+
+        let should_fire = if entry.events.is_edge_triggered() {
+            (matched.bits() & !entry.last_ready.bits()) != 0
+        } else {
+            !matched.is_empty()
+        };
+
+        entry.last_ready = current;
+        if should_fire {
+            if entry.events.is_oneshot() {
+                entry.armed = false;
+            }
+            Some(EpollEvent::new(matched, entry.data))
+        } else {
+            None
+        }
+    }
+
     /// Checks structural invariants of the interest list.
     pub fn verify_invariants(&self) -> Result<(), Errno> {
         if self.len > MAX_EPOLL_WATCHES {
@@ -554,6 +626,52 @@ impl EpollTable {
     ) -> Result<usize, Errno> {
         let inst = self.instances.get_mut(id).ok_or(Errno::Ebadf)?;
         Ok(inst.poll_ready(readiness, out))
+    }
+
+    /// Evaluates readiness on instance `id` via a [`ReadinessProvider`].
+    pub fn poll_with_provider(
+        &mut self,
+        id: EpollId,
+        provider: &impl ReadinessProvider,
+        out: &mut [EpollEvent],
+    ) -> Result<usize, Errno> {
+        let inst = self.instances.get_mut(id).ok_or(Errno::Ebadf)?;
+        Ok(inst.poll_with_provider(provider, out))
+    }
+
+    /// Broadcasts a readiness notification for `fd` across all live epoll instances
+    /// in deterministic arena slot order, writing triggered notifications into `out`.
+    ///
+    /// If `out` fills up before all instances are visited, remaining instances keep
+    /// their edge/one-shot state untouched so no edge is lost.
+    pub fn notify_fd(
+        &mut self,
+        fd: Fd,
+        ready: EpollFlags,
+        out: &mut [EpollNotification],
+    ) -> usize {
+        if out.is_empty() {
+            return 0;
+        }
+        let mut written = 0usize;
+        for (id, inst) in self.instances.iter_mut() {
+            if written >= out.len() {
+                break;
+            }
+            if !inst.would_trigger(fd, ready) {
+                // Keep `last_ready` tracking accurate for cleared bits when we still
+                // have buffer headroom, without emitting an event.
+                let _ = inst.notify_fd(fd, ready);
+                continue;
+            }
+            if let Some(slot) = out.get_mut(written)
+                && let Some(event) = inst.notify_fd(fd, ready)
+            {
+                *slot = EpollNotification::new(id, event);
+                written = written.saturating_add(1);
+            }
+        }
+        written
     }
 
     /// Checks structural invariants across all live epoll instances.
