@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 ferrux-types = { path = "../ferrux-types" }
 ferrux-abi = { path = "../ferrux-abi" }
+ferrux-ipc = { path = "../ferrux-ipc" }
 
 [lints]
 workspace = true
