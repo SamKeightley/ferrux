@@ -173,6 +173,24 @@ impl SemSet {
         }
     }
 
+    /// IPC key for this semaphore set.
+    #[must_use]
+    pub const fn key(&self) -> i32 {
+        self.key
+    }
+
+    /// Permission mode bits (`0..=0o777`).
+    #[must_use]
+    pub const fn mode(&self) -> u16 {
+        self.mode
+    }
+
+    /// Number of semaphores in this set.
+    #[must_use]
+    pub const fn nsems(&self) -> usize {
+        self.nsems
+    }
+
     fn find_undo_slot(&self, pid: Pid) -> Option<usize> {
         self.undos
             .iter()
@@ -365,6 +383,12 @@ impl SemTable {
         self.sets.capacity()
     }
 
+    /// Returns an immutable reference to the semaphore set identified by `id`.
+    #[must_use]
+    pub fn get(&self, id: SemId) -> Option<&SemSet> {
+        self.sets.get(id)
+    }
+
     /// Allocates or looks up a SysV semaphore set (`semget`).
     pub fn semget(
         &mut self,
@@ -536,16 +560,21 @@ impl SemTable {
         }
     }
 
-    /// Computes a deterministic 64-bit FNV-1a digest over all live semaphore sets.
-    #[must_use]
-    pub fn hash_state(&self) -> u64 {
-        let mut hasher = DeterministicHasher::new();
+    /// Feeds the canonical state of all live semaphore sets into `hasher`.
+    pub fn hash_state_into(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u64(self.sets.len() as u64);
         for (id, set) in self.sets.iter() {
             hasher.write_u32(id.index());
             hasher.write_u32(id.generation());
-            set.hash_into(&mut hasher);
+            set.hash_into(hasher);
         }
+    }
+
+    /// Computes a deterministic 64-bit FNV-1a digest over all live semaphore sets.
+    #[must_use]
+    pub fn hash_state(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        self.hash_state_into(&mut hasher);
         hasher.finish()
     }
 
@@ -558,5 +587,82 @@ impl SemTable {
             set.verify_invariants()?;
         }
         Ok(())
+    }
+
+    /// Verifies invariants across all live sets, returning [`Errno::Einval`] on violation.
+    pub fn check_invariants(&self) -> Result<(), Errno> {
+        self.verify_invariants().map_err(|_| Errno::Einval)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_accessors_and_check_invariants() {
+        let mut tbl = SemTable::new();
+        assert_eq!(tbl.capacity(), SEM_MAX_SETS);
+        assert!(tbl.is_empty());
+
+        let id = tbl.semget(0x1234, 3, IPC_CREAT | 0o640, LogicalTick(1)).unwrap();
+        let set = tbl.get(id).expect("live sem set");
+        assert_eq!(set.key(), 0x1234);
+        assert_eq!(set.mode(), 0o640);
+        assert_eq!(set.nsems(), 3);
+        assert_eq!(tbl.check_invariants(), Ok(()));
+
+        let mut hasher = DeterministicHasher::new();
+        tbl.hash_state_into(&mut hasher);
+        assert_eq!(hasher.finish(), tbl.hash_state());
+    }
+
+    #[test]
+    fn semop_rejects_unknown_flags_and_out_of_range_bounds() {
+        let mut tbl = SemTable::new();
+        let id = tbl.semget(IPC_PRIVATE, 2, 0o600, LogicalTick(1)).unwrap();
+
+        assert_eq!(
+            tbl.semop(id, Pid(1), &[], LogicalTick(2)),
+            Err(Errno::Einval)
+        );
+        assert_eq!(
+            tbl.semop(id, Pid(1), &[SemBuf::new(0, 1, 0x0001)], LogicalTick(2)),
+            Err(Errno::Einval)
+        );
+        assert_eq!(
+            tbl.semop(id, Pid(1), &[SemBuf::new(2, 1, 0)], LogicalTick(2)),
+            Err(Errno::Einval)
+        );
+        let too_many = [SemBuf::new(0, 0, IPC_NOWAIT); SEM_MAX_OPS_PER_CALL + 1];
+        assert_eq!(
+            tbl.semop(id, Pid(1), &too_many, LogicalTick(2)),
+            Err(Errno::E2big)
+        );
+    }
+
+    #[test]
+    fn exit_process_saturates_undo_and_clears_slot() {
+        let mut tbl = SemTable::new();
+        let id = tbl.semget(IPC_PRIVATE, 1, 0o600, LogicalTick(1)).unwrap();
+        tbl.semctl(id, SemCmd::SetVal { semnum: 0, val: 5 }, LogicalTick(2))
+            .unwrap();
+        tbl.semop(id, Pid(7), &[SemBuf::new(0, -3, SEM_UNDO)], LogicalTick(3))
+            .unwrap();
+        assert_eq!(
+            tbl.semctl(id, SemCmd::GetVal { semnum: 0 }, LogicalTick(4)),
+            Ok(SemCtlResult::Val(2))
+        );
+        tbl.exit_process(Pid(7));
+        assert_eq!(
+            tbl.semctl(id, SemCmd::GetVal { semnum: 0 }, LogicalTick(5)),
+            Ok(SemCtlResult::Val(5))
+        );
+        // Second exit call is a no-op because undo slot was cleared.
+        tbl.exit_process(Pid(7));
+        assert_eq!(
+            tbl.semctl(id, SemCmd::GetVal { semnum: 0 }, LogicalTick(6)),
+            Ok(SemCtlResult::Val(5))
+        );
     }
 }
