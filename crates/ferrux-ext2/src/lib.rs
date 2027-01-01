@@ -8,10 +8,16 @@
 //! superblocks, block group descriptors, inodes, direct/indirect/double-indirect/triple-indirect
 //! block mapping, directory entry iteration, and deterministic state hashing (`hash_state`).
 //!
-//! Zero external crates.io dependencies — depends solely on `ferrux-types`.
+//! Zero external crates.io dependencies — depends on `ferrux-types` and `ferrux-vfs`.
+//!
+//! See [`vfs_adapter`] for POSIX path resolution (`fs/namei.c`-style walk), `FileStat`
+//! conversion, and bounded `VfsState` loading.
 
 use core::fmt;
 use ferrux_types::{DeterministicHasher, Errno};
+
+pub mod vfs_adapter;
+pub use vfs_adapter::file_type_to_vfs_mode;
 
 /// Ext2 superblock magic number (`0xEF53`).
 pub const EXT2_SUPER_MAGIC: u16 = 0xEF53;
@@ -133,6 +139,10 @@ pub enum Ext2Error {
     NotADirectory,
     /// Target inode is a directory where a regular file was expected.
     IsADirectory,
+    /// Named path or directory entry was not found.
+    NotFound,
+    /// Lookup path was empty or contained invalid bytes (e.g. interior NUL).
+    InvalidPath,
 }
 
 impl Ext2Error {
@@ -153,6 +163,8 @@ impl Ext2Error {
             Self::ArithmeticOverflow => Errno::Eoverflow,
             Self::NotADirectory => Errno::Enotdir,
             Self::IsADirectory => Errno::Eisdir,
+            Self::NotFound => Errno::Enoent,
+            Self::InvalidPath => Errno::Einval,
         }
     }
 }
@@ -181,6 +193,8 @@ impl fmt::Display for Ext2Error {
             Self::ArithmeticOverflow => f.write_str("ext2 arithmetic overflow"),
             Self::NotADirectory => f.write_str("ext2 inode is not a directory"),
             Self::IsADirectory => f.write_str("ext2 inode is a directory"),
+            Self::NotFound => f.write_str("ext2 path not found"),
+            Self::InvalidPath => f.write_str("invalid ext2 lookup path"),
         }
     }
 }
