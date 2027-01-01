@@ -44,6 +44,18 @@ pub const NVME_ADMIN_GET_FEATURES: u8 = 0x0A;
 /// NVMe generic completion status: Successful Completion.
 pub const NVME_SC_SUCCESS: u16 = 0x0000;
 
+/// Standard logical block size in bytes for NVMe block namespaces.
+pub const NVME_SECTOR_SIZE: usize = 512;
+
+/// Required byte alignment for NVMe Physical Region Page (`PRP1`) base addresses.
+pub const NVME_PRP_ALIGN: u64 = 4096;
+
+/// Returns `true` when `addr` is 4 KiB-aligned for NVMe PRP1 DMA addressing.
+#[must_use]
+pub const fn is_prp_aligned(addr: u64) -> bool {
+    (addr & (NVME_PRP_ALIGN - 1)) == 0
+}
+
 fn read_u16_le(src: &[u8], offset: usize) -> Result<u16, Errno> {
     let end = offset.checked_add(2).ok_or(Errno::Eoverflow)?;
     let slice = src.get(offset..end).ok_or(Errno::Einval)?;
@@ -128,6 +140,49 @@ impl NvmeSqe {
         cdw14: 0,
         cdw15: 0,
     };
+
+    /// Builds an NVM Read command SQE (`cdw10`/`cdw11` = starting LBA, `cdw12` = `nlb - 1`).
+    ///
+    /// Returns [`Errno::Einval`] if `nlb == 0` or `prp1` is not 4 KiB-aligned.
+    pub const fn read_cmd(nsid: u32, slba: u64, nlb: u16, prp1: u64) -> Result<Self, Errno> {
+        Self::io_rw_cmd(NVME_CMD_READ, nsid, slba, nlb, prp1)
+    }
+
+    /// Builds an NVM Write command SQE (`cdw10`/`cdw11` = starting LBA, `cdw12` = `nlb - 1`).
+    ///
+    /// Returns [`Errno::Einval`] if `nlb == 0` or `prp1` is not 4 KiB-aligned.
+    pub const fn write_cmd(nsid: u32, slba: u64, nlb: u16, prp1: u64) -> Result<Self, Errno> {
+        Self::io_rw_cmd(NVME_CMD_WRITE, nsid, slba, nlb, prp1)
+    }
+
+    /// Builds an NVM Flush command SQE targeting `nsid`.
+    #[must_use]
+    pub const fn flush_cmd(nsid: u32) -> Self {
+        let mut sqe = Self::ZERO;
+        sqe.opcode = NVME_CMD_FLUSH;
+        sqe.nsid = nsid;
+        sqe
+    }
+
+    const fn io_rw_cmd(
+        opcode: u8,
+        nsid: u32,
+        slba: u64,
+        nlb: u16,
+        prp1: u64,
+    ) -> Result<Self, Errno> {
+        if nlb == 0 || !is_prp_aligned(prp1) {
+            return Err(Errno::Einval);
+        }
+        let mut sqe = Self::ZERO;
+        sqe.opcode = opcode;
+        sqe.nsid = nsid;
+        sqe.prp1 = prp1;
+        sqe.cdw10 = slba as u32;
+        sqe.cdw11 = (slba >> 32) as u32;
+        sqe.cdw12 = nlb.saturating_sub(1) as u32;
+        Ok(sqe)
+    }
 
     /// Encodes the entry into the first 64 bytes of `dst` in little-endian layout.
     pub fn encode(&self, dst: &mut [u8]) -> Result<usize, Errno> {
@@ -505,5 +560,248 @@ impl<const DEPTH: usize> NvmeQueuePair<DEPTH> {
             cqe.hash_into(&mut hasher);
         }
         hasher.finish()
+    }
+}
+
+/// Safe, `no_std` block device contract aligned with `ferrux-drivers-virtio::BlockDevice`.
+///
+/// Mirrors the canonical sector-addressed storage operations across VirtIO (`virtio_blk.c`)
+/// and NVMe (`nvme/host/core.c`). Once a dedicated `ferrux-block` crate lands for `block/blk-mq.c`,
+/// both drivers can share a single hoisted trait without changing implementor signatures.
+pub trait BlockDevice {
+    /// Logical block/sector size in bytes.
+    fn sector_size(&self) -> usize;
+    /// Total addressable capacity in logical sectors.
+    fn capacity_sectors(&self) -> u64;
+    /// Returns `true` if the device rejects write requests.
+    fn is_read_only(&self) -> bool;
+    /// Reads whole logical sectors starting at `lba` into `dst`.
+    fn read_sectors(&mut self, lba: u64, dst: &mut [u8]) -> Result<usize, Errno>;
+    /// Writes whole logical sectors starting at `lba` from `src`.
+    fn write_sectors(&mut self, lba: u64, src: &[u8]) -> Result<usize, Errno>;
+    /// Flushes volatile write caches to backing storage.
+    fn flush(&mut self) -> Result<(), Errno>;
+}
+
+/// Deterministic, zero-allocation NVMe block namespace driven by an [`NvmeQueuePair`].
+///
+/// Every read, write, and flush operation submits a real [`NvmeSqe`], fetches it,
+/// completes it into the CQ with phase tracking, and polls the [`NvmeCqe`].
+#[derive(Debug, Clone)]
+pub struct NvmeNamespace<const DEPTH: usize, const SECTORS: usize> {
+    nsid: u32,
+    qp: NvmeQueuePair<DEPTH>,
+    sectors: [[u8; NVME_SECTOR_SIZE]; SECTORS],
+    read_only: bool,
+    flushed: bool,
+    reads_completed: u64,
+    writes_completed: u64,
+    flushes_completed: u64,
+}
+
+impl<const DEPTH: usize, const SECTORS: usize> NvmeNamespace<DEPTH, SECTORS> {
+    /// Creates a zeroed NVMe namespace bound to queue ID `qid` and namespace ID `nsid`.
+    #[must_use]
+    pub const fn new(nsid: u32, qid: u16, read_only: bool) -> Self {
+        Self {
+            nsid,
+            qp: NvmeQueuePair::new(qid),
+            sectors: [[0u8; NVME_SECTOR_SIZE]; SECTORS],
+            read_only,
+            flushed: true,
+            reads_completed: 0,
+            writes_completed: 0,
+            flushes_completed: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn nsid(&self) -> u32 {
+        self.nsid
+    }
+
+    #[must_use]
+    pub const fn is_flushed(&self) -> bool {
+        self.flushed
+    }
+
+    #[must_use]
+    pub const fn queue_pair(&self) -> &NvmeQueuePair<DEPTH> {
+        &self.qp
+    }
+
+    fn validate_range(&self, lba: u64, byte_len: usize) -> Result<(usize, usize), Errno> {
+        if byte_len == 0 || byte_len.checked_rem(NVME_SECTOR_SIZE) != Some(0) {
+            return Err(Errno::Einval);
+        }
+        let count = byte_len.checked_div(NVME_SECTOR_SIZE).ok_or(Errno::Einval)?;
+        let start = usize::try_from(lba).map_err(|_| Errno::Erange)?;
+        let end = start.checked_add(count).ok_or(Errno::Eoverflow)?;
+        if end > SECTORS {
+            return Err(Errno::Erange);
+        }
+        Ok((start, count))
+    }
+
+    fn execute_cmd(&mut self, sqe: NvmeSqe) -> Result<NvmeCqe, Errno> {
+        let cid = self.qp.submit(sqe)?;
+        let _fetched = self.qp.pop_sqe()?;
+        let _ = self.qp.complete(cid, 0, NVME_SC_SUCCESS)?;
+        let cqe = self.qp.poll_cqe()?;
+        if cqe.status_field() != NVME_SC_SUCCESS {
+            return Err(Errno::Eio);
+        }
+        Ok(cqe)
+    }
+
+    /// Computes a deterministic FNV-1a digest across queue state, counters, and sector data.
+    #[must_use]
+    pub fn hash_state(&self) -> u64 {
+        let mut h = DeterministicHasher::new();
+        h.write_u32(self.nsid);
+        h.write_u64(self.qp.hash_state());
+        h.write_bytes(&[u8::from(self.read_only), u8::from(self.flushed)]);
+        h.write_u64(self.reads_completed);
+        h.write_u64(self.writes_completed);
+        h.write_u64(self.flushes_completed);
+        for sector in &self.sectors {
+            h.write_bytes(sector);
+        }
+        h.finish()
+    }
+}
+
+impl<const DEPTH: usize, const SECTORS: usize> BlockDevice for NvmeNamespace<DEPTH, SECTORS> {
+    fn sector_size(&self) -> usize {
+        NVME_SECTOR_SIZE
+    }
+
+    fn capacity_sectors(&self) -> u64 {
+        SECTORS as u64
+    }
+
+    fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn read_sectors(&mut self, lba: u64, dst: &mut [u8]) -> Result<usize, Errno> {
+        let (start, count) = self.validate_range(lba, dst.len())?;
+        let nlb = u16::try_from(count).map_err(|_| Errno::Einval)?;
+        let sqe = NvmeSqe::read_cmd(self.nsid, lba, nlb, 0)?;
+        let _ = self.execute_cmd(sqe)?;
+        for i in 0..count {
+            let src_sector = self
+                .sectors
+                .get(start.checked_add(i).ok_or(Errno::Eoverflow)?)
+                .ok_or(Errno::Erange)?;
+            let offset = i.checked_mul(NVME_SECTOR_SIZE).ok_or(Errno::Eoverflow)?;
+            let end_off = offset.checked_add(NVME_SECTOR_SIZE).ok_or(Errno::Eoverflow)?;
+            let out_slice = dst.get_mut(offset..end_off).ok_or(Errno::Erange)?;
+            out_slice.copy_from_slice(src_sector);
+        }
+        self.reads_completed = self.reads_completed.saturating_add(1);
+        Ok(dst.len())
+    }
+
+    fn write_sectors(&mut self, lba: u64, src: &[u8]) -> Result<usize, Errno> {
+        if self.read_only {
+            return Err(Errno::Erofs);
+        }
+        let (start, count) = self.validate_range(lba, src.len())?;
+        let nlb = u16::try_from(count).map_err(|_| Errno::Einval)?;
+        let sqe = NvmeSqe::write_cmd(self.nsid, lba, nlb, 0)?;
+        let _ = self.execute_cmd(sqe)?;
+        for i in 0..count {
+            let offset = i.checked_mul(NVME_SECTOR_SIZE).ok_or(Errno::Eoverflow)?;
+            let end_off = offset.checked_add(NVME_SECTOR_SIZE).ok_or(Errno::Eoverflow)?;
+            let in_slice = src.get(offset..end_off).ok_or(Errno::Erange)?;
+            let dst_sector = self
+                .sectors
+                .get_mut(start.checked_add(i).ok_or(Errno::Eoverflow)?)
+                .ok_or(Errno::Erange)?;
+            dst_sector.copy_from_slice(in_slice);
+        }
+        self.flushed = false;
+        self.writes_completed = self.writes_completed.saturating_add(1);
+        Ok(src.len())
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        let sqe = NvmeSqe::flush_cmd(self.nsid);
+        let _ = self.execute_cmd(sqe)?;
+        self.flushed = true;
+        self.flushes_completed = self.flushes_completed.saturating_add(1);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip_via_trait<D: BlockDevice>(dev: &mut D, lba: u64, data: &[u8]) -> Result<(), Errno> {
+        assert_eq!(dev.sector_size(), NVME_SECTOR_SIZE);
+        assert_eq!(dev.write_sectors(lba, data)?, data.len());
+        dev.flush()?;
+        let mut out = [0u8; NVME_SECTOR_SIZE];
+        assert_eq!(dev.read_sectors(lba, &mut out)?, NVME_SECTOR_SIZE);
+        assert_eq!(out.as_slice(), data);
+        Ok(())
+    }
+
+    #[test]
+    fn sqe_builders_validate_nlb_and_prp_alignment() -> Result<(), Errno> {
+        assert_eq!(NvmeSqe::read_cmd(1, 0, 0, 0x1000), Err(Errno::Einval));
+        assert_eq!(NvmeSqe::write_cmd(1, 0, 1, 0x1001), Err(Errno::Einval));
+        assert!(is_prp_aligned(0x2000));
+        assert!(!is_prp_aligned(0x2004));
+
+        let sqe = NvmeSqe::read_cmd(7, 0x0001_0002_0003_0004, 8, 0x4000)?;
+        assert_eq!(sqe.opcode, NVME_CMD_READ);
+        assert_eq!(sqe.nsid, 7);
+        assert_eq!(sqe.prp1, 0x4000);
+        assert_eq!(sqe.cdw10, 0x0003_0004);
+        assert_eq!(sqe.cdw11, 0x0001_0002);
+        assert_eq!(sqe.cdw12, 7);
+
+        let flush = NvmeSqe::flush_cmd(7);
+        assert_eq!(flush.opcode, NVME_CMD_FLUSH);
+        assert_eq!(flush.nsid, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn namespace_block_device_roundtrip_and_guards() -> Result<(), Errno> {
+        let mut ns = NvmeNamespace::<4, 4>::new(1, 1, false);
+        assert_eq!(ns.capacity_sectors(), 4);
+        assert!(!ns.is_read_only());
+        assert!(ns.is_flushed());
+
+        let payload = [0x9du8; NVME_SECTOR_SIZE];
+        roundtrip_via_trait(&mut ns, 1, &payload)?;
+        assert!(ns.is_flushed());
+        assert_eq!(ns.queue_pair().in_flight_count(), 0);
+
+        assert_eq!(ns.read_sectors(4, &mut [0u8; NVME_SECTOR_SIZE]), Err(Errno::Erange));
+        assert_eq!(ns.read_sectors(0, &mut [0u8; 128]), Err(Errno::Einval));
+
+        let mut ro = NvmeNamespace::<2, 2>::new(2, 2, true);
+        assert!(ro.is_read_only());
+        assert_eq!(ro.write_sectors(0, &payload), Err(Errno::Erofs));
+        Ok(())
+    }
+
+    #[test]
+    fn namespace_hash_state_is_deterministic() -> Result<(), Errno> {
+        let run = |byte: u8| -> Result<u64, Errno> {
+            let mut ns = NvmeNamespace::<2, 2>::new(1, 1, false);
+            let data = [byte; NVME_SECTOR_SIZE];
+            let _ = ns.write_sectors(0, &data)?;
+            ns.flush()?;
+            Ok(ns.hash_state())
+        };
+        assert_eq!(run(0x11)?, run(0x11)?);
+        assert_ne!(run(0x11)?, run(0x22)?);
+        Ok(())
     }
 }
