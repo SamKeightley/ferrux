@@ -12,10 +12,15 @@
 //!   missing NUL terminators, and invalid UTF-8).
 //! - Metadata decoding for regular files, directories, symlinks, and special POSIX node types.
 //! - Deterministic FNV-1a 64-bit archive digest via [`ferrux_types::DeterministicHasher`].
+//! - `ferrux-vfs` adapter ([`vfs_adapter`]) for `FileStat` conversion, path lookup, and
+//!   bounded `VfsState` population.
 
 use core::str;
 
 use ferrux_types::{DeterministicHasher, Errno, Gid, Uid};
+
+pub mod vfs_adapter;
+pub use vfs_adapter::PopulateReport;
 
 /// ASCII magic prefix identifying the CPIO `newc` (SVR4 portable, no CRC) format.
 pub const CPIO_NEWC_MAGIC: &[u8; 6] = b"070701";
