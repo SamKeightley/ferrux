@@ -13,6 +13,9 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub use ferrux_tty::{CharDevice, ConsoleDevice};
+
+use ferrux_tty::poll;
 use ferrux_types::{DeterministicHasher, Errno};
 
 /// Receive Buffer / Transmit Holding / Divisor Latch Low (`offset 0`).
@@ -408,5 +411,106 @@ impl<const FIFO_CAP: usize> Uart16550<FIFO_CAP> {
         self.rx_fifo.hash_into(&mut h);
         self.tx_fifo.hash_into(&mut h);
         h.finish()
+    }
+}
+
+impl<const FIFO_CAP: usize> CharDevice for Uart16550<FIFO_CAP> {
+    fn char_read(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let mut read = 0usize;
+        for slot in out.iter_mut() {
+            match self.rx_fifo.pop() {
+                Some(byte) => {
+                    *slot = byte;
+                    read = read.saturating_add(1);
+                }
+                None => break,
+            }
+        }
+        if read == 0 {
+            Err(Errno::Eagain)
+        } else {
+            Ok(read)
+        }
+    }
+
+    fn char_write(&mut self, src: &[u8]) -> Result<usize, Errno> {
+        if src.is_empty() {
+            return Ok(0);
+        }
+        let mut written = 0usize;
+        for &byte in src {
+            let pushed = if self.is_loopback() {
+                self.rx_fifo.push(byte)
+            } else {
+                self.tx_fifo.push(byte)
+            };
+            if pushed {
+                written = written.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+        if written == 0 {
+            Err(Errno::Eagain)
+        } else {
+            Ok(written)
+        }
+    }
+
+    fn poll_ready(&self) -> u32 {
+        let mut flags = 0u32;
+        if !self.rx_fifo.is_empty() {
+            flags |= poll::POLLIN;
+        }
+        let tx_ready = if self.is_loopback() {
+            !self.rx_fifo.is_full()
+        } else {
+            !self.tx_fifo.is_full()
+        };
+        if tx_ready {
+            flags |= poll::POLLOUT;
+        }
+        if self.overrun {
+            flags |= poll::POLLERR;
+        }
+        flags
+    }
+}
+
+impl<const FIFO_CAP: usize> ConsoleDevice for Uart16550<FIFO_CAP> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uart_console_device_read_write_and_backpressure() -> Result<(), Errno> {
+        let mut uart: Uart16550<2> = Uart16550::new();
+        assert!(uart.is_console_ready());
+        assert_eq!(uart.poll_ready(), poll::POLLOUT);
+        assert_eq!(uart.read_byte()?, None);
+
+        uart.write_byte(b'A')?;
+        uart.write_byte(b'B')?;
+        assert_eq!(uart.poll_ready(), 0);
+        assert_eq!(uart.write_byte(b'C'), Err(Errno::Eagain));
+        assert_eq!(uart.pop_tx(), Some(b'A'));
+        assert_eq!(uart.pop_tx(), Some(b'B'));
+        assert!(uart.is_console_ready());
+        Ok(())
+    }
+
+    #[test]
+    fn uart_poll_ready_reports_pollin_and_pollerr() -> Result<(), Errno> {
+        let mut uart: Uart16550<1> = Uart16550::new();
+        assert!(uart.push_rx(0x42));
+        assert!(!uart.push_rx(0x43));
+        assert_eq!(uart.poll_ready(), poll::POLLIN | poll::POLLOUT | poll::POLLERR);
+        assert_eq!(uart.read_byte()?, Some(0x42));
+        assert_eq!(uart.read_byte()?, None);
+        Ok(())
     }
 }
