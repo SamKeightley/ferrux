@@ -13,6 +13,9 @@
 
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId, LogicalTick, Pid};
 
+pub mod ioctl;
+pub use ioctl::PerfIoctl;
+
 /// Default maximum number of concurrently open `perf_event` counters.
 pub const DEFAULT_MAX_EVENTS: usize = 64;
 /// Default bounded sample ring capacity.
