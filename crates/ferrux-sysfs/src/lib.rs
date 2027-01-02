@@ -21,6 +21,9 @@ use core::fmt::{self, Write};
 use core::str;
 use ferrux_types::{DeterministicHasher, Errno};
 
+pub mod kernfs;
+pub use kernfs::*;
+
 /// Default kernel OS type emitted by `/sys/kernel/ostype`.
 pub const DEFAULT_OSTYPE: &str = "Linux";
 
