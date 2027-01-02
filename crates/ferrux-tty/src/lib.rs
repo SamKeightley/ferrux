@@ -10,11 +10,12 @@
 //! `verify_invariants` hooks for simulation testing.
 
 pub mod device;
+pub mod pty;
 
 pub use device::{CharDevice, ConsoleDevice, TtyDevice, dev, poll};
 
 use core::slice;
-use ferrux_types::{Arena, DeterministicHasher, Errno, GenId};
+use ferrux_types::{Arena, DeterministicHasher, DevId, Errno, GenId, PollFlags};
 
 /// Capacity in bytes of each bounded TTY ring buffer and canonical line buffer.
 /// Must be a non-zero power of two.
@@ -1170,6 +1171,34 @@ impl CharDevice for Tty {
 
 impl ConsoleDevice for Tty {}
 
+impl ferrux_traits::CharDevice for Tty {
+    fn dev_id(&self) -> DevId {
+        DevId::makedev(dev::TTYAUX_MAJOR, dev::CONSOLE_MINOR)
+    }
+
+    fn read(&mut self, dst: &mut [u8]) -> Result<usize, Errno> {
+        self.slave_read(dst)
+    }
+
+    fn write(&mut self, src: &[u8]) -> Result<usize, Errno> {
+        self.slave_write(src)
+    }
+
+    fn poll_readiness(&self) -> PollFlags {
+        PollFlags::from_bits_truncate(self.poll_slave())
+    }
+}
+
+impl ferrux_traits::ConsoleDevice for Tty {
+    fn write_console(&mut self, bytes: &[u8]) -> Result<usize, Errno> {
+        self.slave_write(bytes)
+    }
+
+    fn flush_console(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+}
+
 impl TtyDevice for Tty {
     fn termios(&self) -> Termios {
         Tty::termios(self)
@@ -1238,6 +1267,28 @@ mod tests {
         assert!(TtyDevice::is_hung_up(&tty));
         assert_ne!(tty.poll_ready() & poll::POLLHUP, 0);
         assert_eq!(tty.poll_ready() & poll::POLLOUT, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ferrux_traits_char_and_console_device_impl_on_tty() -> Result<(), Errno> {
+        let mut tty = Tty::new();
+        assert_eq!(
+            ferrux_traits::CharDevice::dev_id(&tty),
+            DevId::makedev(dev::TTYAUX_MAJOR, dev::CONSOLE_MINOR)
+        );
+        assert_eq!(
+            ferrux_traits::CharDevice::poll_readiness(&tty),
+            PollFlags::POLLOUT
+        );
+        let _ = tty.master_write(b"ok\n")?;
+        assert!(ferrux_traits::CharDevice::poll_readiness(&tty).contains(PollFlags::POLLIN));
+        let mut rx = [0u8; 8];
+        let n = ferrux_traits::CharDevice::read(&mut tty, &mut rx)?;
+        assert_eq!(rx.get(..n), Some(b"ok\n".as_slice()));
+        let w = ferrux_traits::ConsoleDevice::write_console(&mut tty, b"hi")?;
+        assert_eq!(w, 2);
+        ferrux_traits::ConsoleDevice::flush_console(&mut tty)?;
         Ok(())
     }
 }

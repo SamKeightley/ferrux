@@ -2,15 +2,16 @@
 #![forbid(unsafe_code)]
 
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
-use ferrux_types::{Arena, DeterministicHasher, Errno, Fd, GenId};
+use ferrux_types::{Arena, DeterministicHasher, Errno, Fd, GenId, PollFlags};
 
 pub mod readiness;
 pub mod select;
 pub use select::*;
 
 pub use readiness::{
-    EpollNotification, ReadinessProvider, ReadinessSnapshot, ReadinessSource, ReadinessSourceKind,
-    eventfd_readiness, pipe_readiness, pipe_write_end_readiness, socket_readiness, tty_readiness,
+    EpollNotification, ReadinessBridge, ReadinessProvider, ReadinessSnapshot, ReadinessSource,
+    ReadinessSourceKind, TraitProviderAdapter, eventfd_readiness, pipe_readiness,
+    pipe_write_end_readiness, socket_readiness, tty_readiness,
 };
 
 /// Maximum number of watched file descriptors per [`EpollInstance`].
@@ -127,6 +128,36 @@ impl EpollFlags {
     #[must_use]
     pub const fn effective_interest(self) -> Self {
         Self((self.0 & Self::READINESS_MASK) | Self::EPOLLERR.0 | Self::EPOLLHUP.0)
+    }
+
+    /// Converts shared [`PollFlags`] readiness bits into [`EpollFlags`].
+    #[must_use]
+    pub const fn from_poll_flags(flags: PollFlags) -> Self {
+        Self(flags.bits() & Self::READINESS_MASK)
+    }
+
+    /// Converts the readiness bits of this [`EpollFlags`] into shared [`PollFlags`].
+    #[must_use]
+    pub const fn to_poll_flags(self) -> PollFlags {
+        PollFlags::from_bits_truncate(self.readiness_bits().bits())
+    }
+}
+
+impl From<PollFlags> for EpollFlags {
+    fn from(flags: PollFlags) -> Self {
+        Self::from_poll_flags(flags)
+    }
+}
+
+impl From<EpollFlags> for PollFlags {
+    fn from(flags: EpollFlags) -> Self {
+        flags.to_poll_flags()
+    }
+}
+
+impl ferrux_traits::ReadinessSource for EpollFlags {
+    fn poll_readiness(&self) -> PollFlags {
+        self.to_poll_flags()
     }
 }
 
@@ -437,6 +468,18 @@ impl EpollInstance {
         self.poll_ready(|fd| provider.poll_fd_readiness(fd), out)
     }
 
+    /// Evaluates readiness using a [`ferrux_traits::ReadinessProvider`] in ascending `Fd` order.
+    pub fn poll_with_trait_provider(
+        &mut self,
+        provider: &(impl ferrux_traits::ReadinessProvider + ?Sized),
+        out: &mut [EpollEvent],
+    ) -> usize {
+        self.poll_ready(
+            |fd| EpollFlags::from_poll_flags(provider.poll_fd_readiness(fd)),
+            out,
+        )
+    }
+
     /// Returns `true` if reporting `ready` for `fd` would trigger an event right now
     /// without mutating edge-tracking or one-shot state.
     #[must_use]
@@ -695,6 +738,17 @@ impl EpollTable {
     ) -> Result<usize, Errno> {
         let inst = self.instances.get_mut(id).ok_or(Errno::Ebadf)?;
         Ok(inst.poll_with_provider(provider, out))
+    }
+
+    /// Evaluates readiness on instance `id` via a [`ferrux_traits::ReadinessProvider`].
+    pub fn poll_with_trait_provider(
+        &mut self,
+        id: EpollId,
+        provider: &(impl ferrux_traits::ReadinessProvider + ?Sized),
+        out: &mut [EpollEvent],
+    ) -> Result<usize, Errno> {
+        let inst = self.instances.get_mut(id).ok_or(Errno::Ebadf)?;
+        Ok(inst.poll_with_trait_provider(provider, out))
     }
 
     /// Broadcasts a readiness notification for `fd` across all live epoll instances

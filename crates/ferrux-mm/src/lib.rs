@@ -16,6 +16,8 @@
 use ferrux_abi::ProtFlags;
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId, PAGE_SIZE, Pid, VirtAddr};
 
+pub mod memfd;
+pub mod swap;
 mod vma_split;
 
 pub const MAX_PAGES_PER_VMA: usize = 8;

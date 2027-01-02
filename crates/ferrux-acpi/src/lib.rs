@@ -14,6 +14,8 @@
 
 use ferrux_types::{DeterministicHasher, Errno};
 
+pub mod wmi;
+
 /// ACPI RSDP 8-byte signature (`"RSD PTR "`).
 pub const RSDP_SIGNATURE: [u8; 8] = *b"RSD PTR ";
 /// Size of an ACPI 1.0 RSDP structure in bytes.

@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+ferrux-traits = { path = "../ferrux-traits" }
 ferrux-types = { path = "../ferrux-types" }
 
 [lints]
