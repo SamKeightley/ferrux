@@ -183,3 +183,115 @@ fn cannot_push_filter_after_strict_mode() {
         Err(SeccompError::InvalidModeTransition)
     );
 }
+
+#[test]
+fn push_filter_checked_requires_nnp_or_cap_sys_admin() {
+    let mut stack = SeccompStack::new();
+    let allow = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_ALLOW)]).unwrap();
+    assert!(stack.verify_invariants());
+
+    // Neither no_new_privs nor CAP_SYS_ADMIN -> rejected.
+    assert_eq!(
+        stack.push_filter_checked(allow, false),
+        Err(SeccompError::NoNewPrivsRequired)
+    );
+    assert_eq!(stack.mode(), SeccompMode::Disabled);
+    assert_eq!(stack.filter_count(), 0);
+    assert!(stack.verify_invariants());
+
+    // CAP_SYS_ADMIN alone allows installation.
+    assert!(stack.push_filter_checked(allow, true).is_ok());
+    assert_eq!(stack.filter_count(), 1);
+    assert!(stack.verify_invariants());
+
+    // Fresh stack with no_new_privs latched allows unprivileged installation.
+    let mut unpriv = SeccompStack::new();
+    let before = unpriv.hash_state();
+    unpriv.set_no_new_privs();
+    assert!(unpriv.no_new_privs());
+    assert_ne!(unpriv.hash_state(), before);
+    assert!(unpriv.push_filter_checked(allow, false).is_ok());
+    assert!(unpriv.verify_invariants());
+}
+
+#[test]
+fn total_instruction_budget_and_stack_limit_enforced() {
+    use ferrux_seccomp::{MAX_FILTER_INSNS, MAX_STACK_FILTERS, MAX_TOTAL_STACK_INSNS};
+
+    // Build a valid MAX_FILTER_INSNS-long filter: (MAX_FILTER_INSNS - 1) NOP loads + RET Allow.
+    let mut prog = vec![BpfInsn::ld_imm(0); MAX_FILTER_INSNS];
+    if let Some(last) = prog.last_mut() {
+        *last = BpfInsn::ret_k(SECCOMP_RET_ALLOW);
+    }
+    let big = SeccompFilter::from_slice(&prog).unwrap();
+    assert_eq!(big.len(), MAX_FILTER_INSNS);
+
+    let mut stack = SeccompStack::new();
+    let max_big_filters = MAX_TOTAL_STACK_INSNS / MAX_FILTER_INSNS;
+    for _ in 0..max_big_filters {
+        assert!(stack.push_filter(big).is_ok());
+    }
+    assert_eq!(stack.total_instructions(), max_big_filters * MAX_FILTER_INSNS);
+    assert_eq!(
+        stack.push_filter(big),
+        Err(SeccompError::TotalInstructionLimitExceeded)
+    );
+    assert!(stack.verify_invariants());
+
+    // Verify MAX_STACK_FILTERS limit with 1-instruction filters.
+    let tiny = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_ALLOW)]).unwrap();
+    let mut tiny_stack = SeccompStack::new();
+    for _ in 0..MAX_STACK_FILTERS {
+        assert!(tiny_stack.push_filter(tiny).is_ok());
+    }
+    assert_eq!(tiny_stack.push_filter(tiny), Err(SeccompError::FilterStackFull));
+    assert!(tiny_stack.verify_invariants());
+}
+
+#[test]
+fn fail_closed_on_runtime_error_and_unknown_raw_action() {
+    use ferrux_seccomp::{BPF_DIV, BPF_X};
+
+    // Unknown SECCOMP_RET_* action tag fails closed to KillProcess.
+    assert_eq!(
+        SeccompAction::from_raw(0x1234_0000),
+        SeccompAction::KillProcess
+    );
+
+    // Runtime division by zero via register X returns Err on evaluate() and KillProcess on evaluate_fail_closed().
+    let div_by_x = SeccompFilter::from_slice(&[
+        BpfInsn::ld_imm(10),
+        BpfInsn::ldx_imm(0),
+        BpfInsn {
+            code: ferrux_seccomp::BPF_ALU | BPF_DIV | BPF_X,
+            jt: 0,
+            jf: 0,
+            k: 0,
+        },
+        BpfInsn::ret_k(SECCOMP_RET_ALLOW),
+    ])
+    .unwrap();
+
+    let mut stack = SeccompStack::new();
+    stack.push_filter(div_by_x).unwrap();
+    let probe = SeccompData::new(SYS_READ_X86_64, AUDIT_ARCH_X86_64);
+    assert_eq!(
+        stack.evaluate(&probe),
+        Err(SeccompError::DivisionByZero { index: 2 })
+    );
+    assert_eq!(stack.evaluate_fail_closed(&probe), SeccompAction::KillProcess);
+}
+
+#[test]
+fn seccomp_hash_state_is_deterministic_and_sensitive() {
+    let mut a = SeccompStack::new();
+    let mut b = SeccompStack::new();
+    assert_eq!(a.hash_state(), b.hash_state());
+
+    let allow = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_ALLOW)]).unwrap();
+    a.push_filter(allow).unwrap();
+    assert_ne!(a.hash_state(), b.hash_state());
+
+    b.push_filter(allow).unwrap();
+    assert_eq!(a.hash_state(), b.hash_state());
+}
