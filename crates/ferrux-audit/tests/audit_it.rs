@@ -148,3 +148,52 @@ fn deterministic_formatting_and_state_hashing() {
     }
     assert!(a1.is_empty());
 }
+
+#[test]
+fn immutable_lock_status_and_rule_removal() {
+    let mut audit: AuditSubsystem<4, 4> = AuditSubsystem::default();
+
+    let r0 = AuditFilterRule {
+        syscall: Some(1),
+        uid: None,
+        pid: None,
+        arch: None,
+        action: AuditAction::Never,
+    };
+    let r1 = AuditFilterRule {
+        syscall: Some(2),
+        uid: None,
+        pid: None,
+        arch: None,
+        action: AuditAction::Always,
+    };
+    assert_eq!(audit.add_rule(r0), Ok(0));
+    assert_eq!(audit.add_rule(r1), Ok(1));
+    assert_eq!(audit.remove_rule(0), Ok(r0));
+    assert_eq!(audit.rule_count(), 1);
+    assert_eq!(audit.remove_rule(1), Err(Errno::Enoent));
+
+    // Verify from_code round-trip.
+    assert_eq!(AuditKind::from_code(AuditKind::Syscall.code()), Some(AuditKind::Syscall));
+    assert_eq!(AuditKind::from_code(9999), None);
+
+    let before = audit.state_hash();
+    assert_eq!(audit.try_set_enabled(false), Ok(()));
+    assert!(!audit.is_enabled());
+    assert_eq!(audit.try_set_enabled(true), Ok(()));
+
+    // Locking immutable keeps auditing enabled and rejects further toggles/rule removals.
+    audit.lock_immutable();
+    assert!(audit.is_locked());
+    assert!(audit.is_enabled());
+    assert_ne!(audit.state_hash(), before);
+    assert_eq!(audit.try_set_enabled(false), Err(Errno::Eperm));
+    assert_eq!(audit.remove_rule(0), Err(Errno::Eperm));
+
+    let status = audit.status();
+    assert!(status.enabled);
+    assert!(status.locked);
+    assert_eq!(status.rule_count, 1);
+    assert_eq!(status.backlog_limit, 4);
+    assert_eq!(audit.verify_invariants(), Ok(()));
+}
