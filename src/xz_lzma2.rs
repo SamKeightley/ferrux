@@ -269,16 +269,16 @@ impl Lzma2 {
 
     fn rc_byte(&self, input: &[u8]) -> u8 {
         if self.rc_use_temp {
-            self.temp[self.rc_in_pos]
+            self.temp.get(self.rc_in_pos).copied().unwrap_or(0)
         } else {
-            input[self.rc_in_pos]
+            input.get(self.rc_in_pos).copied().unwrap_or(0)
         }
     }
 
     fn rc_normalize(&mut self, input: &[u8]) {
         if self.rc_range < RC_TOP_VALUE {
             self.rc_range <<= RC_SHIFT_BITS;
-            self.rc_code = (self.rc_code << RC_SHIFT_BITS) + u32::from(self.rc_byte(input));
+            self.rc_code = (self.rc_code << RC_SHIFT_BITS) | u32::from(self.rc_byte(input));
             self.rc_in_pos += 1;
         }
     }
@@ -331,7 +331,7 @@ impl Lzma2 {
             }
             if self.rc_bit(&mut probs[index], input) != 0 {
                 symbol = (symbol << 1) + 1;
-                *dest += 1 << i;
+                *dest = dest.wrapping_add(1u32.wrapping_shl(i));
             } else {
                 symbol <<= 1;
             }
@@ -349,7 +349,7 @@ impl Lzma2 {
             self.rc_code = self.rc_code.wrapping_sub(self.rc_range);
             let mask = 0u32.wrapping_sub(self.rc_code >> 31);
             self.rc_code = self.rc_code.wrapping_add(self.rc_range & mask);
-            *dest = (*dest << 1) + (mask + 1);
+            *dest = (*dest << 1).wrapping_add(mask.wrapping_add(1));
             limit -= 1;
             if limit == 0 {
                 return;
