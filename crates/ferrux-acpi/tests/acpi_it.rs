@@ -4,8 +4,9 @@ use ferrux_acpi::{
     AcpiError, FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_HEADER_LEN, FDT_MAGIC, FDT_NOP, FDT_PROP,
     FadtSummary, Fdt, FdtError, FdtToken, MADT_FLAG_PCAT_COMPAT, MADT_LAPIC_FLAG_ENABLED,
     MADT_LAPIC_FLAG_ONLINE_CAPABLE, MADT_TYPE_GICC, MADT_TYPE_IO_APIC, MADT_TYPE_ISO,
-    MADT_TYPE_LOCAL_APIC, MADT_TYPE_LOCAL_APIC_NMI, MADT_TYPE_X2APIC, MadtSummary, MemReserveEntry,
-    RSDP_SIGNATURE, Rsdp, SdtHeader, SdtTable, acpi_checksum_valid,
+    MADT_TYPE_LOCAL_APIC, MADT_TYPE_LOCAL_APIC_NMI, MADT_TYPE_X2APIC, MadtEntry, MadtEntryIter,
+    MadtRawEntry, MadtSummary, MemReserveEntry, RSDP_SIGNATURE, Rsdp, Rsdt, SdtHeader, SdtTable,
+    Xsdt, acpi_checksum_valid,
 };
 use ferrux_types::{DeterministicHasher, Errno};
 
@@ -447,4 +448,215 @@ fn fdt_rejects_misaligned_and_unbalanced_blobs() {
     if let Ok(fdt) = parsed {
         assert_eq!(fdt.summarize(), Err(FdtError::UnbalancedNode));
     }
+}
+
+
+#[test]
+fn rsdt_and_xsdt_validation_and_truncation_rejection() {
+    let mut rsdt_payload = Vec::new();
+    rsdt_payload.extend_from_slice(&0x7ffe_1000u32.to_le_bytes());
+    rsdt_payload.extend_from_slice(&0x7ffe_2000u32.to_le_bytes());
+    let rsdt_bytes = build_sdt(b"RSDT", 1, &rsdt_payload);
+    let rsdt = Rsdt::parse(&rsdt_bytes);
+    assert!(rsdt.is_ok());
+    if let Ok(t) = rsdt {
+        assert_eq!(t.entry_count(), 2);
+        assert_eq!(t.get(0), Some(0x7ffe_1000));
+        assert_eq!(t.get(1), Some(0x7ffe_2000));
+        assert_eq!(t.get(2), None);
+        let collected: Vec<u32> = t.entries().collect();
+        assert_eq!(collected, vec![0x7ffe_1000, 0x7ffe_2000]);
+        assert_eq!(hash_of(|h| t.hash_state(h)), hash_of(|h| t.hash_state(h)));
+    }
+
+    // Wrong signature and misaligned entry length rejected
+    let wrong_rsdt = build_sdt(b"XSDT", 1, &rsdt_payload);
+    assert_eq!(Rsdt::parse(&wrong_rsdt), Err(AcpiError::BadSignature));
+    let unaligned_rsdt = build_sdt(b"RSDT", 1, &[0x11, 0x22, 0x33]);
+    assert_eq!(Rsdt::parse(&unaligned_rsdt), Err(AcpiError::BadLength));
+
+    // Corrupt RSDT checksum rejected
+    let mut bad_rsdt = rsdt_bytes;
+    if let Some(b) = bad_rsdt.get_mut(36) {
+        *b = b.wrapping_add(1);
+    }
+    assert_eq!(Rsdt::parse(&bad_rsdt), Err(AcpiError::BadChecksum));
+
+    let mut xsdt_payload = Vec::new();
+    xsdt_payload.extend_from_slice(&0x0000_0001_8000_1000u64.to_le_bytes());
+    xsdt_payload.extend_from_slice(&0x0000_0001_8000_2000u64.to_le_bytes());
+    let xsdt_bytes = build_sdt(b"XSDT", 1, &xsdt_payload);
+    let xsdt = Xsdt::parse(&xsdt_bytes);
+    assert!(xsdt.is_ok());
+    if let Ok(t) = xsdt {
+        assert_eq!(t.entry_count(), 2);
+        assert_eq!(t.get(0), Some(0x0000_0001_8000_1000));
+        assert_eq!(t.get(1), Some(0x0000_0001_8000_2000));
+        assert_eq!(t.get(2), None);
+        let collected: Vec<u64> = t.entries().collect();
+        assert_eq!(collected, vec![0x0000_0001_8000_1000, 0x0000_0001_8000_2000]);
+        assert_eq!(hash_of(|h| t.hash_state(h)), hash_of(|h| t.hash_state(h)));
+    }
+
+    // Wrong signature, non-multiple-of-8 payload, and truncated buffer rejected
+    let wrong_xsdt = build_sdt(b"RSDT", 1, &xsdt_payload);
+    assert_eq!(Xsdt::parse(&wrong_xsdt), Err(AcpiError::BadSignature));
+    let unaligned_xsdt = build_sdt(b"XSDT", 1, &[0u8; 12]);
+    assert_eq!(Xsdt::parse(&unaligned_xsdt), Err(AcpiError::BadLength));
+    let trunc_xsdt = xsdt_bytes.get(..40).unwrap_or(&[]);
+    assert_eq!(Xsdt::parse(trunc_xsdt), Err(AcpiError::BadLength));
+}
+
+#[test]
+fn madt_typed_entry_decoding_and_truncation_rejection() {
+    let mut entries = Vec::new();
+
+    // Local APIC: proc_id=1, apic_id=2, flags=ENABLED
+    let mut lapic = [0u8; 8];
+    write_byte(&mut lapic, 0, MADT_TYPE_LOCAL_APIC);
+    write_byte(&mut lapic, 1, 8);
+    write_byte(&mut lapic, 2, 1);
+    write_byte(&mut lapic, 3, 2);
+    write_bytes(&mut lapic, 4, &MADT_LAPIC_FLAG_ENABLED.to_le_bytes());
+    entries.extend_from_slice(&lapic);
+
+    // I/O APIC: id=4, addr=0xfec0_0000, gsi_base=0
+    let mut ioapic = [0u8; 12];
+    write_byte(&mut ioapic, 0, MADT_TYPE_IO_APIC);
+    write_byte(&mut ioapic, 1, 12);
+    write_byte(&mut ioapic, 2, 4);
+    write_bytes(&mut ioapic, 4, &0xfec0_0000u32.to_le_bytes());
+    write_bytes(&mut ioapic, 8, &0u32.to_le_bytes());
+    entries.extend_from_slice(&ioapic);
+
+    // ISO: bus=0, source=0, gsi=2, flags=0
+    let mut iso = [0u8; 10];
+    write_byte(&mut iso, 0, MADT_TYPE_ISO);
+    write_byte(&mut iso, 1, 10);
+    write_byte(&mut iso, 2, 0);
+    write_byte(&mut iso, 3, 0);
+    write_bytes(&mut iso, 4, &2u32.to_le_bytes());
+    write_bytes(&mut iso, 8, &0u16.to_le_bytes());
+    entries.extend_from_slice(&iso);
+
+    // Local APIC NMI: proc_id=0xff, flags=0x0005, lint=1
+    let mut nmi = [0u8; 6];
+    write_byte(&mut nmi, 0, MADT_TYPE_LOCAL_APIC_NMI);
+    write_byte(&mut nmi, 1, 6);
+    write_byte(&mut nmi, 2, 0xff);
+    write_bytes(&mut nmi, 3, &0x0005u16.to_le_bytes());
+    write_byte(&mut nmi, 5, 1);
+    entries.extend_from_slice(&nmi);
+
+    // x2APIC: x2apic_id=9, flags=ONLINE_CAPABLE, uid=3
+    let mut x2 = [0u8; 16];
+    write_byte(&mut x2, 0, MADT_TYPE_X2APIC);
+    write_byte(&mut x2, 1, 16);
+    write_bytes(&mut x2, 4, &9u32.to_le_bytes());
+    write_bytes(&mut x2, 8, &MADT_LAPIC_FLAG_ONLINE_CAPABLE.to_le_bytes());
+    write_bytes(&mut x2, 12, &3u32.to_le_bytes());
+    entries.extend_from_slice(&x2);
+
+    // GICC: cpu_iface=0, uid=7, flags=1
+    let mut gicc = [0u8; 16];
+    write_byte(&mut gicc, 0, MADT_TYPE_GICC);
+    write_byte(&mut gicc, 1, 16);
+    write_bytes(&mut gicc, 4, &0u32.to_le_bytes());
+    write_bytes(&mut gicc, 8, &7u32.to_le_bytes());
+    write_bytes(&mut gicc, 12, &1u32.to_le_bytes());
+    entries.extend_from_slice(&gicc);
+
+    let decoded: Result<Vec<MadtEntry<'_>>, AcpiError> = MadtEntryIter::new(&entries)
+        .map(|raw| raw.and_then(MadtEntry::parse))
+        .collect();
+    assert_eq!(
+        decoded,
+        Ok(vec![
+            MadtEntry::LocalApic {
+                acpi_processor_id: 1,
+                apic_id: 2,
+                flags: MADT_LAPIC_FLAG_ENABLED,
+            },
+            MadtEntry::IoApic {
+                io_apic_id: 4,
+                address: 0xfec0_0000,
+                global_system_interrupt_base: 0,
+            },
+            MadtEntry::InterruptSourceOverride {
+                bus: 0,
+                source: 0,
+                global_system_interrupt: 2,
+                flags: 0,
+            },
+            MadtEntry::LocalApicNmi {
+                acpi_processor_id: 0xff,
+                flags: 0x0005,
+                lint: 1,
+            },
+            MadtEntry::X2Apic {
+                x2apic_id: 9,
+                flags: MADT_LAPIC_FLAG_ONLINE_CAPABLE,
+                acpi_processor_uid: 3,
+            },
+            MadtEntry::Gicc {
+                cpu_interface_number: 0,
+                acpi_processor_uid: 7,
+                flags: 1,
+            },
+        ])
+    );
+
+    // Truncated typed entries rejected
+    let trunc_lapic = MadtRawEntry {
+        entry_type: MADT_TYPE_LOCAL_APIC,
+        data: &[MADT_TYPE_LOCAL_APIC, 4, 0, 0],
+    };
+    assert_eq!(MadtEntry::parse(trunc_lapic), Err(AcpiError::InvalidEntry));
+
+    // Entry length exceeding remaining bytes rejected by iterator
+    let overrun = [MADT_TYPE_IO_APIC, 12, 0, 0];
+    let mut it = MadtEntryIter::new(&overrun);
+    assert_eq!(it.next(), Some(Err(AcpiError::InvalidEntry)));
+    assert_eq!(it.next(), None);
+}
+
+#[test]
+fn rsdp_and_madt_reject_truncated_and_corrupt_inputs() {
+    assert_eq!(Rsdp::parse(&[]), Err(AcpiError::BufferTooShort));
+    assert_eq!(Rsdp::parse(b"NOT RSDP PADDING 123"), Err(AcpiError::BadSignature));
+
+    // v2 revision with truncated extended bytes
+    let mut short_v2 = build_rsdp_v1(0x1000_0000);
+    write_byte(&mut short_v2, 15, 2);
+    fix_checksum(&mut short_v2, 8);
+    assert_eq!(Rsdp::parse(&short_v2), Err(AcpiError::BufferTooShort));
+
+    // v2 length shorter than RSDP_V2_MIN_LEN
+    let mut bad_len_v2 = build_rsdp_v2(0x1000_0000, 0x2000_0000);
+    write_bytes(&mut bad_len_v2, 20, &24u32.to_le_bytes());
+    if let Some(base) = bad_len_v2.get_mut(0..20) {
+        fix_checksum(base, 8);
+    }
+    fix_checksum(&mut bad_len_v2, 32);
+    assert_eq!(Rsdp::parse(&bad_len_v2), Err(AcpiError::BadLength));
+
+    // v2 length exceeding buffer size
+    let mut over_len_v2 = build_rsdp_v2(0x1000_0000, 0x2000_0000);
+    write_bytes(&mut over_len_v2, 20, &64u32.to_le_bytes());
+    if let Some(base) = over_len_v2.get_mut(0..20) {
+        fix_checksum(base, 8);
+    }
+    fix_checksum(&mut over_len_v2, 32);
+    assert_eq!(Rsdp::parse(&over_len_v2), Err(AcpiError::BadLength));
+
+    // MADT shorter than MADT_MIN_LEN (44 bytes)
+    let short_madt = build_sdt(b"APIC", 4, &[0u8; 4]);
+    assert_eq!(MadtSummary::parse(&short_madt), Err(AcpiError::BufferTooShort));
+
+    // MADT with corrupted payload checksum
+    let mut corrupt_madt = build_sdt(b"APIC", 4, &[0u8; 8]);
+    if let Some(b) = corrupt_madt.get_mut(36) {
+        *b = b.wrapping_add(1);
+    }
+    assert_eq!(MadtSummary::parse(&corrupt_madt), Err(AcpiError::BadChecksum));
 }
