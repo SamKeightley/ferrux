@@ -497,7 +497,7 @@ impl SeccompData {
             16..=60 => {
                 let rel = offset.wrapping_sub(16);
                 let arg_idx = (rel / 8) as usize;
-                let high = (rel % 8) != 0;
+                let high = !rel.is_multiple_of(8);
                 let arg = self.args.get(arg_idx).copied().ok_or(Errno::Einval)?;
                 if high {
                     Ok((arg >> 32) as u32)
