@@ -372,7 +372,8 @@ impl TssDescriptor64 {
         let base_mid = (base >> 24) & 0xFF;
         let base_hi = base >> 32;
         // Type = 0x9 (64-bit TSS Available), S = 0, DPL = 0, P = 1 -> access byte 0x89
-        let low = limit_lo | (base_lo << 16) | (0x89u64 << 40) | (limit_hi << 48) | (base_mid << 56);
+        let low =
+            limit_lo | (base_lo << 16) | (0x89u64 << 40) | (limit_hi << 48) | (base_mid << 56);
         Ok(Self { low, high: base_hi })
     }
 
@@ -1129,11 +1130,11 @@ impl MockX86Hal {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let syscall_msrs = match SyscallMsrLayout::default_linux_compat(syscall_entry, kernel_gs_base)
-        {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
+        let syscall_msrs =
+            match SyscallMsrLayout::default_linux_compat(syscall_entry, kernel_gs_base) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
         let tss = TaskStateSegment64::new(kernel_rsp0, [0; 7]);
         Ok(Self {
             cr0,
@@ -1374,7 +1375,10 @@ impl PageTableContract for MockX86Hal {
     }
 
     fn flush_tlb_range(&mut self, pid: Pid, start: VirtAddr, len: u64) -> Result<(), Errno> {
-        if !start.is_page_aligned() || !is_canonical_va(start.0) || len == 0 || (len & PAGE_MASK) != 0
+        if !start.is_page_aligned()
+            || !is_canonical_va(start.0)
+            || len == 0
+            || (len & PAGE_MASK) != 0
         {
             return Err(Errno::Einval);
         }

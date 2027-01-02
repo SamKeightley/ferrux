@@ -53,15 +53,23 @@ const fn is_valid_frame_size(size: u32) -> bool {
 
 fn read_be_u16(buf: &[u8], offset: usize) -> Result<u16, Errno> {
     let b0 = *buf.get(offset).ok_or(Errno::Einval)?;
-    let b1 = *buf.get(offset.checked_add(1).ok_or(Errno::Einval)?).ok_or(Errno::Einval)?;
+    let b1 = *buf
+        .get(offset.checked_add(1).ok_or(Errno::Einval)?)
+        .ok_or(Errno::Einval)?;
     Ok(u16::from_be_bytes([b0, b1]))
 }
 
 fn read_be_u32(buf: &[u8], offset: usize) -> Result<u32, Errno> {
     let b0 = *buf.get(offset).ok_or(Errno::Einval)?;
-    let b1 = *buf.get(offset.checked_add(1).ok_or(Errno::Einval)?).ok_or(Errno::Einval)?;
-    let b2 = *buf.get(offset.checked_add(2).ok_or(Errno::Einval)?).ok_or(Errno::Einval)?;
-    let b3 = *buf.get(offset.checked_add(3).ok_or(Errno::Einval)?).ok_or(Errno::Einval)?;
+    let b1 = *buf
+        .get(offset.checked_add(1).ok_or(Errno::Einval)?)
+        .ok_or(Errno::Einval)?;
+    let b2 = *buf
+        .get(offset.checked_add(2).ok_or(Errno::Einval)?)
+        .ok_or(Errno::Einval)?;
+    let b3 = *buf
+        .get(offset.checked_add(3).ok_or(Errno::Einval)?)
+        .ok_or(Errno::Einval)?;
     Ok(u32::from_be_bytes([b0, b1, b2, b3]))
 }
 
@@ -301,7 +309,10 @@ impl PcrBank {
 
     /// Returns the number of `extend` operations performed on `pcr_idx` since init/reset.
     pub fn extend_count(&self, pcr_idx: usize) -> Result<u64, Errno> {
-        self.extend_counts.get(pcr_idx).copied().ok_or(Errno::Einval)
+        self.extend_counts
+            .get(pcr_idx)
+            .copied()
+            .ok_or(Errno::Einval)
     }
 
     /// Extends `pcr_idx` with `digest` under `locality`, returning the new digest.

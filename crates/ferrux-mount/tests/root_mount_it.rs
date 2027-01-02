@@ -49,7 +49,11 @@ fn build_ext2_image(msg: &[u8]) -> Vec<u8> {
     put_u32(&mut img, sb_off.saturating_add(76), EXT2_DYNAMIC_REV);
     put_u32(&mut img, sb_off.saturating_add(84), 11);
     put_u16(&mut img, sb_off.saturating_add(88), 128);
-    put_u32(&mut img, sb_off.saturating_add(96), EXT2_FEATURE_INCOMPAT_FILETYPE);
+    put_u32(
+        &mut img,
+        sb_off.saturating_add(96),
+        EXT2_FEATURE_INCOMPAT_FILETYPE,
+    );
 
     let bgdt = 2usize.saturating_mul(bsz);
     if bgdt.saturating_add(EXT2_BLOCK_GROUP_DESC_SIZE) <= img.len() {
@@ -120,13 +124,20 @@ fn push_cpio(out: &mut Vec<u8>, ino: u32, mode: u32, name: &[u8], data: &[u8]) {
     push_hex(out, 0);
     push_hex(out, 0);
     push_hex(out, 0);
-    push_hex(out, u32::try_from(name.len().saturating_add(1)).unwrap_or(0));
+    push_hex(
+        out,
+        u32::try_from(name.len().saturating_add(1)).unwrap_or(0),
+    );
     push_hex(out, 0);
     out.extend_from_slice(name);
     out.push(0);
     let after_name = out.len().saturating_sub(start);
     if (after_name & 3) != 0 {
-        out.resize(out.len().saturating_add(4usize.saturating_sub(after_name & 3)), 0);
+        out.resize(
+            out.len()
+                .saturating_add(4usize.saturating_sub(after_name & 3)),
+            0,
+        );
     }
     out.extend_from_slice(data);
     let rem = out.len() & 3;
@@ -137,7 +148,13 @@ fn push_cpio(out: &mut Vec<u8>, ino: u32, mode: u32, name: &[u8], data: &[u8]) {
 
 fn build_cpio_archive() -> Vec<u8> {
     let mut buf = Vec::new();
-    push_cpio(&mut buf, 10, ferrux_initramfs::S_IFREG | 0o755, b"init", b"#!/bin/sh\n");
+    push_cpio(
+        &mut buf,
+        10,
+        ferrux_initramfs::S_IFREG | 0o755,
+        b"init",
+        b"#!/bin/sh\n",
+    );
     push_cpio(&mut buf, 0, 0, CPIO_TRAILER_NAME.as_bytes(), &[]);
     buf
 }
@@ -179,7 +196,10 @@ fn unified_root_mount_dispatches_ramfs_initramfs_and_ext2() -> Result<(), Errno>
     let ext2_res = root.resolve_path("/mnt/ext2/banner.txt")?;
     assert_eq!(ext2_res.kind, RootFsKind::Ext2);
     assert_eq!(ext2_res.fs_id, EXT2_FS_ID);
-    assert_eq!(root.check_writable("/mnt/ext2/banner.txt"), Err(Errno::Erofs));
+    assert_eq!(
+        root.check_writable("/mnt/ext2/banner.txt"),
+        Err(Errno::Erofs)
+    );
     let ext2_st = root.stat_path("/mnt/ext2/banner.txt", &vfs)?;
     assert_eq!(ext2_st.ino, 3);
     assert_eq!(ext2_st.size, 16);

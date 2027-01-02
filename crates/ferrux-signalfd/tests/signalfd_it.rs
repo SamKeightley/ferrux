@@ -1,6 +1,6 @@
 use ferrux_signalfd::{
-    POLLIN, SFD_CLOEXEC, SFD_NONBLOCK, SIGNALFD_SIGINFO_SIZE, SignalMask, Signalfd,
-    SignalfdFlags, SignalfdSiginfo,
+    POLLIN, SFD_CLOEXEC, SFD_NONBLOCK, SIGNALFD_SIGINFO_SIZE, SignalMask, Signalfd, SignalfdFlags,
+    SignalfdSiginfo,
 };
 use ferrux_types::{DeterministicHasher, Errno, Pid, Uid};
 

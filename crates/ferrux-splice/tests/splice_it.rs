@@ -135,10 +135,7 @@ fn pool_exhaustion_ring_full_and_reclamation() -> Result<(), Errno> {
     assert_eq!(sys.pool().free_pages(), 4);
 
     // Pool is immediately reusable after reclamation.
-    assert_eq!(
-        sys.vmsplice_from_slices(p2, &[b"reused"], gift_flags)?,
-        6
-    );
+    assert_eq!(sys.vmsplice_from_slices(p2, &[b"reused"], gift_flags)?, 6);
     assert_eq!(sys.pool().allocated_pages(), 1);
     assert_eq!(sys.close_pipe(p2)?, 1);
     assert!(sys.pool().is_clean());

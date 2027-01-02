@@ -636,10 +636,7 @@ impl<
     /// Returns the number of queues currently linked in the `/dev/mqueue` namespace.
     #[must_use]
     pub fn linked_queue_count(&self) -> usize {
-        self.queues
-            .iter()
-            .filter(|(_, q)| !q.unlinked)
-            .count()
+        self.queues.iter().filter(|(_, q)| !q.unlinked).count()
     }
 
     fn find_linked_queue_id(
@@ -947,9 +944,7 @@ impl<
             let ref_count = self
                 .descriptors
                 .iter()
-                .filter(|(_, d)| {
-                    d.queue_index == id_a.index() && d.queue_gen == id_a.generation()
-                })
+                .filter(|(_, d)| d.queue_index == id_a.index() && d.queue_gen == id_a.generation())
                 .count();
             if ref_count != q_a.open_count {
                 return false;
@@ -995,9 +990,17 @@ mod tests {
     fn poll_events_reflect_access_mode_and_fill_state() {
         let mut tbl: MqTable<2, 4, 1, 16> = MqTable::new();
         let rw = tbl
-            .mq_open(b"/pollq", O_CREAT | O_RDWR, Some(MqAttr::new(1, 16)), Pid(1), LogicalTick(1))
+            .mq_open(
+                b"/pollq",
+                O_CREAT | O_RDWR,
+                Some(MqAttr::new(1, 16)),
+                Pid(1),
+                LogicalTick(1),
+            )
             .unwrap();
-        let ro = tbl.mq_open(b"/pollq", O_RDONLY, None, Pid(2), LogicalTick(2)).unwrap();
+        let ro = tbl
+            .mq_open(b"/pollq", O_RDONLY, None, Pid(2), LogicalTick(2))
+            .unwrap();
 
         assert_eq!(tbl.poll_events(rw), Ok(POLLOUT));
         assert_eq!(tbl.poll_events(ro), Ok(0));
@@ -1018,8 +1021,12 @@ mod tests {
         let d1 = tbl
             .mq_open(b"/exitq", O_CREAT | O_RDWR, None, Pid(42), LogicalTick(1))
             .unwrap();
-        let _d2 = tbl.mq_open(b"/exitq", O_RDONLY, None, Pid(42), LogicalTick(2)).unwrap();
-        let d3 = tbl.mq_open(b"/exitq", O_RDONLY, None, Pid(99), LogicalTick(3)).unwrap();
+        let _d2 = tbl
+            .mq_open(b"/exitq", O_RDONLY, None, Pid(42), LogicalTick(2))
+            .unwrap();
+        let d3 = tbl
+            .mq_open(b"/exitq", O_RDONLY, None, Pid(99), LogicalTick(3))
+            .unwrap();
 
         tbl.mq_unlink(b"/exitq").unwrap();
         assert_eq!(tbl.linked_queue_count(), 0);

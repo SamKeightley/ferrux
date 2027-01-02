@@ -238,7 +238,8 @@ impl FeatureNegotiation {
 
     /// Locks the negotiated feature set (`FEATURES_OK`).
     pub fn finalize(&mut self) -> Result<FeatureSet, Errno> {
-        if self.offered.contains(VIRTIO_F_VERSION_1) && !self.negotiated.contains(VIRTIO_F_VERSION_1)
+        if self.offered.contains(VIRTIO_F_VERSION_1)
+            && !self.negotiated.contains(VIRTIO_F_VERSION_1)
         {
             return Err(Errno::Einval);
         }
@@ -849,16 +850,8 @@ impl<const Q: usize> Virtqueue<Q> {
         }
         let mut counted_in_flight = 0usize;
         for idx in 0..Q {
-            let in_flight = self
-                .desc_in_flight
-                .get(idx)
-                .copied()
-                .ok_or(Errno::Erange)?;
-            let alloc = self
-                .desc_allocated
-                .get(idx)
-                .copied()
-                .ok_or(Errno::Erange)?;
+            let in_flight = self.desc_in_flight.get(idx).copied().ok_or(Errno::Erange)?;
+            let alloc = self.desc_allocated.get(idx).copied().ok_or(Errno::Erange)?;
             if in_flight {
                 if !alloc {
                     return Err(Errno::Einval);
@@ -1016,7 +1009,9 @@ impl<const Q: usize, const SECTORS: usize> VirtioBlk<Q, SECTORS> {
         if byte_len == 0 || byte_len.checked_rem(BLOCK_SECTOR_SIZE) != Some(0) {
             return Err(Errno::Einval);
         }
-        let count = byte_len.checked_div(BLOCK_SECTOR_SIZE).ok_or(Errno::Einval)?;
+        let count = byte_len
+            .checked_div(BLOCK_SECTOR_SIZE)
+            .ok_or(Errno::Einval)?;
         let start = usize::try_from(start_sector).map_err(|_| Errno::Erange)?;
         let end = start.checked_add(count).ok_or(Errno::Eoverflow)?;
         if end > SECTORS {
@@ -1048,7 +1043,13 @@ impl<const Q: usize, const SECTORS: usize> VirtioBlk<Q, SECTORS> {
     /// Executes a deterministic sector write from `src`.
     pub fn write_sectors(&mut self, start_sector: u64, src: &[u8]) -> Result<usize, Errno> {
         self.ensure_ready()?;
-        if self.read_only || self.lifecycle.features().negotiated().contains(VIRTIO_BLK_F_RO) {
+        if self.read_only
+            || self
+                .lifecycle
+                .features()
+                .negotiated()
+                .contains(VIRTIO_BLK_F_RO)
+        {
             return Err(Errno::Erofs);
         }
         let (start, count) = self.validate_range(start_sector, src.len())?;

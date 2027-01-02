@@ -360,7 +360,10 @@ impl<'a> NlMsgBuilder<'a> {
             .cursor
             .checked_add(aligned_len)
             .ok_or(Errno::Eoverflow)?;
-        let target = self.buf.get_mut(self.cursor..next_cursor).ok_or(Errno::Enospc)?;
+        let target = self
+            .buf
+            .get_mut(self.cursor..next_cursor)
+            .ok_or(Errno::Enospc)?;
         let _ = hdr.encode(target)?;
         if let Some(p_dst) = target.get_mut(NLMSG_HDRLEN..unaligned_end) {
             p_dst.copy_from_slice(payload);
@@ -542,7 +545,12 @@ impl<'a> NlAttrBuilder<'a> {
     }
 
     /// Appends a TLV attribute with optional `NLA_F_*` flags and 4-byte zero padding.
-    pub fn write_attr(&mut self, attr_type: u16, flags: u16, payload: &[u8]) -> Result<usize, Errno> {
+    pub fn write_attr(
+        &mut self,
+        attr_type: u16,
+        flags: u16,
+        payload: &[u8],
+    ) -> Result<usize, Errno> {
         let unaligned_len = NLA_HDRLEN
             .checked_add(payload.len())
             .ok_or(Errno::Eoverflow)?;
@@ -552,7 +560,10 @@ impl<'a> NlAttrBuilder<'a> {
             .cursor
             .checked_add(aligned_len)
             .ok_or(Errno::Eoverflow)?;
-        let target = self.buf.get_mut(self.cursor..next_cursor).ok_or(Errno::Enospc)?;
+        let target = self
+            .buf
+            .get_mut(self.cursor..next_cursor)
+            .ok_or(Errno::Enospc)?;
         let raw_type = (attr_type & NLA_TYPE_MASK) | flags;
         write_u16_le(target, 0, nla_len)?;
         write_u16_le(target, 2, raw_type)?;
@@ -588,7 +599,10 @@ impl<'a> NlAttrBuilder<'a> {
         let nla_len = u16::try_from(unaligned_len).map_err(|_| Errno::Eoverflow)?;
         let aligned_len = nla_align(unaligned_len)?;
         let next_cursor = start.checked_add(aligned_len).ok_or(Errno::Eoverflow)?;
-        let hdr_dst = self.buf.get_mut(start..payload_start).ok_or(Errno::Enospc)?;
+        let hdr_dst = self
+            .buf
+            .get_mut(start..payload_start)
+            .ok_or(Errno::Enospc)?;
         write_u16_le(hdr_dst, 0, nla_len)?;
         write_u16_le(hdr_dst, 2, (attr_type & NLA_TYPE_MASK) | NLA_F_NESTED)?;
         if let Some(pad) = self

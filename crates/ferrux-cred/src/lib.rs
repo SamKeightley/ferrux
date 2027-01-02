@@ -248,9 +248,8 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
         let privileged = self.has_cap(CAP_SETUID);
         if !privileged {
             for candidate in [ruid, euid, suid].into_iter().flatten() {
-                let allowed = candidate == self.uid
-                    || candidate == self.euid
-                    || candidate == self.suid;
+                let allowed =
+                    candidate == self.uid || candidate == self.euid || candidate == self.suid;
                 if !allowed {
                     return Err(Errno::Eperm);
                 }
@@ -293,9 +292,8 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
         let privileged = self.has_cap(CAP_SETGID);
         if !privileged {
             for candidate in [rgid, egid, sgid].into_iter().flatten() {
-                let allowed = candidate == self.gid
-                    || candidate == self.egid
-                    || candidate == self.sgid;
+                let allowed =
+                    candidate == self.gid || candidate == self.egid || candidate == self.sgid;
                 if !allowed {
                     return Err(Errno::Eperm);
                 }
@@ -409,12 +407,7 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
     /// When `PR_SET_NO_NEW_PRIVS` is set, setuid/setgid transitions are
     /// suppressed and the resulting `permitted` set cannot exceed the
     /// pre-exec `permitted` set.
-    pub fn execve_transition(
-        &mut self,
-        file: FileCaps,
-        setuid: Option<Uid>,
-        setgid: Option<Gid>,
-    ) {
+    pub fn execve_transition(&mut self, file: FileCaps, setuid: Option<Uid>, setgid: Option<Gid>) {
         let pre_exec_permitted = self.caps.permitted;
         let mut id_changed = false;
 

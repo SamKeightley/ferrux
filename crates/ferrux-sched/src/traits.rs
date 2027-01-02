@@ -12,13 +12,7 @@ pub trait TaskLifecycleObserver {
     fn on_enqueue(&mut self, _pid: Pid, _vruntime_ns: u64) {}
     fn on_dequeue(&mut self, _pid: Pid) {}
     fn on_switch(&mut self, _prev: Option<Pid>, _next: Option<Pid>, _reason: PreemptReason) {}
-    fn on_wakeup_preempt(
-        &mut self,
-        _woken: Pid,
-        _preempted: Pid,
-        _reason: WakeupPreemptReason,
-    ) {
-    }
+    fn on_wakeup_preempt(&mut self, _woken: Pid, _preempted: Pid, _reason: WakeupPreemptReason) {}
 }
 
 /// Zero-overhead no-op observer for callers that do not need scheduling trace hooks.

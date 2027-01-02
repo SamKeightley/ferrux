@@ -1,6 +1,4 @@
-use ferrux_cgroup::{
-    CgroupTree, CpuChargeOutcome, IoChargeOutcome, IoLimits, Limit, OomDecision,
-};
+use ferrux_cgroup::{CgroupTree, CpuChargeOutcome, IoChargeOutcome, IoLimits, Limit, OomDecision};
 use ferrux_types::{Errno, Pid};
 
 #[test]
@@ -118,7 +116,10 @@ fn cpu_quota_and_io_throttle_accounting() -> Result<(), Errno> {
     tree.attach_proc(cg, Pid(7), 0)?;
 
     // Reject zero period.
-    assert_eq!(tree.set_cpu_max(cg, Limit::Value(10_000), 0), Err(Errno::Einval));
+    assert_eq!(
+        tree.set_cpu_max(cg, Limit::Value(10_000), 0),
+        Err(Errno::Einval)
+    );
     assert_eq!(
         tree.set_io_max(cg, IoLimits::default(), 0),
         Err(Errno::Einval)
@@ -164,7 +165,10 @@ fn cpu_quota_and_io_throttle_accounting() -> Result<(), Errno> {
         },
         1_000_000,
     )?;
-    assert_eq!(tree.charge_io_read(Pid(7), 0, 600)?, IoChargeOutcome::Allowed);
+    assert_eq!(
+        tree.charge_io_read(Pid(7), 0, 600)?,
+        IoChargeOutcome::Allowed
+    );
     assert_eq!(
         tree.charge_io_read(Pid(7), 100, 700)?,
         IoChargeOutcome::Throttled {

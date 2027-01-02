@@ -41,12 +41,21 @@ fn group_enable_disable_and_reset() {
     };
 
     // Disabled counters ignore recorded deltas.
-    assert_eq!(perf.record(leader, 500, LogicalTick(110), 0x1000), Ok(false));
+    assert_eq!(
+        perf.record(leader, 500, LogicalTick(110), 0x1000),
+        Ok(false)
+    );
     assert_eq!(perf.read(leader, LogicalTick(110)).map(|r| r.value), Ok(0));
 
     // Enable the entire group at t=200.
-    assert_eq!(perf.enable(leader, PerfScope::Group, LogicalTick(200)), Ok(()));
-    assert_eq!(perf.record(leader, 1000, LogicalTick(250), 0x1000), Ok(false));
+    assert_eq!(
+        perf.enable(leader, PerfScope::Group, LogicalTick(200)),
+        Ok(())
+    );
+    assert_eq!(
+        perf.record(leader, 1000, LogicalTick(250), 0x1000),
+        Ok(false)
+    );
     assert_eq!(perf.record(m_ins, 800, LogicalTick(250), 0x1004), Ok(false));
     assert_eq!(perf.record(m_miss, 12, LogicalTick(250), 0x1008), Ok(false));
 
@@ -69,7 +78,10 @@ fn group_enable_disable_and_reset() {
     }
 
     // Group reset zeroes all values while preserving time accounting.
-    assert_eq!(perf.reset(m_miss, PerfScope::Group, LogicalTick(300)), Ok(()));
+    assert_eq!(
+        perf.reset(m_miss, PerfScope::Group, LogicalTick(300)),
+        Ok(())
+    );
     let group_after = perf.read_group(leader, LogicalTick(300));
     assert!(group_after.is_ok());
     if let Ok(g) = group_after {
@@ -148,9 +160,7 @@ fn invalid_group_and_config_rejected_and_hash_is_deterministic() {
         Err(Errno::Einval)
     );
 
-    let leader = perf
-        .open(PerfConfig::new(EventKind::Cycles), None, t0)
-        .ok();
+    let leader = perf.open(PerfConfig::new(EventKind::Cycles), None, t0).ok();
     let Some(leader) = leader else { return };
 
     let member = perf
@@ -164,22 +174,14 @@ fn invalid_group_and_config_rejected_and_hash_is_deterministic() {
 
     // Nested grouping (member as leader) is rejected.
     assert_eq!(
-        perf.open(
-            PerfConfig::new(EventKind::Instructions),
-            Some(member),
-            t0
-        ),
+        perf.open(PerfConfig::new(EventKind::Instructions), Some(member), t0),
         Err(Errno::Einval)
     );
 
     // Closed/stale handle as leader is rejected.
     assert_eq!(perf.close(member), Ok(()));
     assert_eq!(
-        perf.open(
-            PerfConfig::new(EventKind::Instructions),
-            Some(member),
-            t0
-        ),
+        perf.open(PerfConfig::new(EventKind::Instructions), Some(member), t0),
         Err(Errno::Einval)
     );
 

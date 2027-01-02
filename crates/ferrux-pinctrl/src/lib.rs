@@ -169,10 +169,7 @@ impl<const MAX_PINS: usize> PinCtrl<MAX_PINS> {
     /// Returns a snapshot of `pin`'s current state.
     pub fn pin_state(&self, pin: PinId) -> Result<PinState, Errno> {
         let idx = self.find_index(pin).ok_or(Errno::Enoent)?;
-        self.pins
-            .get(idx)
-            .and_then(|s| *s)
-            .ok_or(Errno::Enoent)
+        self.pins.get(idx).and_then(|s| *s).ok_or(Errno::Enoent)
     }
 
     /// Exclusively claims `pin` for `owner` and assigns `func`.

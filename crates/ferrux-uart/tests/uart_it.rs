@@ -1,9 +1,9 @@
 use ferrux_types::Errno;
 use ferrux_uart::{
-    CharDevice, ConsoleDevice,
-    FCR_CLEAR_RX, FCR_CLEAR_TX, FCR_FIFO_EN, IER_RDI, IER_RLSI, LCR_DLAB, LCR_EPS, LCR_PEN,
-    LCR_STB, LCR_WLS_MASK, LSR_DR, LSR_OE, LSR_TEMT, LSR_THRE, MCR_LOOP, Parity, REG_IER_DLM,
-    REG_IIR_FCR, REG_LCR, REG_LSR, REG_MCR, REG_RBR_THR_DLL, REG_SCR, StopBits, Uart16550,
+    CharDevice, ConsoleDevice, FCR_CLEAR_RX, FCR_CLEAR_TX, FCR_FIFO_EN, IER_RDI, IER_RLSI,
+    LCR_DLAB, LCR_EPS, LCR_PEN, LCR_STB, LCR_WLS_MASK, LSR_DR, LSR_OE, LSR_TEMT, LSR_THRE,
+    MCR_LOOP, Parity, REG_IER_DLM, REG_IIR_FCR, REG_LCR, REG_LSR, REG_MCR, REG_RBR_THR_DLL,
+    REG_SCR, StopBits, Uart16550,
 };
 
 #[test]
@@ -19,7 +19,10 @@ fn dlab_divisor_setup_and_line_config() {
     assert_eq!(uart.baud_divisor(), 0x0123);
 
     // Clear DLAB and configure 7E2.
-    assert_eq!(uart.write_reg(REG_LCR, 0x02 | LCR_PEN | LCR_EPS | LCR_STB), Ok(()));
+    assert_eq!(
+        uart.write_reg(REG_LCR, 0x02 | LCR_PEN | LCR_EPS | LCR_STB),
+        Ok(())
+    );
     let cfg = uart.line_config();
     assert_eq!(cfg.baud_divisor, 0x0123);
     assert_eq!(cfg.data_bits, 7);
@@ -75,7 +78,10 @@ fn rx_fifo_overrun_latching_and_fcr_clear() {
     assert_eq!(uart.read_reg(REG_IIR_FCR), Ok(0x06)); // RLS interrupt priority
 
     // Reading LSR reports OE and clears the latch.
-    assert_eq!(uart.read_reg(REG_LSR), Ok(LSR_DR | LSR_OE | LSR_THRE | LSR_TEMT));
+    assert_eq!(
+        uart.read_reg(REG_LSR),
+        Ok(LSR_DR | LSR_OE | LSR_THRE | LSR_TEMT)
+    );
     assert!(!uart.is_overrun());
     assert_eq!(uart.read_reg(REG_LSR), Ok(LSR_DR | LSR_THRE | LSR_TEMT));
 
@@ -123,6 +129,9 @@ fn uart_loopback_works_through_console_device_trait() -> Result<(), Errno> {
     let mut buf = [0u8; 8];
     let n = CharDevice::char_read(&mut uart, &mut buf)?;
     assert_eq!(buf.get(..n), Some(b"OK!".as_slice()));
-    assert_eq!(CharDevice::char_read(&mut uart, &mut buf), Err(Errno::Eagain));
+    assert_eq!(
+        CharDevice::char_read(&mut uart, &mut buf),
+        Err(Errno::Eagain)
+    );
     Ok(())
 }

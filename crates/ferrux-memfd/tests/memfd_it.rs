@@ -23,8 +23,7 @@ fn creation_flags_and_validation() -> Result<(), Errno> {
 
     // Mutually exclusive MFD_NOEXEC_SEAL | MFD_EXEC -> EINVAL.
     assert_eq!(
-        Memfd::<64>::memfd_create(b"bad", MFD_NOEXEC_SEAL | MFD_EXEC, Pid(7), LogicalTick(2))
-            .err(),
+        Memfd::<64>::memfd_create(b"bad", MFD_NOEXEC_SEAL | MFD_EXEC, Pid(7), LogicalTick(2)).err(),
         Some(Errno::Einval)
     );
     // Unknown flag bit -> EINVAL.
@@ -66,7 +65,10 @@ fn seal_enforcement_on_write_shrink_grow_and_lock() -> Result<(), Errno> {
     assert_eq!(mfd.size(), 16);
 
     // F_SEAL_GROW blocks extending via truncate or write, permits in-bounds overwrite.
-    assert_eq!(mfd.f_add_seals(F_SEAL_GROW), Ok(F_SEAL_SHRINK | F_SEAL_GROW));
+    assert_eq!(
+        mfd.f_add_seals(F_SEAL_GROW),
+        Ok(F_SEAL_SHRINK | F_SEAL_GROW)
+    );
     assert_eq!(mfd.truncate(20), Err(Errno::Eperm));
     assert_eq!(mfd.write(12, b"12345"), Err(Errno::Eperm));
     assert_eq!(mfd.write(12, b"1234"), Ok(4));
@@ -109,7 +111,10 @@ fn writable_mapping_ebusy_and_future_write() -> Result<(), Errno> {
     assert_eq!(mfd.f_get_seals(), 0);
 
     // F_SEAL_FUTURE_WRITE is allowed while a writable mapping exists, and blocks future writes/maps.
-    assert_eq!(mfd.f_add_seals(F_SEAL_FUTURE_WRITE), Ok(F_SEAL_FUTURE_WRITE));
+    assert_eq!(
+        mfd.f_add_seals(F_SEAL_FUTURE_WRITE),
+        Ok(F_SEAL_FUTURE_WRITE)
+    );
     assert_eq!(mfd.write(0, b"Z"), Err(Errno::Eperm));
     assert_eq!(mfd.map_writable(), Err(Errno::Eperm));
 
@@ -145,7 +150,10 @@ fn truncate_zeroes_tail_and_table_hash_is_deterministic() -> Result<(), Errno> {
         assert_eq!(table.truncate(id, 33), Err(Errno::Enospc));
         assert_eq!(table.write(id, 30, b"123"), Err(Errno::Enospc));
 
-        assert_eq!(table.f_add_seals(id, F_SEAL_GROW | F_SEAL_SHRINK)?, F_SEAL_GROW | F_SEAL_SHRINK);
+        assert_eq!(
+            table.f_add_seals(id, F_SEAL_GROW | F_SEAL_SHRINK)?,
+            F_SEAL_GROW | F_SEAL_SHRINK
+        );
         assert!(table.verify_invariants());
         let digest = table.hash_state();
         table.close(id)?;

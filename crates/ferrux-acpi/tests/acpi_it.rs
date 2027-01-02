@@ -346,7 +346,10 @@ fn fadt_summary_extracts_base_and_extended_fields() {
     }
 
     let short_fadt = build_sdt(b"FACP", 1, &[0u8; 40]);
-    assert_eq!(FadtSummary::parse(&short_fadt), Err(AcpiError::BufferTooShort));
+    assert_eq!(
+        FadtSummary::parse(&short_fadt),
+        Err(AcpiError::BufferTooShort)
+    );
 }
 
 #[test]
@@ -450,7 +453,6 @@ fn fdt_rejects_misaligned_and_unbalanced_blobs() {
     }
 }
 
-
 #[test]
 fn rsdt_and_xsdt_validation_and_truncation_rejection() {
     let mut rsdt_payload = Vec::new();
@@ -494,7 +496,10 @@ fn rsdt_and_xsdt_validation_and_truncation_rejection() {
         assert_eq!(t.get(1), Some(0x0000_0001_8000_2000));
         assert_eq!(t.get(2), None);
         let collected: Vec<u64> = t.entries().collect();
-        assert_eq!(collected, vec![0x0000_0001_8000_1000, 0x0000_0001_8000_2000]);
+        assert_eq!(
+            collected,
+            vec![0x0000_0001_8000_1000, 0x0000_0001_8000_2000]
+        );
         assert_eq!(hash_of(|h| t.hash_state(h)), hash_of(|h| t.hash_state(h)));
     }
 
@@ -623,7 +628,10 @@ fn madt_typed_entry_decoding_and_truncation_rejection() {
 #[test]
 fn rsdp_and_madt_reject_truncated_and_corrupt_inputs() {
     assert_eq!(Rsdp::parse(&[]), Err(AcpiError::BufferTooShort));
-    assert_eq!(Rsdp::parse(b"NOT RSDP PADDING 123"), Err(AcpiError::BadSignature));
+    assert_eq!(
+        Rsdp::parse(b"NOT RSDP PADDING 123"),
+        Err(AcpiError::BadSignature)
+    );
 
     // v2 revision with truncated extended bytes
     let mut short_v2 = build_rsdp_v1(0x1000_0000);
@@ -651,12 +659,18 @@ fn rsdp_and_madt_reject_truncated_and_corrupt_inputs() {
 
     // MADT shorter than MADT_MIN_LEN (44 bytes)
     let short_madt = build_sdt(b"APIC", 4, &[0u8; 4]);
-    assert_eq!(MadtSummary::parse(&short_madt), Err(AcpiError::BufferTooShort));
+    assert_eq!(
+        MadtSummary::parse(&short_madt),
+        Err(AcpiError::BufferTooShort)
+    );
 
     // MADT with corrupted payload checksum
     let mut corrupt_madt = build_sdt(b"APIC", 4, &[0u8; 8]);
     if let Some(b) = corrupt_madt.get_mut(36) {
         *b = b.wrapping_add(1);
     }
-    assert_eq!(MadtSummary::parse(&corrupt_madt), Err(AcpiError::BadChecksum));
+    assert_eq!(
+        MadtSummary::parse(&corrupt_madt),
+        Err(AcpiError::BadChecksum)
+    );
 }

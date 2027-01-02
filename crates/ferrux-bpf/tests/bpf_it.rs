@@ -176,7 +176,12 @@ fn verifier_rejects_oob_and_uninit_stack() {
 
     let oob_low = [
         BpfInsn::alu64_imm(BPF_MOV, 0, 1),
-        BpfInsn::stx_mem(InsnSize::Word, FRAME_POINTER_REG, 0, -(STACK_SIZE as i16) - 1),
+        BpfInsn::stx_mem(
+            InsnSize::Word,
+            FRAME_POINTER_REG,
+            0,
+            -(STACK_SIZE as i16) - 1,
+        ),
         BpfInsn::exit(),
     ];
     assert!(matches!(
@@ -197,10 +202,7 @@ fn verifier_rejects_oob_and_uninit_stack() {
         })
     ));
 
-    let bad_base = [
-        BpfInsn::ldx_mem(InsnSize::Word, 0, 1, 0),
-        BpfInsn::exit(),
-    ];
+    let bad_base = [BpfInsn::ldx_mem(InsnSize::Word, 0, 1, 0), BpfInsn::exit()];
     assert_eq!(
         verify_program(&bad_base),
         Err(BpfError::InvalidMemoryAccess { pc: 0, reg: 1 })

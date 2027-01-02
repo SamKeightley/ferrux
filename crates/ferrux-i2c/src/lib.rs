@@ -282,10 +282,8 @@ struct DeviceSlot<const REGS: usize> {
 
 /// Fixed-capacity simulated I2C controller/bus with deterministic state hashing.
 #[derive(Debug)]
-pub struct I2cBus<
-    const MAX_DEVS: usize = DEFAULT_MAX_DEVICES,
-    const REGS: usize = DEFAULT_MAX_REGS,
-> {
+pub struct I2cBus<const MAX_DEVS: usize = DEFAULT_MAX_DEVICES, const REGS: usize = DEFAULT_MAX_REGS>
+{
     slots: [Option<DeviceSlot<REGS>>; MAX_DEVS],
     len: usize,
     allow_reserved: bool,
@@ -355,11 +353,7 @@ impl<const MAX_DEVS: usize, const REGS: usize> I2cBus<MAX_DEVS, REGS> {
     }
 
     /// Registers a simulated device at `addr`.
-    pub fn register_device(
-        &mut self,
-        addr: I2cAddr,
-        device: I2cDevice<REGS>,
-    ) -> Result<(), Errno> {
+    pub fn register_device(&mut self, addr: I2cAddr, device: I2cDevice<REGS>) -> Result<(), Errno> {
         if !addr.is_ten_bit() && !self.allow_reserved && I2cAddr::is_reserved_7bit(addr.raw()) {
             return Err(Errno::Einval);
         }
@@ -503,7 +497,10 @@ impl<const MAX_DEVS: usize, const REGS: usize> I2cBus<MAX_DEVS, REGS> {
         for (idx, slot) in self.slots.iter().enumerate() {
             if let Some(entry) = slot {
                 h.write_u64(idx as u64);
-                h.write_bytes(&[u8::from(entry.addr.is_ten_bit()), u8::from(entry.device.nack)]);
+                h.write_bytes(&[
+                    u8::from(entry.addr.is_ten_bit()),
+                    u8::from(entry.device.nack),
+                ]);
                 h.write_u32(u32::from(entry.addr.raw()));
                 h.write_u64(entry.device.reg_ptr as u64);
                 h.write_bytes(&entry.device.regs);

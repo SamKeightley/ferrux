@@ -1,9 +1,8 @@
 #![forbid(unsafe_code)]
 
 use ferrux_can::{
-    CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_FRAME_LEN, CAN_RTR_FLAG, CAN_SFF_MASK,
-    CANFD_BRS, CANFD_ESI, CANFD_FDF, CANFD_FRAME_LEN, CanFdFrame, CanFilter, CanFilterSet,
-    CanFrame,
+    CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_FRAME_LEN, CAN_RTR_FLAG, CAN_SFF_MASK, CANFD_BRS,
+    CANFD_ESI, CANFD_FDF, CANFD_FRAME_LEN, CanFdFrame, CanFilter, CanFilterSet, CanFrame,
 };
 use ferrux_types::Errno;
 

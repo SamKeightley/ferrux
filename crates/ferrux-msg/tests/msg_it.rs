@@ -59,26 +59,11 @@ fn mtype_selection_rules_fifo_exact_and_negative_range() {
     let receiver = Pid(8);
 
     // Enqueue: (5, "a"), (2, "b"), (4, "c"), (2, "d"), (9, "e")
-    assert_eq!(
-        table.msgsnd(q, 5, b"a", 0, sender, LogicalTick(2)),
-        Ok(())
-    );
-    assert_eq!(
-        table.msgsnd(q, 2, b"b", 0, sender, LogicalTick(3)),
-        Ok(())
-    );
-    assert_eq!(
-        table.msgsnd(q, 4, b"c", 0, sender, LogicalTick(4)),
-        Ok(())
-    );
-    assert_eq!(
-        table.msgsnd(q, 2, b"d", 0, sender, LogicalTick(5)),
-        Ok(())
-    );
-    assert_eq!(
-        table.msgsnd(q, 9, b"e", 0, sender, LogicalTick(6)),
-        Ok(())
-    );
+    assert_eq!(table.msgsnd(q, 5, b"a", 0, sender, LogicalTick(2)), Ok(()));
+    assert_eq!(table.msgsnd(q, 2, b"b", 0, sender, LogicalTick(3)), Ok(()));
+    assert_eq!(table.msgsnd(q, 4, b"c", 0, sender, LogicalTick(4)), Ok(()));
+    assert_eq!(table.msgsnd(q, 2, b"d", 0, sender, LogicalTick(5)), Ok(()));
+    assert_eq!(table.msgsnd(q, 9, b"e", 0, sender, LogicalTick(6)), Ok(()));
 
     let mut buf = [0u8; 32];
 
@@ -280,11 +265,7 @@ fn byte_limit_and_queue_capacity_enforcement() {
     // Queue table limit (MSGMNI)
     for idx in 1..MSGMNI {
         let key = i32::try_from(400 + idx).unwrap_or(500);
-        assert!(
-            table
-                .msgget(key, IPC_CREAT | 0o600, LogicalTick(9))
-                .is_ok()
-        );
+        assert!(table.msgget(key, IPC_CREAT | 0o600, LogicalTick(9)).is_ok());
     }
     assert_eq!(
         table.msgget(999, IPC_CREAT | 0o600, LogicalTick(10)),
@@ -318,8 +299,14 @@ fn ipc_rmid_returns_eidrm_and_hash_state_is_deterministic() {
 
     // Removed queue returns Eidrm for all operations
     let mut buf = [0u8; 16];
-    assert_eq!(t1.msgctl(q1, IPC_STAT, LogicalTick(5)), Err(MsgError::Eidrm));
-    assert_eq!(t1.msgctl(q1, IPC_RMID, LogicalTick(5)), Err(MsgError::Eidrm));
+    assert_eq!(
+        t1.msgctl(q1, IPC_STAT, LogicalTick(5)),
+        Err(MsgError::Eidrm)
+    );
+    assert_eq!(
+        t1.msgctl(q1, IPC_RMID, LogicalTick(5)),
+        Err(MsgError::Eidrm)
+    );
     assert_eq!(
         t1.msgsnd(q1, 1, b"x", IPC_NOWAIT, Pid(1), LogicalTick(5)),
         Err(MsgError::Eidrm)
@@ -340,7 +327,10 @@ fn ipc_rmid_returns_eidrm_and_hash_state_is_deterministic() {
         .msgget(777, IPC_CREAT | 0o600, LogicalTick(6))
         .unwrap_or(-1);
     assert_ne!(q_new, q1);
-    assert_eq!(t1.msgctl(q1, IPC_STAT, LogicalTick(6)), Err(MsgError::Eidrm));
+    assert_eq!(
+        t1.msgctl(q1, IPC_STAT, LogicalTick(6)),
+        Err(MsgError::Eidrm)
+    );
     assert!(table_verify_helper(&t1));
 }
 

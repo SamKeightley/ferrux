@@ -193,12 +193,7 @@ impl<const N: usize> KexecImage<N> {
     /// Validates and atomically stages a `kexec` image.
     ///
     /// On error, any previously staged image remains unchanged.
-    pub fn load(
-        &mut self,
-        entry: u64,
-        segments: &[KexecSegment],
-        flags: u64,
-    ) -> Result<(), Errno> {
+    pub fn load(&mut self, entry: u64, segments: &[KexecSegment], flags: u64) -> Result<(), Errno> {
         if (flags & !KNOWN_KEXEC_FLAGS) != 0 {
             return Err(Errno::Einval);
         }

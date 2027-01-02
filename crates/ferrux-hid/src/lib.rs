@@ -232,7 +232,9 @@ pub fn decode_short_item(bytes: &[u8]) -> Result<(HidShortItem, usize), Errno> {
     }
     let size_code = prefix & 0x03;
     let data_len: u8 = if size_code == 3 { 4 } else { size_code };
-    let total_len = 1usize.checked_add(usize::from(data_len)).ok_or(Errno::Einval)?;
+    let total_len = 1usize
+        .checked_add(usize::from(data_len))
+        .ok_or(Errno::Einval)?;
     if bytes.len() < total_len {
         return Err(Errno::Einval);
     }
@@ -243,7 +245,9 @@ pub fn decode_short_item(bytes: &[u8]) -> Result<(HidShortItem, usize), Errno> {
     let mut data = 0u32;
     let payload = bytes.get(1..total_len).ok_or(Errno::Einval)?;
     for (idx, &b) in payload.iter().enumerate() {
-        let shift = u32::try_from(idx).map_err(|_| Errno::Einval)?.saturating_mul(8);
+        let shift = u32::try_from(idx)
+            .map_err(|_| Errno::Einval)?
+            .saturating_mul(8);
         data |= u32::from(b).wrapping_shl(shift);
     }
 

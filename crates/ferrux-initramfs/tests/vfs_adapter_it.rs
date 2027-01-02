@@ -18,7 +18,15 @@ fn align4(out: &mut Vec<u8>) {
     }
 }
 
-fn push_entry(out: &mut Vec<u8>, ino: u32, mode: u32, rdev_maj: u32, rdev_min: u32, name: &[u8], data: &[u8]) {
+fn push_entry(
+    out: &mut Vec<u8>,
+    ino: u32,
+    mode: u32,
+    rdev_maj: u32,
+    rdev_min: u32,
+    name: &[u8],
+    data: &[u8],
+) {
     let start = out.len();
     out.extend_from_slice(CPIO_NEWC_MAGIC);
     let namesize = u32::try_from(name.len().saturating_add(1)).unwrap_or(0);
@@ -40,7 +48,11 @@ fn push_entry(out: &mut Vec<u8>, ino: u32, mode: u32, rdev_maj: u32, rdev_min: u
     out.push(0);
     let after_name = out.len().saturating_sub(start);
     if (after_name & 3) != 0 {
-        out.resize(out.len().saturating_add(4usize.saturating_sub(after_name & 3)), 0);
+        out.resize(
+            out.len()
+                .saturating_add(4usize.saturating_sub(after_name & 3)),
+            0,
+        );
     }
     out.extend_from_slice(data);
     align4(out);
@@ -50,8 +62,24 @@ fn build_archive() -> Vec<u8> {
     let mut buf = Vec::new();
     push_entry(&mut buf, 1, S_IFDIR | 0o755, 0, 0, b".", &[]);
     push_entry(&mut buf, 2, S_IFDIR | 0o755, 0, 0, b"etc", &[]);
-    push_entry(&mut buf, 3, S_IFREG | 0o644, 0, 0, b"etc/hostname", b"override\n");
-    push_entry(&mut buf, 4, S_IFREG | 0o644, 0, 0, b"etc/init.conf", b"mode=boot\n");
+    push_entry(
+        &mut buf,
+        3,
+        S_IFREG | 0o644,
+        0,
+        0,
+        b"etc/hostname",
+        b"override\n",
+    );
+    push_entry(
+        &mut buf,
+        4,
+        S_IFREG | 0o644,
+        0,
+        0,
+        b"etc/init.conf",
+        b"mode=boot\n",
+    );
     push_entry(&mut buf, 5, S_IFCHR | 0o660, 5, 1, b"dev/console", &[]);
     push_entry(&mut buf, 0, 0, 0, 0, CPIO_TRAILER_NAME.as_bytes(), &[]);
     buf
@@ -79,7 +107,10 @@ fn resolve_lookup_stat_and_read_path() -> Result<(), Errno> {
     let n = archive.read_path("/etc/init.conf", 5, &mut out)?;
     assert_eq!(out.get(..n), Some(b"boot\n".as_slice()));
     assert_eq!(archive.read_path("/etc", 0, &mut out), Err(Errno::Eisdir));
-    assert_eq!(archive.read_path("/missing", 0, &mut out), Err(Errno::Enoent));
+    assert_eq!(
+        archive.read_path("/missing", 0, &mut out),
+        Err(Errno::Enoent)
+    );
     Ok(())
 }
 

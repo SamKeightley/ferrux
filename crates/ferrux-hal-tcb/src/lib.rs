@@ -702,9 +702,13 @@ mod tests {
             if byte_len == 0 || byte_len.checked_rem(BLOCK_SECTOR_SIZE) != Some(0) {
                 return Err(Errno::Einval);
             }
-            let count = byte_len.checked_div(BLOCK_SECTOR_SIZE).ok_or(Errno::Einval)?;
+            let count = byte_len
+                .checked_div(BLOCK_SECTOR_SIZE)
+                .ok_or(Errno::Einval)?;
             let count_u64 = u64::try_from(count).map_err(|_| Errno::Eoverflow)?;
-            let end = start_sector.checked_add(count_u64).ok_or(Errno::Eoverflow)?;
+            let end = start_sector
+                .checked_add(count_u64)
+                .ok_or(Errno::Eoverflow)?;
             if end > self.sectors {
                 return Err(Errno::Erange);
             }
@@ -776,7 +780,10 @@ mod tests {
             pt.flush_tlb_range(Pid(1), VirtAddr(0x4000), PAGE_SIZE),
             Ok(())
         );
-        assert_eq!(pt.unmap_page(Pid(1), VirtAddr(0x4000)), Ok(PhysAddr(0x8000)));
+        assert_eq!(
+            pt.unmap_page(Pid(1), VirtAddr(0x4000)),
+            Ok(PhysAddr(0x8000))
+        );
 
         let frame = MockTrapFrame {
             ctx: UserContext {

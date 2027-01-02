@@ -238,7 +238,9 @@ impl IoUringSqe {
         if op.requires_fd() && self.fd < 0 {
             return Err(Errno::Ebadf);
         }
-        if matches!(op, IoUringOpcode::Read | IoUringOpcode::Write) && self.len > 0 && self.addr == 0
+        if matches!(op, IoUringOpcode::Read | IoUringOpcode::Write)
+            && self.len > 0
+            && self.addr == 0
         {
             return Err(Errno::Efault);
         }
@@ -560,11 +562,7 @@ impl<const SQ_CAP: usize, const CQ_CAP: usize> IoUring<SQ_CAP, CQ_CAP> {
     /// validating each SQE before dispatch and converting errors into `-errno` CQEs.
     ///
     /// Stops early without popping the next SQE when the CQ ring is full.
-    pub fn dispatch_batch(
-        &mut self,
-        dispatcher: &mut impl IoUringDispatcher,
-        max: usize,
-    ) -> usize {
+    pub fn dispatch_batch(&mut self, dispatcher: &mut impl IoUringDispatcher, max: usize) -> usize {
         let mut completed: usize = 0;
         while completed < max && self.cq.free() > 0 {
             let Some(sqe) = self.sq.pop() else {

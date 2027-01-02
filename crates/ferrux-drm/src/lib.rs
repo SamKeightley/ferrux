@@ -356,7 +356,12 @@ impl<const MAX_CRTCS: usize, const MAX_CONNECTORS: usize, const MAX_FBS: usize>
             }
         }
 
-        if let Some(crtc) = self.crtcs.iter_mut().flatten().find(|c| c.id == req.crtc_id) {
+        if let Some(crtc) = self
+            .crtcs
+            .iter_mut()
+            .flatten()
+            .find(|c| c.id == req.crtc_id)
+        {
             crtc.active_mode = Some(req.mode);
             crtc.fb_id = Some(req.fb_id);
             crtc.connector_id = Some(req.connector_id);

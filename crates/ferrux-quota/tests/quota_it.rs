@@ -114,10 +114,7 @@ fn capacity_limits_missing_keys_and_deterministic_hash_state() {
         ihardlimit: 20,
     };
 
-    assert_eq!(
-        tbl.get_quota(QuotaKey::user(1)),
-        Err(QuotaError::Esrch)
-    );
+    assert_eq!(tbl.get_quota(QuotaKey::user(1)), Err(QuotaError::Esrch));
     assert_eq!(tbl.set_limits(QuotaKey::user(1), limits), Ok(()));
     assert_eq!(tbl.set_limits(QuotaKey::user(2), limits), Ok(()));
     assert_eq!(

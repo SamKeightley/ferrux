@@ -6,10 +6,19 @@ fn hwirq_virq_bijection_and_double_map_rejection() {
     let mut dom: IrqDomain<2> = IrqDomain::new();
 
     assert_eq!(dom.map(Virq(10), Hwirq(100), IrqTrigger::LevelHigh), Ok(()));
-    assert_eq!(dom.map(Virq(10), Hwirq(101), IrqTrigger::EdgeRising), Err(Errno::Eexist));
-    assert_eq!(dom.map(Virq(11), Hwirq(100), IrqTrigger::EdgeFalling), Err(Errno::Eexist));
+    assert_eq!(
+        dom.map(Virq(10), Hwirq(101), IrqTrigger::EdgeRising),
+        Err(Errno::Eexist)
+    );
+    assert_eq!(
+        dom.map(Virq(11), Hwirq(100), IrqTrigger::EdgeFalling),
+        Err(Errno::Eexist)
+    );
     assert_eq!(dom.map(Virq(11), Hwirq(101), IrqTrigger::EdgeBoth), Ok(()));
-    assert_eq!(dom.map(Virq(12), Hwirq(102), IrqTrigger::LevelLow), Err(Errno::Enospc));
+    assert_eq!(
+        dom.map(Virq(12), Hwirq(102), IrqTrigger::LevelLow),
+        Err(Errno::Enospc)
+    );
 
     assert_eq!(dom.lookup_virq(Hwirq(100)), Some(Virq(10)));
     assert_eq!(dom.lookup_hwirq(Virq(11)), Some(Hwirq(101)));
@@ -86,7 +95,10 @@ fn cpu_mask_bounds_and_affinity_invariants() {
     let mut dom: IrqDomain = IrqDomain::new();
     assert_eq!(dom.map(Virq(8), Hwirq(80), IrqTrigger::LevelHigh), Ok(()));
     assert_eq!(dom.affinity(Virq(8)), Ok(CpuMask::ALL));
-    assert_eq!(dom.set_affinity(Virq(8), CpuMask::EMPTY), Err(Errno::Einval));
+    assert_eq!(
+        dom.set_affinity(Virq(8), CpuMask::EMPTY),
+        Err(Errno::Einval)
+    );
     assert_eq!(dom.set_affinity(Virq(99), CpuMask::ALL), Err(Errno::Enoent));
     assert_eq!(dom.affinity(Virq(99)), Err(Errno::Enoent));
 }
@@ -96,7 +108,10 @@ fn deterministic_per_cpu_dispatch_respects_affinity_mask_and_eoi() {
     let mut dom: IrqDomain = IrqDomain::new();
     assert_eq!(dom.map(Virq(3), Hwirq(30), IrqTrigger::EdgeRising), Ok(()));
     assert_eq!(dom.map(Virq(7), Hwirq(70), IrqTrigger::LevelHigh), Ok(()));
-    assert_eq!(dom.map(Virq(12), Hwirq(120), IrqTrigger::EdgeFalling), Ok(()));
+    assert_eq!(
+        dom.map(Virq(12), Hwirq(120), IrqTrigger::EdgeFalling),
+        Ok(())
+    );
 
     let Ok(cpu1) = CpuMask::single(1) else {
         return;

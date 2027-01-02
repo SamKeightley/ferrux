@@ -134,10 +134,7 @@ fn sem_undo_tracks_per_pid_and_rolls_back_on_exit() {
     );
 
     // PID 1 takes 4 from sem 0 and adds 2 to sem 1 with SEM_UNDO.
-    let p1_ops = [
-        SemBuf::new(0, -4, SEM_UNDO),
-        SemBuf::new(1, 2, SEM_UNDO),
-    ];
+    let p1_ops = [SemBuf::new(0, -4, SEM_UNDO), SemBuf::new(1, 2, SEM_UNDO)];
     assert_eq!(
         table.semop(id, Pid(1), &p1_ops, LogicalTick(3)),
         Ok(SemOpOutcome::Completed)
@@ -243,8 +240,12 @@ fn capacity_errors_and_deterministic_hash() {
     let mut first_id = None;
     for i in 0..SEM_MAX_SETS {
         let tick = LogicalTick(i as u64);
-        let id1 = t1.semget(i as i32 + 100, 1, IPC_CREAT | 0o600, tick).unwrap();
-        let id2 = t2.semget(i as i32 + 100, 1, IPC_CREAT | 0o600, tick).unwrap();
+        let id1 = t1
+            .semget(i as i32 + 100, 1, IPC_CREAT | 0o600, tick)
+            .unwrap();
+        let id2 = t2
+            .semget(i as i32 + 100, 1, IPC_CREAT | 0o600, tick)
+            .unwrap();
         assert_eq!(id1, id2);
         if first_id.is_none() {
             first_id = Some(id1);

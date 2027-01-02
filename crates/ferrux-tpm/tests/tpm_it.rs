@@ -24,16 +24,31 @@ fn cmd_and_rsp_header_roundtrip_and_rejection() -> Result<(), Errno> {
     assert_eq!(TpmRspHeader::decode(&[0u8; 5]), Err(Errno::Einval));
 
     // Buffer shorter than declared command_size rejected.
-    assert_eq!(TpmCmdHeader::decode(frame.get(..20).unwrap_or(&[])), Err(Errno::Einval));
+    assert_eq!(
+        TpmCmdHeader::decode(frame.get(..20).unwrap_or(&[])),
+        Err(Errno::Einval)
+    );
 
     // Invalid tag rejected.
-    assert_eq!(TpmCmdHeader::new(0x1234, 10, TPM_CC_PCR_EXTEND), Err(Errno::Einval));
-    assert_eq!(TpmRspHeader::new(0x0000, 10, TPM_RC_SUCCESS), Err(Errno::Einval));
+    assert_eq!(
+        TpmCmdHeader::new(0x1234, 10, TPM_CC_PCR_EXTEND),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        TpmRspHeader::new(0x0000, 10, TPM_RC_SUCCESS),
+        Err(Errno::Einval)
+    );
 
     // Out-of-bounds sizes rejected.
-    assert_eq!(TpmCmdHeader::new(TPM_ST_NO_SESSIONS, 9, TPM_CC_PCR_EXTEND), Err(Errno::Einval));
+    assert_eq!(
+        TpmCmdHeader::new(TPM_ST_NO_SESSIONS, 9, TPM_CC_PCR_EXTEND),
+        Err(Errno::Einval)
+    );
     let too_big = u32::try_from(TPM_MAX_CMD_SIZE.saturating_add(1)).unwrap_or(u32::MAX);
-    assert_eq!(TpmRspHeader::new(TPM_ST_NO_SESSIONS, too_big, 0), Err(Errno::Einval));
+    assert_eq!(
+        TpmRspHeader::new(TPM_ST_NO_SESSIONS, too_big, 0),
+        Err(Errno::Einval)
+    );
     Ok(())
 }
 

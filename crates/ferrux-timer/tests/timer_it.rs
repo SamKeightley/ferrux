@@ -57,7 +57,9 @@ fn clock_domains_track_ticks_and_deadlines_independently() -> Result<(), Errno> 
     let fired = wheel.fire_due(ClockId::Boottime, LogicalTick(600), &mut out)?;
     assert_eq!(fired, 1);
     assert_eq!(
-        out.first().and_then(Option::as_ref).map(|f| (f.clock, f.tag)),
+        out.first()
+            .and_then(Option::as_ref)
+            .map(|f| (f.clock, f.tag)),
         Some((ClockId::Boottime, 600))
     );
     assert_eq!(wheel.clock_tick(ClockId::Boottime), LogicalTick(600));
@@ -85,7 +87,14 @@ fn monotonic_clocks_reject_backward_ticks_realtime_allows() -> Result<(), Errno>
     let mut out: [Option<FiredTimer>; 4] = [None; 4];
 
     for clock in ClockId::ALL {
-        let _ = wheel.arm(clock, Pid(2), LogicalTick(1000), 0, 0, u64::from(clock.to_raw()))?;
+        let _ = wheel.arm(
+            clock,
+            Pid(2),
+            LogicalTick(1000),
+            0,
+            0,
+            u64::from(clock.to_raw()),
+        )?;
         assert_eq!(wheel.fire_due(clock, LogicalTick(500), &mut out), Ok(0));
         assert_eq!(wheel.clock_tick(clock), LogicalTick(500));
 
@@ -134,23 +143,38 @@ fn fire_due_partial_output_drains_in_canonical_order() -> Result<(), Errno> {
         wheel.fire_due(ClockId::Monotonic, LogicalTick(50), &mut batch),
         Ok(2)
     );
-    assert_eq!(batch.first().and_then(Option::as_ref).map(|f| f.tag), Some(30));
-    assert_eq!(batch.get(1).and_then(Option::as_ref).map(|f| f.tag), Some(20));
+    assert_eq!(
+        batch.first().and_then(Option::as_ref).map(|f| f.tag),
+        Some(30)
+    );
+    assert_eq!(
+        batch.get(1).and_then(Option::as_ref).map(|f| f.tag),
+        Some(20)
+    );
 
     batch = [None; 2];
     assert_eq!(
         wheel.fire_due(ClockId::Monotonic, LogicalTick(50), &mut batch),
         Ok(2)
     );
-    assert_eq!(batch.first().and_then(Option::as_ref).map(|f| f.tag), Some(40));
-    assert_eq!(batch.get(1).and_then(Option::as_ref).map(|f| f.tag), Some(50));
+    assert_eq!(
+        batch.first().and_then(Option::as_ref).map(|f| f.tag),
+        Some(40)
+    );
+    assert_eq!(
+        batch.get(1).and_then(Option::as_ref).map(|f| f.tag),
+        Some(50)
+    );
 
     batch = [None; 2];
     assert_eq!(
         wheel.fire_due(ClockId::Monotonic, LogicalTick(50), &mut batch),
         Ok(1)
     );
-    assert_eq!(batch.first().and_then(Option::as_ref).map(|f| f.tag), Some(10));
+    assert_eq!(
+        batch.first().and_then(Option::as_ref).map(|f| f.tag),
+        Some(10)
+    );
     assert!(batch.get(1).and_then(Option::as_ref).is_none());
 
     assert_eq!(wheel.len(), 1);
@@ -165,12 +189,29 @@ fn fire_due_partial_output_drains_in_canonical_order() -> Result<(), Errno> {
 #[test]
 fn arm_after_zero_delay_and_overflow_bounds() -> Result<(), Errno> {
     let mut wheel = TimerWheel::new();
-    let h_zero = wheel.arm_after(ClockId::Monotonic, Pid(5), LogicalTick(40), 0, 0, SIGALRM_NUM)?;
-    assert_eq!(wheel.next_deadline(ClockId::Monotonic), Some(LogicalTick(40)));
+    let h_zero = wheel.arm_after(
+        ClockId::Monotonic,
+        Pid(5),
+        LogicalTick(40),
+        0,
+        0,
+        SIGALRM_NUM,
+    )?;
+    assert_eq!(
+        wheel.next_deadline(ClockId::Monotonic),
+        Some(LogicalTick(40))
+    );
 
     let hash_before = wheel.hash_state();
     assert_eq!(
-        wheel.arm_after(ClockId::Monotonic, Pid(5), LogicalTick(1), u64::MAX, 0, SIGALRM_NUM),
+        wheel.arm_after(
+            ClockId::Monotonic,
+            Pid(5),
+            LogicalTick(1),
+            u64::MAX,
+            0,
+            SIGALRM_NUM
+        ),
         Err(Errno::Eoverflow)
     );
     assert_eq!(wheel.hash_state(), hash_before);
@@ -184,11 +225,20 @@ fn arm_after_zero_delay_and_overflow_bounds() -> Result<(), Errno> {
         0,
         SIGALRM_NUM,
     )?;
-    assert_eq!(wheel.get(h_max).map(|e| e.deadline), Some(LogicalTick(u64::MAX)));
+    assert_eq!(
+        wheel.get(h_max).map(|e| e.deadline),
+        Some(LogicalTick(u64::MAX))
+    );
 
     let mut out: [Option<FiredTimer>; 2] = [None; 2];
-    assert_eq!(wheel.fire_due(ClockId::Monotonic, LogicalTick(40), &mut out), Ok(1));
-    assert_eq!(out.first().and_then(Option::as_ref).map(|f| f.id), Some(h_zero));
+    assert_eq!(
+        wheel.fire_due(ClockId::Monotonic, LogicalTick(40), &mut out),
+        Ok(1)
+    );
+    assert_eq!(
+        out.first().and_then(Option::as_ref).map(|f| f.id),
+        Some(h_zero)
+    );
     assert_eq!(wheel.get(h_zero), None);
     assert_eq!(wheel.cancel(h_zero), Err(Errno::Enoent));
     assert_eq!(wheel.verify_invariants(), Ok(()));
@@ -198,7 +248,14 @@ fn arm_after_zero_delay_and_overflow_bounds() -> Result<(), Errno> {
 #[test]
 fn periodic_reload_catchup_overflow_and_rearm() -> Result<(), Errno> {
     let mut wheel = TimerWheel::new();
-    let id = wheel.arm(ClockId::MonotonicRaw, Pid(9), LogicalTick(100), 25, SIGALRM_NUM, 77)?;
+    let id = wheel.arm(
+        ClockId::MonotonicRaw,
+        Pid(9),
+        LogicalTick(100),
+        25,
+        SIGALRM_NUM,
+        77,
+    )?;
 
     let mut out: [Option<FiredTimer>; 4] = [None; 4];
     // Exact hit reloads to deadline + interval (125).
@@ -227,7 +284,14 @@ fn periodic_reload_catchup_overflow_and_rearm() -> Result<(), Errno> {
 
     // Cancel and re-arm reuses slot with new generation; old handle stays stale.
     let _ = wheel.cancel(id)?;
-    let rearmed = wheel.arm(ClockId::MonotonicRaw, Pid(9), LogicalTick(300), 50, SIGALRM_NUM, 88)?;
+    let rearmed = wheel.arm(
+        ClockId::MonotonicRaw,
+        Pid(9),
+        LogicalTick(300),
+        50,
+        SIGALRM_NUM,
+        88,
+    )?;
     assert_eq!(id.index(), rearmed.index());
     assert_ne!(id.generation(), rearmed.generation());
     assert_eq!(wheel.get(id), None);
@@ -281,13 +345,23 @@ fn itimer_coexistence_overflow_and_full_wheel_replace() -> Result<(), Errno> {
         Err(Errno::Eoverflow)
     );
     assert_eq!(wheel.len(), 3);
-    assert_eq!(wheel.next_deadline(ClockId::Realtime), Some(LogicalTick(110)));
+    assert_eq!(
+        wheel.next_deadline(ClockId::Realtime),
+        Some(LogicalTick(110))
+    );
 
     // Fill remaining capacity to MAX_TIMERS.
     let remaining = MAX_TIMERS.saturating_sub(wheel.len());
     for i in 0..remaining {
         let tag = u64::try_from(i).unwrap_or(0);
-        let _ = wheel.arm(ClockId::ThreadCputimeId, Pid(99), LogicalTick(500), 0, 0, tag)?;
+        let _ = wheel.arm(
+            ClockId::ThreadCputimeId,
+            Pid(99),
+            LogicalTick(500),
+            0,
+            0,
+            tag,
+        )?;
     }
     assert_eq!(wheel.len(), MAX_TIMERS);
 
@@ -304,11 +378,13 @@ fn itimer_coexistence_overflow_and_full_wheel_replace() -> Result<(), Errno> {
     assert!(new_real.is_some());
     assert_eq!(old_real.map(|e| e.deadline), Some(LogicalTick(110)));
     assert_eq!(wheel.len(), MAX_TIMERS);
-    assert_eq!(wheel.next_deadline(ClockId::Realtime), Some(LogicalTick(520)));
+    assert_eq!(
+        wheel.next_deadline(ClockId::Realtime),
+        Some(LogicalTick(520))
+    );
 
     // Disarming removes only the targeted itimer.
-    let (disarmed, removed) =
-        wheel.set_itimer(owner, ItimerWhich::Real, LogicalTick(20), 0, 0)?;
+    let (disarmed, removed) = wheel.set_itimer(owner, ItimerWhich::Real, LogicalTick(20), 0, 0)?;
     assert!(disarmed.is_none());
     assert_eq!(removed.map(|e| e.signal_num), Some(SIGALRM_NUM));
     assert_eq!(wheel.len(), MAX_TIMERS.saturating_sub(1));
@@ -320,8 +396,22 @@ fn itimer_coexistence_overflow_and_full_wheel_replace() -> Result<(), Errno> {
 fn cancel_for_pid_isolation_and_deterministic_hash_replay() -> Result<(), Errno> {
     let run = |extra_tag: u64| -> Result<u64, Errno> {
         let mut wheel = TimerWheel::new();
-        let _ = wheel.arm(ClockId::Monotonic, Pid(1), LogicalTick(100), 20, SIGALRM_NUM, 1)?;
-        let _ = wheel.arm(ClockId::Boottime, Pid(1), LogicalTick(120), 0, SIGALRM_NUM, 2)?;
+        let _ = wheel.arm(
+            ClockId::Monotonic,
+            Pid(1),
+            LogicalTick(100),
+            20,
+            SIGALRM_NUM,
+            1,
+        )?;
+        let _ = wheel.arm(
+            ClockId::Boottime,
+            Pid(1),
+            LogicalTick(120),
+            0,
+            SIGALRM_NUM,
+            2,
+        )?;
         let _ = wheel.arm(
             ClockId::Realtime,
             Pid(2),
@@ -338,7 +428,10 @@ fn cancel_for_pid_isolation_and_deterministic_hash_replay() -> Result<(), Errno>
 
         let pre_fire_hash = wheel.hash_state();
         let mut out: [Option<FiredTimer>; 4] = [None; 4];
-        assert_eq!(wheel.fire_due(ClockId::Realtime, LogicalTick(150), &mut out), Ok(1));
+        assert_eq!(
+            wheel.fire_due(ClockId::Realtime, LogicalTick(150), &mut out),
+            Ok(1)
+        );
         assert_eq!(wheel.verify_invariants(), Ok(()));
         assert_ne!(wheel.hash_state(), pre_fire_hash);
         Ok(pre_fire_hash)

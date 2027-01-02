@@ -34,12 +34,7 @@ impl TaskLifecycleObserver for RecordingObserver {
         self.switches.push((prev, next, reason));
     }
 
-    fn on_wakeup_preempt(
-        &mut self,
-        woken: Pid,
-        preempted: Pid,
-        reason: WakeupPreemptReason,
-    ) {
+    fn on_wakeup_preempt(&mut self, woken: Pid, preempted: Pid, reason: WakeupPreemptReason) {
         self.preempts.push((woken, preempted, reason));
     }
 }
@@ -276,7 +271,10 @@ fn trait_surface_and_hash_determinism() -> Result<(), Errno> {
         assert_eq!(ops.task_nice(p1)?, -5);
         assert_eq!(ops.task_nice(p2)?, 5);
         assert_eq!(ops.task_weight(p1)?, nice_to_weight(-5));
-        assert_eq!(ops.total_runnable_weight(), nice_to_weight(-5) + nice_to_weight(5));
+        assert_eq!(
+            ops.total_runnable_weight(),
+            nice_to_weight(-5) + nice_to_weight(5)
+        );
         let _ = ops.schedule_eevdf();
         ops.verify_runqueue_invariants()?;
         let _ = ops.account_weighted_and_reschedule(50_000);

@@ -141,16 +141,25 @@ fn edge_triggered_rising_bits_truncation_and_ctl_mod_reset() -> Result<(), Errno
     let mut ep = EpollInstance::new();
     let et_in_out = EpollFlags::EPOLLIN | EpollFlags::EPOLLOUT | EpollFlags::EPOLLET;
     ep.ctl_add(Fd(1), EpollEvent::new(et_in_out, 1))?;
-    ep.ctl_add(Fd(2), EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLET, 2))?;
+    ep.ctl_add(
+        Fd(2),
+        EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLET, 2),
+    )?;
 
     // Output buffer of length 1 preserves Fd(2)'s pending edge.
     let mut one = [EpollEvent::empty(); 1];
     assert_eq!(ep.poll_ready(|_| EpollFlags::EPOLLIN, &mut one), 1);
-    assert_eq!(one.first().copied(), Some(EpollEvent::new(EpollFlags::EPOLLIN, 1)));
+    assert_eq!(
+        one.first().copied(),
+        Some(EpollEvent::new(EpollFlags::EPOLLIN, 1))
+    );
 
     // Next poll delivers Fd(2); Fd(1) stays suppressed (1 -> 1).
     assert_eq!(ep.poll_ready(|_| EpollFlags::EPOLLIN, &mut one), 1);
-    assert_eq!(one.first().copied(), Some(EpollEvent::new(EpollFlags::EPOLLIN, 2)));
+    assert_eq!(
+        one.first().copied(),
+        Some(EpollEvent::new(EpollFlags::EPOLLIN, 2))
+    );
 
     // Steady ready state produces nothing.
     let mut two = [EpollEvent::empty(); 2];
@@ -172,7 +181,10 @@ fn edge_triggered_rising_bits_truncation_and_ctl_mod_reset() -> Result<(), Errno
     );
     assert_eq!(
         two.first().copied(),
-        Some(EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLOUT, 1))
+        Some(EpollEvent::new(
+            EpollFlags::EPOLLIN | EpollFlags::EPOLLOUT,
+            1
+        ))
     );
 
     // `ctl_mod` resets edge state so currently-ready Fd(2) reports again.
@@ -298,9 +310,29 @@ fn hash_state_order_independence() -> Result<(), Errno> {
     assert_eq!(hash_instance(&a), hash_instance(&b));
 
     let mut out = [EpollEvent::empty(); 4];
-    assert_eq!(a.poll_ready(|fd| if fd == Fd(2) { EpollFlags::EPOLLIN } else { EpollFlags::empty() }, &mut out), 1);
+    assert_eq!(
+        a.poll_ready(
+            |fd| if fd == Fd(2) {
+                EpollFlags::EPOLLIN
+            } else {
+                EpollFlags::empty()
+            },
+            &mut out
+        ),
+        1
+    );
     assert_ne!(hash_instance(&a), hash_instance(&b));
-    assert_eq!(b.poll_ready(|fd| if fd == Fd(2) { EpollFlags::EPOLLIN } else { EpollFlags::empty() }, &mut out), 1);
+    assert_eq!(
+        b.poll_ready(
+            |fd| if fd == Fd(2) {
+                EpollFlags::EPOLLIN
+            } else {
+                EpollFlags::empty()
+            },
+            &mut out
+        ),
+        1
+    );
     assert_eq!(hash_instance(&a), hash_instance(&b));
     Ok(())
 }

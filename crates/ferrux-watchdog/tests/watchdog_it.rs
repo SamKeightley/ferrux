@@ -32,7 +32,10 @@ fn double_open_and_invalid_timeouts_fail_explicitly() {
     assert_eq!(wdt.open(LogicalTick(100)), Err(Errno::Ebusy));
 
     assert_eq!(wdt.set_timeout(500, LogicalTick(100)), Err(Errno::Einval));
-    assert_eq!(wdt.set_timeout(70_000, LogicalTick(100)), Err(Errno::Einval));
+    assert_eq!(
+        wdt.set_timeout(70_000, LogicalTick(100)),
+        Err(Errno::Einval)
+    );
     assert_eq!(wdt.set_timeout(20_000, LogicalTick(100)), Ok(()));
     assert_ne!(wdt.status_flags() & WDIOF_SETTIMEOUT, 0);
 
@@ -97,10 +100,7 @@ fn magic_close_stops_timer_while_unexpected_close_keeps_running() {
     assert!(wdt.magic_close_armed());
     assert_eq!(wdt.close(), Ok(true));
     assert!(!wdt.is_running());
-    assert_eq!(
-        wdt.advance_time(LogicalTick(50_000)),
-        WatchdogEvent::Clear
-    );
+    assert_eq!(wdt.advance_time(LogicalTick(50_000)), WatchdogEvent::Clear);
     assert_eq!(wdt.verify_invariants(), Ok(()));
 }
 

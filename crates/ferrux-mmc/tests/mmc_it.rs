@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
 use ferrux_mmc::{
-    CMD_ALL_SEND_CID, CMD_GO_IDLE_STATE, CMD_READ_SINGLE_BLOCK, CMD_SELECT_CARD,
-    CMD_SEND_IF_COND, CMD_SEND_RELATIVE_ADDR, CMD_WRITE_SINGLE_BLOCK, CardState, MMC_CMD_LEN,
-    MmcCard, MmcCommand, crc7,
+    CMD_ALL_SEND_CID, CMD_GO_IDLE_STATE, CMD_READ_SINGLE_BLOCK, CMD_SELECT_CARD, CMD_SEND_IF_COND,
+    CMD_SEND_RELATIVE_ADDR, CMD_WRITE_SINGLE_BLOCK, CardState, MMC_CMD_LEN, MmcCard, MmcCommand,
+    crc7,
 };
 use ferrux_types::Errno;
 

@@ -234,7 +234,9 @@ impl<const N: usize> FixedBytes<N> {
             }
             pos = pos.saturating_add(1);
         }
-        let end = pos.checked_add(existing.len()).ok_or(TmpfsError::Enametoolong)?;
+        let end = pos
+            .checked_add(existing.len())
+            .ok_or(TmpfsError::Enametoolong)?;
         if let Some(dst) = next.get_mut(pos..end) {
             dst.copy_from_slice(existing);
         } else {
@@ -566,7 +568,10 @@ impl<
             self.tick,
             Some(loc.parent),
         );
-        let dir_id = self.inodes.insert(dir_inode).map_err(|_| TmpfsError::Enfile)?;
+        let dir_id = self
+            .inodes
+            .insert(dir_inode)
+            .map_err(|_| TmpfsError::Enfile)?;
         if let Err(err) = self.insert_entry(loc.parent, loc.name, dir_id) {
             let _ = self.inodes.remove(dir_id);
             return Err(err);
@@ -632,11 +637,13 @@ impl<
 
         let start_blk = offset.checked_div(BLOCK_SIZE).ok_or(TmpfsError::Einval)?;
         let last_byte = end.checked_sub(1).ok_or(TmpfsError::Einval)?;
-        let end_blk = last_byte.checked_div(BLOCK_SIZE).ok_or(TmpfsError::Einval)?;
+        let end_blk = last_byte
+            .checked_div(BLOCK_SIZE)
+            .ok_or(TmpfsError::Einval)?;
 
         // Allocate missing blocks upfront so ENOSPC leaves existing state intact.
-        let mut newly_allocated: [Option<(usize, GenId<DataBlock<BLOCK_SIZE>>)>; MAX_DIRECT_BLOCKS] =
-            [None; MAX_DIRECT_BLOCKS];
+        let mut newly_allocated: [Option<(usize, GenId<DataBlock<BLOCK_SIZE>>)>;
+            MAX_DIRECT_BLOCKS] = [None; MAX_DIRECT_BLOCKS];
         let mut alloc_count = 0usize;
         for blk_idx in start_blk..=end_blk {
             let already_present = self
@@ -960,12 +967,8 @@ impl<
             return Ok(());
         }
 
-        let old_is_dir = self
-            .inodes
-            .get(old_target)
-            .ok_or(TmpfsError::Enoent)?
-            .kind
-            == FileKind::Directory;
+        let old_is_dir =
+            self.inodes.get(old_target).ok_or(TmpfsError::Enoent)?.kind == FileKind::Directory;
         if old_is_dir && self.is_ancestor_or_self(old_target, new_loc.parent) {
             return Err(TmpfsError::Einval);
         }
@@ -978,12 +981,8 @@ impl<
             if old_target == new_target {
                 return Ok(());
             }
-            let new_is_dir = self
-                .inodes
-                .get(new_target)
-                .ok_or(TmpfsError::Enoent)?
-                .kind
-                == FileKind::Directory;
+            let new_is_dir =
+                self.inodes.get(new_target).ok_or(TmpfsError::Enoent)?.kind == FileKind::Directory;
             if new_is_dir && !old_is_dir {
                 return Err(TmpfsError::Eisdir);
             }
@@ -1060,17 +1059,25 @@ impl<
 
     /// VFS adapter: reads up to `max_len.min(256)` bytes starting at `offset`,
     /// matching the return layout of `ferrux_vfs::VfsState::sys_read`.
-    pub fn vfs_read(&self, path: &str, offset: usize, max_len: usize) -> Result<([u8; 256], usize), Errno> {
+    pub fn vfs_read(
+        &self,
+        path: &str,
+        offset: usize,
+        max_len: usize,
+    ) -> Result<([u8; 256], usize), Errno> {
         let capped = max_len.min(256);
         let mut out = [0u8; 256];
         let dst = out.get_mut(..capped).ok_or(Errno::Einval)?;
-        let n = self.read(path, offset, dst).map_err(TmpfsError::into_errno)?;
+        let n = self
+            .read(path, offset, dst)
+            .map_err(TmpfsError::into_errno)?;
         Ok((out, n))
     }
 
     /// VFS adapter: writes `src` starting at `offset` into the regular file at `path`.
     pub fn vfs_write(&mut self, path: &str, offset: usize, src: &[u8]) -> Result<usize, Errno> {
-        self.write(path, offset, src).map_err(TmpfsError::into_errno)
+        self.write(path, offset, src)
+            .map_err(TmpfsError::into_errno)
     }
 
     /// Exports a `tmpfs` directory or regular file (bounded by `ferrux_vfs::MAX_FILE_BYTES`)
@@ -1091,7 +1098,9 @@ impl<
                 }
                 let mut buf = [0u8; VFS_MAX_FILE_BYTES];
                 let dst = buf.get_mut(..size).ok_or(Errno::Enospc)?;
-                let n = self.read(src_path, 0, dst).map_err(TmpfsError::into_errno)?;
+                let n = self
+                    .read(src_path, 0, dst)
+                    .map_err(TmpfsError::into_errno)?;
                 let content = buf.get(..n).ok_or(Errno::Eio)?;
                 vfs.create_static_file(vfs_path, content)
             }
@@ -1240,7 +1249,11 @@ impl<
                 continue;
             }
             if name == b".." {
-                cur = self.inodes.get(cur).and_then(|i| i.parent).unwrap_or(self.root);
+                cur = self
+                    .inodes
+                    .get(cur)
+                    .and_then(|i| i.parent)
+                    .unwrap_or(self.root);
                 continue;
             }
             self.ensure_dir(cur)?;
@@ -1323,10 +1336,12 @@ mod tests {
     fn vfs_stat_and_lstat_map_file_kinds_and_modes() -> Result<(), Errno> {
         let mut fs: Tmpfs<16, 32, 16, 64> = Tmpfs::new().map_err(TmpfsError::into_errno)?;
         fs.mkdir("/run", 0o755).map_err(TmpfsError::into_errno)?;
-        fs.create("/run/pid", 0o640).map_err(TmpfsError::into_errno)?;
+        fs.create("/run/pid", 0o640)
+            .map_err(TmpfsError::into_errno)?;
         let written = fs.vfs_write("/run/pid", 0, b"1234\n")?;
         assert_eq!(written, 5);
-        fs.symlink("/run/pid", "/run/current").map_err(TmpfsError::into_errno)?;
+        fs.symlink("/run/pid", "/run/current")
+            .map_err(TmpfsError::into_errno)?;
 
         let dir_st = fs.vfs_stat("/run")?;
         assert_eq!(dir_st.mode, S_IFDIR | 0o755);
@@ -1370,7 +1385,8 @@ mod tests {
     fn export_inode_to_vfs_copies_dir_and_regular_file() -> Result<(), Errno> {
         let mut fs: Tmpfs<8, 16, 16, 64> = Tmpfs::new().map_err(TmpfsError::into_errno)?;
         fs.mkdir("/etc", 0o755).map_err(TmpfsError::into_errno)?;
-        fs.create("/etc/note", 0o644).map_err(TmpfsError::into_errno)?;
+        fs.create("/etc/note", 0o644)
+            .map_err(TmpfsError::into_errno)?;
         fs.vfs_write("/etc/note", 0, b"tmpfs-adapter")?;
 
         let mut vfs = VfsState::new();

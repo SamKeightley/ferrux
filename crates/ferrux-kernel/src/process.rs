@@ -14,15 +14,12 @@
 
 use ferrux_abi::ProtFlags;
 use ferrux_elf::{
-    AuxvBuilder, AuxvContext, ET_DYN, ET_EXEC, Elf64Image, ElfArch, LoadSegment,
-    MAX_LOAD_SEGMENTS,
+    AuxvBuilder, AuxvContext, ET_DYN, ET_EXEC, Elf64Image, ElfArch, LoadSegment, MAX_LOAD_SEGMENTS,
 };
 use ferrux_ipc::Pipe;
 use ferrux_sched::MAX_TASKS;
 use ferrux_signal::SigSet;
-use ferrux_types::{
-    DeterministicHasher, Errno, Fd, GenId, Gid, PAGE_SIZE, Pid, Uid, VirtAddr,
-};
+use ferrux_types::{DeterministicHasher, Errno, Fd, GenId, Gid, PAGE_SIZE, Pid, Uid, VirtAddr};
 
 /// Default top of the user stack (`x86_64` canonical high user address, page-aligned).
 pub const DEFAULT_USER_STACK_TOP: u64 = 0x0000_7fff_f000;
@@ -509,10 +506,7 @@ impl ProcessStateTable {
     /// Looks up the [`ProcessState`] for `pid`.
     #[must_use]
     pub fn get(&self, pid: Pid) -> Option<&ProcessState> {
-        self.slots
-            .iter()
-            .flatten()
-            .find(|state| state.pid == pid)
+        self.slots.iter().flatten().find(|state| state.pid == pid)
     }
 
     /// Mutably looks up the [`ProcessState`] for `pid`.
@@ -561,7 +555,14 @@ pub fn build_exec_image_state(
     envp: &[&[u8]],
     uid: Uid,
     gid: Gid,
-) -> Result<(ExecImageState, [Option<VmaDescriptor>; MAX_VMA_DESCRIPTORS], VirtAddr), Errno> {
+) -> Result<
+    (
+        ExecImageState,
+        [Option<VmaDescriptor>; MAX_VMA_DESCRIPTORS],
+        VirtAddr,
+    ),
+    Errno,
+> {
     if path.is_empty() {
         return Err(Errno::Einval);
     }
@@ -670,12 +671,7 @@ pub fn build_exec_image_state(
     }
 
     let str_area_size = u64::try_from(string_bytes).map_err(|_| Errno::E2big)?;
-    let execfn_addr = VirtAddr(
-        stack_top
-            .0
-            .checked_sub(str_area_size)
-            .ok_or(Errno::E2big)?,
-    );
+    let execfn_addr = VirtAddr(stack_top.0.checked_sub(str_area_size).ok_or(Errno::E2big)?);
     let random_addr = VirtAddr(execfn_addr.0.checked_sub(16).ok_or(Errno::E2big)?);
 
     let auxv = image.build_auxv(&AuxvContext {

@@ -786,9 +786,12 @@ impl<const SQ: usize, const CQ: usize> AioRing<SQ, CQ> {
             let idx = Self::sq_index(self.sq_head.wrapping_add(off_u32));
             if let Some(sqe) = self.sq_entries.get(idx) {
                 h.write_bytes(&[sqe.opcode, sqe.flags]);
-                h.write_u32(sqe.fd.to_ne_bytes().iter().fold(0u32, |acc, &b| {
-                    acc.wrapping_shl(8) | u32::from(b)
-                }));
+                h.write_u32(
+                    sqe.fd
+                        .to_ne_bytes()
+                        .iter()
+                        .fold(0u32, |acc, &b| acc.wrapping_shl(8) | u32::from(b)),
+                );
                 h.write_u64(sqe.off);
                 h.write_u64(sqe.addr);
                 h.write_u32(sqe.len);

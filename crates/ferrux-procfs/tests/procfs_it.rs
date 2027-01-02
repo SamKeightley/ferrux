@@ -210,7 +210,14 @@ fn capacity_limits_and_map_validation() {
         }
     }
     assert_eq!(procfs.map_count(), MAX_MAPS);
-    if let Ok(extra) = MapEntry::new(VirtAddr(0x9000_0000), VirtAddr(0x9000_1000), ro, true, 0, "") {
+    if let Ok(extra) = MapEntry::new(
+        VirtAddr(0x9000_0000),
+        VirtAddr(0x9000_1000),
+        ro,
+        true,
+        0,
+        "",
+    ) {
         assert_eq!(procfs.add_map(extra), Err(Errno::Enospc));
     }
 

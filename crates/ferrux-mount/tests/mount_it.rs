@@ -10,7 +10,11 @@ fn longest_prefix_resolution_respects_boundaries() {
     let root = tbl.mount(FsId(1), "/", MountFlags::EMPTY).unwrap();
     let mnt = tbl.mount(FsId(2), "/mnt", MountFlags::EMPTY).unwrap();
     let data = tbl
-        .mount(FsId(3), "/mnt/data/", MountFlags::from_raw(MS_NOEXEC).unwrap())
+        .mount(
+            FsId(3),
+            "/mnt/data/",
+            MountFlags::from_raw(MS_NOEXEC).unwrap(),
+        )
         .unwrap();
 
     assert_eq!(tbl.resolve("/"), Ok((root, "")));
@@ -101,7 +105,10 @@ fn umount_enforces_ebusy_and_supports_mnt_detach() {
     // MNT_DETACH on /mnt hides both /mnt and /mnt/sub immediately; /mnt is
     // reclaimed now, while /mnt/sub remains until its last ref is released.
     assert_eq!(tbl.umount("/mnt", MNT_DETACH), Ok(()));
-    assert_eq!(tbl.resolve("/mnt/sub/file").unwrap().0, tbl.resolve("/").unwrap().0);
+    assert_eq!(
+        tbl.resolve("/mnt/sub/file").unwrap().0,
+        tbl.resolve("/").unwrap().0
+    );
     assert_eq!(tbl.acquire_ref(mnt), Err(Errno::Enoent));
     assert_eq!(tbl.len(), 2);
 
@@ -119,16 +126,25 @@ fn capacity_limit_and_deterministic_hash_state() {
     a.mount(FsId(1), "/", MountFlags::EMPTY).unwrap();
     a.mount(FsId(2), "/tmp", MountFlags::from_raw(MS_NOEXEC).unwrap())
         .unwrap();
-    assert_eq!(a.mount(FsId(3), "/var", MountFlags::EMPTY), Err(Errno::Enomem));
+    assert_eq!(
+        a.mount(FsId(3), "/var", MountFlags::EMPTY),
+        Err(Errno::Enomem)
+    );
     // Duplicate mountpoint rejected with EBUSY.
-    assert_eq!(a.mount(FsId(3), "/tmp", MountFlags::EMPTY), Err(Errno::Ebusy));
+    assert_eq!(
+        a.mount(FsId(3), "/tmp", MountFlags::EMPTY),
+        Err(Errno::Ebusy)
+    );
 
     b.mount(FsId(1), "/", MountFlags::EMPTY).unwrap();
     b.mount(FsId(2), "/tmp", MountFlags::from_raw(MS_NOEXEC).unwrap())
         .unwrap();
     assert_eq!(a.hash_state(), b.hash_state());
 
-    b.remount("/tmp", MountFlags::from_raw(MS_REMOUNT | MS_RDONLY).unwrap())
-        .unwrap();
+    b.remount(
+        "/tmp",
+        MountFlags::from_raw(MS_REMOUNT | MS_RDONLY).unwrap(),
+    )
+    .unwrap();
     assert_ne!(a.hash_state(), b.hash_state());
 }

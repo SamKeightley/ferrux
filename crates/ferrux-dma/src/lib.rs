@@ -144,7 +144,10 @@ impl<const N: usize> SgList<N> {
 
     /// Iterates over live segments in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = &SgEntry> {
-        self.entries.iter().take(self.len).filter_map(Option::as_ref)
+        self.entries
+            .iter()
+            .take(self.len)
+            .filter_map(Option::as_ref)
     }
 
     /// Appends a segment `[iova, iova + len)`, coalescing with the previous
@@ -235,7 +238,10 @@ impl<const MAX_ALLOCS: usize, const MAX_FREE: usize> DmaPool<MAX_ALLOCS, MAX_FRE
         }
         let mut free = [const { None }; MAX_FREE];
         if let Some(first) = free.get_mut(0) {
-            *first = Some(FreeRange { start: base, len: size });
+            *first = Some(FreeRange {
+                start: base,
+                len: size,
+            });
         }
         Ok(Self {
             base,
@@ -277,7 +283,12 @@ impl<const MAX_ALLOCS: usize, const MAX_FREE: usize> DmaPool<MAX_ALLOCS, MAX_FRE
     }
 
     /// Allocates and maps an aligned IOVA range of `len` bytes.
-    pub fn map(&mut self, len: u64, align: u64, dir: DmaDir) -> Result<(DmaHandle, DmaMapping), Errno> {
+    pub fn map(
+        &mut self,
+        len: u64,
+        align: u64,
+        dir: DmaDir,
+    ) -> Result<(DmaHandle, DmaMapping), Errno> {
         if len == 0 || !align.is_power_of_two() {
             return Err(Errno::Einval);
         }
@@ -533,9 +544,7 @@ impl<const MAX_ALLOCS: usize, const MAX_FREE: usize> DmaPool<MAX_ALLOCS, MAX_FRE
                 return Err("free ranges overlap or are uncoalesced");
             }
             prev_end = Some(r_end);
-            total_free = total_free
-                .checked_add(r.len)
-                .ok_or("free total overflow")?;
+            total_free = total_free.checked_add(r.len).ok_or("free total overflow")?;
         }
 
         let mut total_mapped = 0u64;

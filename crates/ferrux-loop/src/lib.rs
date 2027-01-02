@@ -171,7 +171,12 @@ impl<const MAX_DEVS: usize> LoopTable<MAX_DEVS> {
     }
 
     /// Implements `LOOP_SET_FD`: attaches `backing` with byte length `backing_len` to `dev`.
-    pub fn set_fd(&mut self, dev: usize, backing: BackingId, backing_len: u64) -> Result<(), Errno> {
+    pub fn set_fd(
+        &mut self,
+        dev: usize,
+        backing: BackingId,
+        backing_len: u64,
+    ) -> Result<(), Errno> {
         let slot = self.devices.get_mut(dev).ok_or(Errno::Enxio)?;
         if slot.is_attached() {
             return Err(Errno::Ebusy);
@@ -255,7 +260,10 @@ impl<const MAX_DEVS: usize> LoopTable<MAX_DEVS> {
             return Err(Errno::Einval);
         }
         if info.sizelimit > 0 {
-            let end = info.offset.checked_add(info.sizelimit).ok_or(Errno::Einval)?;
+            let end = info
+                .offset
+                .checked_add(info.sizelimit)
+                .ok_or(Errno::Einval)?;
             if end > slot.backing_len {
                 return Err(Errno::Einval);
             }

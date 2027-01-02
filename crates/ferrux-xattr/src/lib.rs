@@ -462,13 +462,11 @@ impl<
                 let candidate_key = (entry.inode, entry.name_bytes());
                 let after_last = match last_key {
                     None => true,
-                    Some((prev_ino, prev_name)) => {
-                        match candidate_key.0.cmp(&prev_ino) {
-                            Ordering::Greater => true,
-                            Ordering::Equal => candidate_key.1.cmp(prev_name) == Ordering::Greater,
-                            Ordering::Less => false,
-                        }
-                    }
+                    Some((prev_ino, prev_name)) => match candidate_key.0.cmp(&prev_ino) {
+                        Ordering::Greater => true,
+                        Ordering::Equal => candidate_key.1.cmp(prev_name) == Ordering::Greater,
+                        Ordering::Less => false,
+                    },
                 };
                 if !after_last {
                     continue;
@@ -477,9 +475,7 @@ impl<
                     None => true,
                     Some(best) => match candidate_key.0.cmp(&best.inode) {
                         Ordering::Less => true,
-                        Ordering::Equal => {
-                            candidate_key.1.cmp(best.name_bytes()) == Ordering::Less
-                        }
+                        Ordering::Equal => candidate_key.1.cmp(best.name_bytes()) == Ordering::Less,
                         Ordering::Greater => false,
                     },
                 };

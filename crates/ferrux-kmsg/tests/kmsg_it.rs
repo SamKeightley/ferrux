@@ -17,7 +17,10 @@ fn kmsg_format_and_small_buffer_handling() {
     let mut reader = KmsgReader::new();
     let mut tiny = [0u8; 4];
     // Buffer too small -> EINVAL without advancing reader cursor.
-    assert_eq!(ring.read_kmsg_line(&mut reader, &mut tiny), Err(Errno::Einval));
+    assert_eq!(
+        ring.read_kmsg_line(&mut reader, &mut tiny),
+        Err(Errno::Einval)
+    );
     assert_eq!(reader.next_seq(), 0);
 
     let mut buf = [0u8; 128];
@@ -93,9 +96,18 @@ fn log_level_filtering_and_console_level() {
     assert_eq!(ring.read_record(&mut reader), Ok(None));
 
     // SYSLOG_ACTION_CONSOLE_LEVEL rejects 0 and 8, accepts 1..=7.
-    assert_eq!(ring.syslog(SyslogAction::ConsoleLevel(0)), Err(Errno::Einval));
-    assert_eq!(ring.syslog(SyslogAction::ConsoleLevel(8)), Err(Errno::Einval));
-    assert_eq!(ring.syslog(SyslogAction::ConsoleLevel(4)), Ok(SyslogResult::Ok));
+    assert_eq!(
+        ring.syslog(SyslogAction::ConsoleLevel(0)),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        ring.syslog(SyslogAction::ConsoleLevel(8)),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        ring.syslog(SyslogAction::ConsoleLevel(4)),
+        Ok(SyslogResult::Ok)
+    );
     assert_eq!(ring.console_level(), 4);
     assert!(ring.is_console_visible(3));
     assert!(!ring.is_console_visible(4));
@@ -111,7 +123,10 @@ fn syslog_actions_and_deterministic_hash() {
         r1.syslog(SyslogAction::SizeBuffer),
         Ok(SyslogResult::Size(4 * KMSG_MAX_MSG_LEN))
     );
-    assert_eq!(r1.syslog(SyslogAction::SizeUnread), Ok(SyslogResult::Size(0)));
+    assert_eq!(
+        r1.syslog(SyslogAction::SizeUnread),
+        Ok(SyslogResult::Size(0))
+    );
 
     r1.printk(KMSG_FACILITY_KERN, 6, LogicalTick(1_000), b"one")
         .unwrap();
@@ -138,7 +153,10 @@ fn syslog_actions_and_deterministic_hash() {
 
     // CLEAR advances the syslog unread watermark without deleting /dev/kmsg records.
     assert_eq!(r1.syslog(SyslogAction::Clear), Ok(SyslogResult::Ok));
-    assert_eq!(r1.syslog(SyslogAction::SizeUnread), Ok(SyslogResult::Size(0)));
+    assert_eq!(
+        r1.syslog(SyslogAction::SizeUnread),
+        Ok(SyslogResult::Size(0))
+    );
     assert_eq!(
         r1.syslog(SyslogAction::ReadAll(&mut out)),
         Ok(SyslogResult::BytesRead(0))

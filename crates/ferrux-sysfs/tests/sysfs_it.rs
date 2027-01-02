@@ -1,6 +1,4 @@
-use ferrux_sysfs::{
-    DEFAULT_OSRELEASE, MAX_NET_DEVICES, SysDir, SysFile, SysNode, Sysfs,
-};
+use ferrux_sysfs::{DEFAULT_OSRELEASE, MAX_NET_DEVICES, SysDir, SysFile, SysNode, Sysfs};
 use ferrux_types::Errno;
 
 fn read_all_chunked(
@@ -33,7 +31,10 @@ fn read_all_chunked(
 fn standard_paths_lookup_and_prefixes() -> Result<(), Errno> {
     let sysfs = Sysfs::new();
 
-    assert_eq!(sysfs.lookup("kernel/ostype")?, SysNode::File(SysFile::KernelOstype));
+    assert_eq!(
+        sysfs.lookup("kernel/ostype")?,
+        SysNode::File(SysFile::KernelOstype)
+    );
     assert_eq!(
         sysfs.lookup("/sys/kernel/osrelease")?,
         SysNode::File(SysFile::KernelOsrelease)
@@ -56,7 +57,10 @@ fn standard_paths_lookup_and_prefixes() -> Result<(), Errno> {
     assert_eq!(sysfs.lookup("/sys")?, SysNode::Dir(SysDir::Root));
     assert_eq!(sysfs.lookup("/sys/")?, SysNode::Dir(SysDir::Root));
     assert_eq!(sysfs.lookup("class/net")?, SysNode::Dir(SysDir::ClassNet));
-    assert_eq!(sysfs.lookup("/sys/class/net/")?, SysNode::Dir(SysDir::ClassNet));
+    assert_eq!(
+        sysfs.lookup("/sys/class/net/")?,
+        SysNode::Dir(SysDir::ClassNet)
+    );
     assert_eq!(sysfs.lookup("block")?, SysNode::Dir(SysDir::Block));
     assert_eq!(sysfs.lookup("fs/cgroup")?, SysNode::Dir(SysDir::FsCgroup));
 
@@ -109,7 +113,10 @@ fn directory_listings_and_dynamic_entries() -> Result<(), Errno> {
     let mut buf = [0u8; 256];
 
     let n = sysfs.list_path("/", 0, &mut buf)?;
-    assert_eq!(buf.get(..n), Some(b"block\nclass\ndevices\nfs\nkernel\n".as_slice()));
+    assert_eq!(
+        buf.get(..n),
+        Some(b"block\nclass\ndevices\nfs\nkernel\n".as_slice())
+    );
 
     let n = sysfs.list_path("class/net", 0, &mut buf)?;
     assert_eq!(buf.get(..n), Some(b"lo\neth0\n".as_slice()));
@@ -154,12 +161,22 @@ fn offset_clamping_eof_and_small_buffers() -> Result<(), Errno> {
 
     // Offset at or beyond EOF clamps cleanly to Ok(0).
     let mut buf = [0u8; 16];
-    assert_eq!(sysfs.read_path("kernel/osrelease", expected_file_len, &mut buf)?, 0);
     assert_eq!(
-        sysfs.read_path("kernel/osrelease", expected_file_len.saturating_add(10), &mut buf)?,
+        sysfs.read_path("kernel/osrelease", expected_file_len, &mut buf)?,
         0
     );
-    assert_eq!(sysfs.read_path("kernel/osrelease", usize::MAX, &mut buf)?, 0);
+    assert_eq!(
+        sysfs.read_path(
+            "kernel/osrelease",
+            expected_file_len.saturating_add(10),
+            &mut buf
+        )?,
+        0
+    );
+    assert_eq!(
+        sysfs.read_path("kernel/osrelease", usize::MAX, &mut buf)?,
+        0
+    );
 
     // Empty caller buffer returns Ok(0).
     let mut empty = [];
@@ -188,9 +205,15 @@ fn unknown_path_and_type_mismatch_errors() {
     assert_eq!(sysfs.read_path("missing", 0, &mut buf), Err(Errno::Enoent));
     assert_eq!(sysfs.list_path("missing", 0, &mut buf), Err(Errno::Enoent));
 
-    assert_eq!(sysfs.read_path("class/net", 0, &mut buf), Err(Errno::Eisdir));
+    assert_eq!(
+        sysfs.read_path("class/net", 0, &mut buf),
+        Err(Errno::Eisdir)
+    );
     assert_eq!(sysfs.read_path("block", 0, &mut buf), Err(Errno::Eisdir));
-    assert_eq!(sysfs.read_path("fs/cgroup", 0, &mut buf), Err(Errno::Eisdir));
+    assert_eq!(
+        sysfs.read_path("fs/cgroup", 0, &mut buf),
+        Err(Errno::Eisdir)
+    );
     assert_eq!(
         sysfs.list_path("kernel/ostype", 0, &mut buf),
         Err(Errno::Enotdir)

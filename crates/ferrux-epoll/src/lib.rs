@@ -9,8 +9,8 @@ pub mod select;
 pub use select::*;
 
 pub use readiness::{
-    EpollNotification, ReadinessProvider, ReadinessSnapshot, ReadinessSource,
-    ReadinessSourceKind, eventfd_readiness, pipe_readiness, socket_readiness, tty_readiness,
+    EpollNotification, ReadinessProvider, ReadinessSnapshot, ReadinessSource, ReadinessSourceKind,
+    eventfd_readiness, pipe_readiness, socket_readiness, tty_readiness,
 };
 
 /// Maximum number of watched file descriptors per [`EpollInstance`].
@@ -646,12 +646,7 @@ impl EpollTable {
     ///
     /// If `out` fills up before all instances are visited, remaining instances keep
     /// their edge/one-shot state untouched so no edge is lost.
-    pub fn notify_fd(
-        &mut self,
-        fd: Fd,
-        ready: EpollFlags,
-        out: &mut [EpollNotification],
-    ) -> usize {
+    pub fn notify_fd(&mut self, fd: Fd, ready: EpollFlags, out: &mut [EpollNotification]) -> usize {
         if out.is_empty() {
             return 0;
         }
@@ -737,10 +732,7 @@ mod tests {
             ep.ctl_add(fd, EpollEvent::new(EpollFlags::EPOLLIN, u64::from(fd.0)))?;
         }
         assert_eq!(
-            ep.ctl_add(
-                Fd(999),
-                EpollEvent::new(EpollFlags::EPOLLIN, 999)
-            ),
+            ep.ctl_add(Fd(999), EpollEvent::new(EpollFlags::EPOLLIN, 999)),
             Err(Errno::Enospc)
         );
         ep.verify_invariants()?;
@@ -751,7 +743,10 @@ mod tests {
     fn level_triggered_fires_repeatedly_in_sorted_fd_order() -> Result<(), Errno> {
         let mut ep = EpollInstance::new();
         ep.ctl_add(Fd(10), EpollEvent::new(EpollFlags::EPOLLIN, 10))?;
-        ep.ctl_add(Fd(3), EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLOUT, 3))?;
+        ep.ctl_add(
+            Fd(3),
+            EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLOUT, 3),
+        )?;
         ep.ctl_add(Fd(7), EpollEvent::new(EpollFlags::EPOLLOUT, 7))?;
 
         let mut out = [EpollEvent::empty(); 4];
@@ -765,8 +760,14 @@ mod tests {
             &mut out,
         );
         assert_eq!(n1, 2);
-        assert_eq!(out.first().copied(), Some(EpollEvent::new(EpollFlags::EPOLLIN, 3)));
-        assert_eq!(out.get(1).copied(), Some(EpollEvent::new(EpollFlags::EPOLLIN, 10)));
+        assert_eq!(
+            out.first().copied(),
+            Some(EpollEvent::new(EpollFlags::EPOLLIN, 3))
+        );
+        assert_eq!(
+            out.get(1).copied(),
+            Some(EpollEvent::new(EpollFlags::EPOLLIN, 10))
+        );
 
         // Level-triggered must fire again on next poll while still ready.
         let n2 = ep.poll_ready(
@@ -793,7 +794,10 @@ mod tests {
         // Initial 0 -> 1 transition fires.
         let n1 = ep.poll_ready(|_| EpollFlags::EPOLLIN, &mut out);
         assert_eq!(n1, 1);
-        assert_eq!(out.first().copied(), Some(EpollEvent::new(EpollFlags::EPOLLIN, 42)));
+        assert_eq!(
+            out.first().copied(),
+            Some(EpollEvent::new(EpollFlags::EPOLLIN, 42))
+        );
 
         // Staying ready (1 -> 1) does NOT fire again.
         let n2 = ep.poll_ready(|_| EpollFlags::EPOLLIN, &mut out);
@@ -845,7 +849,10 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(
             out.first().copied(),
-            Some(EpollEvent::new(EpollFlags::EPOLLERR | EpollFlags::EPOLLHUP, 88))
+            Some(EpollEvent::new(
+                EpollFlags::EPOLLERR | EpollFlags::EPOLLHUP,
+                88
+            ))
         );
         Ok(())
     }
@@ -1027,16 +1034,19 @@ mod kani_proofs {
 
         let flags1 = EpollFlags::from_bits_truncate(kani::any());
         let flags2 = EpollFlags::from_bits_truncate(kani::any());
-        assert_eq!(ep.ctl_add(fd1, EpollEvent::new(flags1, u64::from(fd1.0))), Ok(()));
-        assert_eq!(ep.ctl_add(fd2, EpollEvent::new(flags2, u64::from(fd2.0))), Ok(()));
+        assert_eq!(
+            ep.ctl_add(fd1, EpollEvent::new(flags1, u64::from(fd1.0))),
+            Ok(())
+        );
+        assert_eq!(
+            ep.ctl_add(fd2, EpollEvent::new(flags2, u64::from(fd2.0))),
+            Ok(())
+        );
 
         let ready1 = EpollFlags::from_bits_truncate(kani::any());
         let ready2 = EpollFlags::from_bits_truncate(kani::any());
         let mut out = [EpollEvent::empty(); 2];
-        let n1 = ep.poll_ready(
-            |fd| if fd == fd1 { ready1 } else { ready2 },
-            &mut out,
-        );
+        let n1 = ep.poll_ready(|fd| if fd == fd1 { ready1 } else { ready2 }, &mut out);
 
         assert!(n1 <= out.len().min(ep.len()));
         for idx in 0..n1 {
@@ -1061,10 +1071,7 @@ mod kani_proofs {
 
         // A second poll with identical readiness must never re-fire an edge-triggered fd.
         let mut out2 = [EpollEvent::empty(); 2];
-        let n2 = ep.poll_ready(
-            |fd| if fd == fd1 { ready1 } else { ready2 },
-            &mut out2,
-        );
+        let n2 = ep.poll_ready(|fd| if fd == fd1 { ready1 } else { ready2 }, &mut out2);
         assert!(n2 <= out2.len().min(ep.len()));
         if flags1.is_edge_triggered() && flags2.is_edge_triggered() && n1 == 2 {
             assert_eq!(n2, 0);

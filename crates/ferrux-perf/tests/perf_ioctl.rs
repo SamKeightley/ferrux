@@ -26,43 +26,63 @@ fn ioctl_lifecycle_period_scaling_and_group_teardown() {
 
     // Reject zero period.
     assert_eq!(
-        perf.ioctl(leader, PerfIoctl::Period(0), PerfScope::Single, LogicalTick(1)),
+        perf.ioctl(
+            leader,
+            PerfIoctl::Period(0),
+            PerfScope::Single,
+            LogicalTick(1)
+        ),
         Err(Errno::Einval)
     );
 
     // Enable whole group via ioctl.
-    assert!(perf
-        .ioctl(leader, PerfIoctl::Enable, PerfScope::Group, LogicalTick(10))
-        .is_ok());
-    assert!(perf.record(leader, 120, LogicalTick(20), 0x401000).expect("sample"));
+    assert!(
+        perf.ioctl(leader, PerfIoctl::Enable, PerfScope::Group, LogicalTick(10))
+            .is_ok()
+    );
+    assert!(
+        perf.record(leader, 120, LogicalTick(20), 0x401000)
+            .expect("sample")
+    );
 
     // Pause output (not running) for ticks 20..40, then read scaled value.
-    assert!(perf
-        .ioctl(
+    assert!(
+        perf.ioctl(
             leader,
             PerfIoctl::PauseOutput(true),
             PerfScope::Single,
             LogicalTick(20)
         )
-        .is_ok());
+        .is_ok()
+    );
     let snap = perf.read(leader, LogicalTick(40)).expect("read");
     assert_eq!(snap.time_enabled, 30);
     assert_eq!(snap.time_running, 10);
     assert_eq!(snap.scaled_value(), 360);
 
     // Change sample period and emit new sample after resuming.
-    assert!(perf
-        .ioctl(
+    assert!(
+        perf.ioctl(
             leader,
             PerfIoctl::PauseOutput(false),
             PerfScope::Single,
             LogicalTick(40)
         )
-        .is_ok());
-    assert!(perf
-        .ioctl(leader, PerfIoctl::Period(50), PerfScope::Single, LogicalTick(40))
-        .is_ok());
-    assert!(perf.record(leader, 60, LogicalTick(50), 0x402000).expect("sample2"));
+        .is_ok()
+    );
+    assert!(
+        perf.ioctl(
+            leader,
+            PerfIoctl::Period(50),
+            PerfScope::Single,
+            LogicalTick(40)
+        )
+        .is_ok()
+    );
+    assert!(
+        perf.record(leader, 60, LogicalTick(50), 0x402000)
+            .expect("sample2")
+    );
 
     let mut samples = [PerfSample {
         id: leader,

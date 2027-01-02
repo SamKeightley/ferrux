@@ -260,7 +260,9 @@ impl Rsdp {
             });
         }
 
-        let v2_head = bytes.get(..RSDP_V2_MIN_LEN).ok_or(AcpiError::BufferTooShort)?;
+        let v2_head = bytes
+            .get(..RSDP_V2_MIN_LEN)
+            .ok_or(AcpiError::BufferTooShort)?;
         let length_u32 = read_u32_le(v2_head, 20).ok_or(AcpiError::BufferTooShort)?;
         let length = usize::try_from(length_u32).map_err(|_| AcpiError::BadLength)?;
         if length < RSDP_V2_MIN_LEN || length > bytes.len() {
@@ -309,7 +311,9 @@ impl SdtHeader {
     /// Parses an SDT header and validates that `length` fits within `bytes` and that the
     /// full table checksum over `bytes[..length]` is zero.
     pub fn parse(bytes: &[u8]) -> Result<Self, AcpiError> {
-        let hdr = bytes.get(..SDT_HEADER_LEN).ok_or(AcpiError::BufferTooShort)?;
+        let hdr = bytes
+            .get(..SDT_HEADER_LEN)
+            .ok_or(AcpiError::BufferTooShort)?;
         let signature: [u8; 4] = read_array(hdr, 0).ok_or(AcpiError::BufferTooShort)?;
         let length = read_u32_le(hdr, 4).ok_or(AcpiError::BufferTooShort)?;
         let length_usize = usize::try_from(length).map_err(|_| AcpiError::BadLength)?;
@@ -618,7 +622,8 @@ impl<'a> MadtEntry<'a> {
                     return Err(AcpiError::InvalidEntry);
                 }
                 Ok(Self::Gicc {
-                    cpu_interface_number: read_u32_le(raw.data, 4).ok_or(AcpiError::InvalidEntry)?,
+                    cpu_interface_number: read_u32_le(raw.data, 4)
+                        .ok_or(AcpiError::InvalidEntry)?,
                     acpi_processor_uid: read_u32_le(raw.data, 8).ok_or(AcpiError::InvalidEntry)?,
                     flags: read_u32_le(raw.data, 12).ok_or(AcpiError::InvalidEntry)?,
                 })
@@ -881,7 +886,11 @@ impl FadtSummary {
         }
         let table = bytes.get(..len).ok_or(AcpiError::BufferTooShort)?;
 
-        let reset_value = if len >= 129 { read_u8(table, 128) } else { None };
+        let reset_value = if len >= 129 {
+            read_u8(table, 128)
+        } else {
+            None
+        };
         let x_firmware_ctrl = if len >= 140 {
             read_u64_le(table, 132)
         } else {
@@ -956,7 +965,9 @@ pub struct FdtHeader {
 impl FdtHeader {
     /// Parses and bounds-validates an FDT header against the provided slice length.
     pub fn parse(bytes: &[u8]) -> Result<Self, FdtError> {
-        let hdr = bytes.get(..FDT_HEADER_LEN).ok_or(FdtError::BufferTooShort)?;
+        let hdr = bytes
+            .get(..FDT_HEADER_LEN)
+            .ok_or(FdtError::BufferTooShort)?;
         let magic = read_u32_be(hdr, 0).ok_or(FdtError::BufferTooShort)?;
         if magic != FDT_MAGIC {
             return Err(FdtError::BadMagic);
@@ -1082,7 +1093,8 @@ impl<'a> Iterator for MemReserveIter<'a> {
             self.done = true;
             return Some(Err(FdtError::BufferTooShort));
         };
-        let (Some(address), Some(size)) = (read_u64_be(entry_bytes, 0), read_u64_be(entry_bytes, 8))
+        let (Some(address), Some(size)) =
+            (read_u64_be(entry_bytes, 0), read_u64_be(entry_bytes, 8))
         else {
             self.done = true;
             return Some(Err(FdtError::BufferTooShort));
@@ -1177,10 +1189,9 @@ impl<'a> Iterator for FdtTokenIter<'a> {
                     self.done = true;
                     return Some(Err(FdtError::BufferTooShort));
                 };
-                let (Ok(prop_len), Ok(name_off)) = (
-                    usize::try_from(prop_len_u32),
-                    usize::try_from(name_off_u32),
-                ) else {
+                let (Ok(prop_len), Ok(name_off)) =
+                    (usize::try_from(prop_len_u32), usize::try_from(name_off_u32))
+                else {
                     self.done = true;
                     return Some(Err(FdtError::ArithmeticOverflow));
                 };

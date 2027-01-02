@@ -308,8 +308,8 @@ impl<'a> CpioArchive<'a> {
 
             match step {
                 ParsedStep::Trailer => {
-                    let count_u64 = u64::try_from(entry_count)
-                        .map_err(|_| InitramfsError::LengthOverflow)?;
+                    let count_u64 =
+                        u64::try_from(entry_count).map_err(|_| InitramfsError::LengthOverflow)?;
                     hasher.write_u64(count_u64);
                     return Ok(Self {
                         bytes,
@@ -480,7 +480,10 @@ fn parse_next_step(bytes: &[u8], cursor: usize) -> Result<(ParsedStep<'_>, usize
         .get(name_start..name_end)
         .ok_or(InitramfsError::TruncatedEntry)?;
 
-    let last_byte = raw_name.last().copied().ok_or(InitramfsError::InvalidNameSize)?;
+    let last_byte = raw_name
+        .last()
+        .copied()
+        .ok_or(InitramfsError::InvalidNameSize)?;
     if last_byte != 0 {
         return Err(InitramfsError::MissingNulTerminator);
     }
@@ -552,7 +555,9 @@ fn align4_pad(offset: usize) -> Result<usize, InitramfsError> {
     if rem == 0 {
         Ok(0)
     } else {
-        4usize.checked_sub(rem).ok_or(InitramfsError::LengthOverflow)
+        4usize
+            .checked_sub(rem)
+            .ok_or(InitramfsError::LengthOverflow)
     }
 }
 
@@ -584,7 +589,10 @@ fn parse_hex_u32(bytes: &[u8]) -> Result<u32, InitramfsError> {
     Ok(acc)
 }
 
-fn hash_entry(hasher: &mut DeterministicHasher, entry: &CpioEntry<'_>) -> Result<(), InitramfsError> {
+fn hash_entry(
+    hasher: &mut DeterministicHasher,
+    entry: &CpioEntry<'_>,
+) -> Result<(), InitramfsError> {
     let name_len = u64::try_from(entry.name.len()).map_err(|_| InitramfsError::LengthOverflow)?;
     let data_len = u64::try_from(entry.data.len()).map_err(|_| InitramfsError::LengthOverflow)?;
 
@@ -730,7 +738,10 @@ mod kani_invariant_tests {
         let mut buf = [b'0'; CPIO_NEWC_HEADER_LEN];
         for len in 0..CPIO_NEWC_HEADER_LEN {
             if let Some(slice) = buf.get(..len) {
-                assert_eq!(CpioHeader::parse(slice), Err(InitramfsError::TruncatedHeader));
+                assert_eq!(
+                    CpioHeader::parse(slice),
+                    Err(InitramfsError::TruncatedHeader)
+                );
             }
         }
         assert_eq!(CpioHeader::parse(&buf), Err(InitramfsError::BadMagic));
@@ -751,10 +762,16 @@ mod kani_invariant_tests {
     #[test]
     fn validate_path_invariants() {
         assert_eq!(validate_path(""), Err(InitramfsError::EmptyPath));
-        assert_eq!(validate_path("/etc/passwd"), Err(InitramfsError::AbsolutePath));
+        assert_eq!(
+            validate_path("/etc/passwd"),
+            Err(InitramfsError::AbsolutePath)
+        );
         assert_eq!(validate_path("a\0b"), Err(InitramfsError::InteriorNul));
         assert_eq!(validate_path(".."), Err(InitramfsError::PathTraversal));
-        assert_eq!(validate_path("foo/../bar"), Err(InitramfsError::PathTraversal));
+        assert_eq!(
+            validate_path("foo/../bar"),
+            Err(InitramfsError::PathTraversal)
+        );
         assert_eq!(validate_path("bin/init"), Ok("bin/init"));
         assert_eq!(validate_path("a..b/c"), Ok("a..b/c"));
     }

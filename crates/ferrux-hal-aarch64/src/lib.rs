@@ -172,7 +172,9 @@ impl TableDescriptor {
         if !next_table_pa.is_page_aligned() || next_table_pa.0 > MAX_PA_48 {
             return Err(Errno::Einval);
         }
-        Ok(Self((next_table_pa.0 & OA_MASK_4K) | DESC_TABLE_OR_PAGE | DESC_VALID))
+        Ok(Self(
+            (next_table_pa.0 & OA_MASK_4K) | DESC_TABLE_OR_PAGE | DESC_VALID,
+        ))
     }
 
     /// Wraps a raw 64-bit descriptor value.
@@ -1680,7 +1682,10 @@ impl<const MAX_MAPPINGS: usize> Aarch64MockBackend<MAX_MAPPINGS> {
                     return Err(Errno::Einval);
                 }
                 // Check for duplicate (pid, va) in subsequent slots.
-                if let Some(rest) = i.checked_add(1).and_then(|start| self.mappings.get(start..)) {
+                if let Some(rest) = i
+                    .checked_add(1)
+                    .and_then(|start| self.mappings.get(start..))
+                {
                     for other_slot in rest {
                         if let Some(other) = other_slot
                             && other.pid == entry.pid

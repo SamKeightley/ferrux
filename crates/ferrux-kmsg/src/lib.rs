@@ -321,11 +321,7 @@ impl<const N: usize> KmsgRing<N> {
         if let Some(slot) = self.slots.get_mut(self.head) {
             *slot = Some(record);
         }
-        self.head = self
-            .head
-            .wrapping_add(1)
-            .checked_rem(N)
-            .unwrap_or(0);
+        self.head = self.head.wrapping_add(1).checked_rem(N).unwrap_or(0);
         if self.count < N {
             self.count = self.count.saturating_add(1);
         }
@@ -410,12 +406,12 @@ impl<const N: usize> KmsgRing<N> {
                 self.console_level = level;
                 Ok(SyslogResult::Ok)
             }
-            SyslogAction::SizeBuffer => {
-                Ok(SyslogResult::Size(N.saturating_mul(KMSG_MAX_MSG_LEN)))
-            }
+            SyslogAction::SizeBuffer => Ok(SyslogResult::Size(N.saturating_mul(KMSG_MAX_MSG_LEN))),
             SyslogAction::SizeUnread => {
                 let mut total = 0usize;
-                let start = self.oldest_seq().map_or(self.clear_seq, |o| o.max(self.clear_seq));
+                let start = self
+                    .oldest_seq()
+                    .map_or(self.clear_seq, |o| o.max(self.clear_seq));
                 let mut seq = start;
                 while seq < self.next_seq {
                     if let Some(rec) = self.record_by_seq(seq) {
@@ -427,7 +423,9 @@ impl<const N: usize> KmsgRing<N> {
             }
             SyslogAction::ReadAll(out) => {
                 let mut written = 0usize;
-                let start = self.oldest_seq().map_or(self.clear_seq, |o| o.max(self.clear_seq));
+                let start = self
+                    .oldest_seq()
+                    .map_or(self.clear_seq, |o| o.max(self.clear_seq));
                 let mut seq = start;
                 while seq < self.next_seq {
                     if let Some(rec) = self.record_by_seq(seq) {

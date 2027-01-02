@@ -28,8 +28,12 @@ fn attach_stop_step_syscall_detach_lifecycle() {
     let tracer = Pid(10);
     let tracee = Pid(20);
 
-    table.register_process(tracer, BASE_ADDR, sample_regs(0x1000)).unwrap();
-    table.register_process(tracee, BASE_ADDR, sample_regs(0x2000)).unwrap();
+    table
+        .register_process(tracer, BASE_ADDR, sample_regs(0x1000))
+        .unwrap();
+    table
+        .register_process(tracee, BASE_ADDR, sample_regs(0x2000))
+        .unwrap();
 
     // Attach stops tracee with SIGSTOP.
     assert_eq!(
@@ -46,7 +50,11 @@ fn attach_stop_step_syscall_detach_lifecycle() {
 
     // Single-step resumes tracee with injected SIGTRAP.
     assert_eq!(
-        table.ptrace(tracer, tracee, PtraceRequest::SingleStep { signal: SIGTRAP }),
+        table.ptrace(
+            tracer,
+            tracee,
+            PtraceRequest::SingleStep { signal: SIGTRAP }
+        ),
         Ok(PtraceResponse::Ok)
     );
     assert_eq!(table.state_of(tracee), Ok(TraceeState::Running));
@@ -95,9 +103,15 @@ fn double_attach_and_self_attach_and_unknown_pid_errors() {
     let target = Pid(3);
     let unknown = Pid(999);
 
-    table.register_process(t1, BASE_ADDR, sample_regs(0x10)).unwrap();
-    table.register_process(t2, BASE_ADDR, sample_regs(0x20)).unwrap();
-    table.register_process(target, BASE_ADDR, sample_regs(0x30)).unwrap();
+    table
+        .register_process(t1, BASE_ADDR, sample_regs(0x10))
+        .unwrap();
+    table
+        .register_process(t2, BASE_ADDR, sample_regs(0x20))
+        .unwrap();
+    table
+        .register_process(target, BASE_ADDR, sample_regs(0x30))
+        .unwrap();
 
     // Unknown PIDs yield ESRCH.
     assert_eq!(
@@ -142,8 +156,12 @@ fn non_stopped_tracee_rejects_inspection_with_eperm() {
     let tracer = Pid(10);
     let tracee = Pid(20);
 
-    table.register_process(tracer, BASE_ADDR, sample_regs(0x100)).unwrap();
-    table.register_process(tracee, BASE_ADDR, sample_regs(0x200)).unwrap();
+    table
+        .register_process(tracer, BASE_ADDR, sample_regs(0x100))
+        .unwrap();
+    table
+        .register_process(tracee, BASE_ADDR, sample_regs(0x200))
+        .unwrap();
 
     // Seize attaches without stopping the tracee.
     assert_eq!(
@@ -181,7 +199,9 @@ fn register_and_bounded_memory_inspection() {
     let tracee = Pid(6);
     let initial = 0x1122_3344_5566_7788u64.to_le_bytes();
 
-    table.register_process(tracer, BASE_ADDR, sample_regs(0x100)).unwrap();
+    table
+        .register_process(tracer, BASE_ADDR, sample_regs(0x100))
+        .unwrap();
     table
         .register_process_with_mem(tracee, BASE_ADDR, &initial, sample_regs(0x200))
         .unwrap();
@@ -253,12 +273,22 @@ fn tracer_exit_and_tracee_exit_cleanup() {
     let child_a = Pid(101);
     let child_b = Pid(102);
 
-    table.register_process(tracer, BASE_ADDR, sample_regs(0x1)).unwrap();
-    table.register_process(child_a, BASE_ADDR, sample_regs(0x2)).unwrap();
-    table.register_process(child_b, BASE_ADDR, sample_regs(0x3)).unwrap();
+    table
+        .register_process(tracer, BASE_ADDR, sample_regs(0x1))
+        .unwrap();
+    table
+        .register_process(child_a, BASE_ADDR, sample_regs(0x2))
+        .unwrap();
+    table
+        .register_process(child_b, BASE_ADDR, sample_regs(0x3))
+        .unwrap();
 
-    table.ptrace(tracer, child_a, PtraceRequest::Attach).unwrap();
-    table.ptrace(tracer, child_b, PtraceRequest::Attach).unwrap();
+    table
+        .ptrace(tracer, child_a, PtraceRequest::Attach)
+        .unwrap();
+    table
+        .ptrace(tracer, child_b, PtraceRequest::Attach)
+        .unwrap();
 
     // Tracee exit clears its tracer and records exit event.
     table
@@ -296,15 +326,19 @@ fn capacity_limit_and_deterministic_hash_state() {
     let mut t2: PtraceTable<2, 16> = PtraceTable::new();
 
     // Register in opposite orders; hash_state must still match identically.
-    t1.register_process(Pid(10), BASE_ADDR, sample_regs(0x10)).unwrap();
-    t1.register_process(Pid(20), BASE_ADDR, sample_regs(0x20)).unwrap();
+    t1.register_process(Pid(10), BASE_ADDR, sample_regs(0x10))
+        .unwrap();
+    t1.register_process(Pid(20), BASE_ADDR, sample_regs(0x20))
+        .unwrap();
     assert_eq!(
         t1.register_process(Pid(30), BASE_ADDR, sample_regs(0x30)),
         Err(Errno::Enomem)
     );
 
-    t2.register_process(Pid(20), BASE_ADDR, sample_regs(0x20)).unwrap();
-    t2.register_process(Pid(10), BASE_ADDR, sample_regs(0x10)).unwrap();
+    t2.register_process(Pid(20), BASE_ADDR, sample_regs(0x20))
+        .unwrap();
+    t2.register_process(Pid(10), BASE_ADDR, sample_regs(0x10))
+        .unwrap();
 
     assert_eq!(t1.hash_state(), t2.hash_state());
 

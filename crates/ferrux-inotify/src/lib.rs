@@ -369,9 +369,7 @@ pub struct Inotify<
     next_cookie: u32,
 }
 
-impl<const MAX_WATCHES: usize, const QUEUE_CAP: usize> Default
-    for Inotify<MAX_WATCHES, QUEUE_CAP>
-{
+impl<const MAX_WATCHES: usize, const QUEUE_CAP: usize> Default for Inotify<MAX_WATCHES, QUEUE_CAP> {
     fn default() -> Self {
         Self::new()
     }
@@ -477,12 +475,7 @@ impl<const MAX_WATCHES: usize, const QUEUE_CAP: usize> Inotify<MAX_WATCHES, QUEU
         }
 
         let stored_mask = mask & !WATCH_ADD_ONLY_FLAGS;
-        if let Some(existing) = self
-            .watches
-            .iter_mut()
-            .flatten()
-            .find(|w| w.inode == inode)
-        {
+        if let Some(existing) = self.watches.iter_mut().flatten().find(|w| w.inode == inode) {
             if (mask & IN_MASK_CREATE) != 0 {
                 return Err(Errno::Eexist);
             }
@@ -570,9 +563,8 @@ impl<const MAX_WATCHES: usize, const QUEUE_CAP: usize> Inotify<MAX_WATCHES, QUEU
         let delivered_mask = event_match | (mask & (IN_ISDIR | IN_UNMOUNT));
         self.push_event(InotifyEvent::new(wd, delivered_mask, cookie, name, tick));
 
-        let auto_remove = (watch_mask & IN_ONESHOT) != 0
-            || (event_match & IN_DELETE_SELF) != 0
-            || unmounted;
+        let auto_remove =
+            (watch_mask & IN_ONESHOT) != 0 || (event_match & IN_DELETE_SELF) != 0 || unmounted;
         if auto_remove {
             let _ = self.remove_watch(wd, tick);
         }

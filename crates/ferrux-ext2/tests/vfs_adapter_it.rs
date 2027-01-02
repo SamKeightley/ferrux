@@ -71,7 +71,10 @@ fn write_inode(
     let idx =
         usize::try_from(spec.ino.saturating_sub(1)).map_err(|_| Ext2Error::ArithmeticOverflow)?;
     let off = inode_table_base
-        .checked_add(idx.checked_mul(inode_size).ok_or(Ext2Error::ArithmeticOverflow)?)
+        .checked_add(
+            idx.checked_mul(inode_size)
+                .ok_or(Ext2Error::ArithmeticOverflow)?,
+        )
         .ok_or(Ext2Error::ArithmeticOverflow)?;
     put_u16(img, off, spec.mode)?;
     put_u32(img, off.saturating_add(4), spec.size)?;
@@ -109,7 +112,12 @@ fn build_vfs_test_image() -> Result<Vec<u8>, Ext2Error> {
 
     // BGDT at block 2.
     let bgdt = img
-        .get_mut(2usize.saturating_mul(bsz)..2usize.saturating_mul(bsz).saturating_add(EXT2_BLOCK_GROUP_DESC_SIZE))
+        .get_mut(
+            2usize.saturating_mul(bsz)
+                ..2usize
+                    .saturating_mul(bsz)
+                    .saturating_add(EXT2_BLOCK_GROUP_DESC_SIZE),
+        )
         .ok_or(Ext2Error::BufferTooShort)?;
     put_u32(bgdt, 0, 3)?;
     put_u32(bgdt, 4, 4)?;
@@ -122,10 +130,54 @@ fn build_vfs_test_image() -> Result<Vec<u8>, Ext2Error> {
     let big_len = u32::try_from(MAX_FILE_BYTES.saturating_add(8))
         .map_err(|_| Ext2Error::ArithmeticOverflow)?;
 
-    write_inode(&mut img, itable, 128, InodeSpec { ino: EXT2_ROOT_INO, mode: S_IFDIR | 0o755, links: 3, size: 1024, block0: 7 })?;
-    write_inode(&mut img, itable, 128, InodeSpec { ino: 3, mode: S_IFDIR | 0o755, links: 2, size: 1024, block0: 8 })?;
-    write_inode(&mut img, itable, 128, InodeSpec { ino: 4, mode: S_IFREG | 0o644, links: 1, size: motd_len, block0: 9 })?;
-    write_inode(&mut img, itable, 128, InodeSpec { ino: 5, mode: S_IFREG | 0o644, links: 1, size: big_len, block0: 10 })?;
+    write_inode(
+        &mut img,
+        itable,
+        128,
+        InodeSpec {
+            ino: EXT2_ROOT_INO,
+            mode: S_IFDIR | 0o755,
+            links: 3,
+            size: 1024,
+            block0: 7,
+        },
+    )?;
+    write_inode(
+        &mut img,
+        itable,
+        128,
+        InodeSpec {
+            ino: 3,
+            mode: S_IFDIR | 0o755,
+            links: 2,
+            size: 1024,
+            block0: 8,
+        },
+    )?;
+    write_inode(
+        &mut img,
+        itable,
+        128,
+        InodeSpec {
+            ino: 4,
+            mode: S_IFREG | 0o644,
+            links: 1,
+            size: motd_len,
+            block0: 9,
+        },
+    )?;
+    write_inode(
+        &mut img,
+        itable,
+        128,
+        InodeSpec {
+            ino: 5,
+            mode: S_IFREG | 0o644,
+            links: 1,
+            size: big_len,
+            block0: 10,
+        },
+    )?;
 
     // Root dir block (block 7).
     let root_off = 7usize.saturating_mul(bsz);
@@ -179,9 +231,15 @@ fn resolve_path_lookup_stat_and_read_path() -> Result<(), Ext2Error> {
     assert_eq!(st.blksize, 1024);
     assert_eq!(st.blocks, 2);
 
-    assert_eq!(file_type_to_vfs_mode(FileType::Directory), ferrux_vfs::S_IFDIR);
+    assert_eq!(
+        file_type_to_vfs_mode(FileType::Directory),
+        ferrux_vfs::S_IFDIR
+    );
     assert_eq!(file_type_to_vfs_mode(FileType::Fifo), ferrux_vfs::S_IFIFO);
-    assert_eq!(file_type_to_vfs_mode(FileType::CharDevice), ferrux_vfs::S_IFCHR);
+    assert_eq!(
+        file_type_to_vfs_mode(FileType::CharDevice),
+        ferrux_vfs::S_IFCHR
+    );
 
     let mut buf = [0u8; 32];
     let n = fs.read_path("/etc/motd", 7, &mut buf)?;

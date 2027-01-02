@@ -1,7 +1,6 @@
 use ferrux_fanotify::{
     FAN_ACCESS, FAN_ACCESS_PERM, FAN_CLOSE_NOWRITE, FAN_CLOSE_WRITE, FAN_MODIFY, FAN_OPEN,
-    FAN_OPEN_PERM, FAN_Q_OVERFLOW, FanotifyClass, FanotifyGroup, FanotifyMarkOp,
-    FanotifyResponse,
+    FAN_OPEN_PERM, FAN_Q_OVERFLOW, FanotifyClass, FanotifyGroup, FanotifyMarkOp, FanotifyResponse,
 };
 use ferrux_types::{DeterministicHasher, Errno, Pid};
 
@@ -31,10 +30,7 @@ fn class_and_mark_filtering_rules() {
         notif.mark(FanotifyMarkOp::Add, 10, FAN_OPEN | FAN_MODIFY),
         Ok(())
     );
-    assert_eq!(
-        notif.mark(FanotifyMarkOp::Add, 10, FAN_CLOSE_WRITE),
-        Ok(())
-    );
+    assert_eq!(notif.mark(FanotifyMarkOp::Add, 10, FAN_CLOSE_WRITE), Ok(()));
     assert_eq!(notif.mark_count(), 1);
 
     // Unmarked inode or unmasked event is filtered out

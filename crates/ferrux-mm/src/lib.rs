@@ -206,7 +206,11 @@ impl MemoryManager {
     }
 
     /// Returns whether the page covering `addr` in `space_id` is marked Copy-on-Write.
-    pub fn is_page_cow(&self, space_id: GenId<AddressSpace>, addr: VirtAddr) -> Result<bool, Errno> {
+    pub fn is_page_cow(
+        &self,
+        space_id: GenId<AddressSpace>,
+        addr: VirtAddr,
+    ) -> Result<bool, Errno> {
         let space = self.spaces.get(space_id).ok_or(Errno::Esrch)?;
         let (vma, page_idx) = Self::find_vma_for_addr(space, addr)?;
         Ok(vma.is_page_cow(page_idx))
@@ -274,11 +278,17 @@ impl MemoryManager {
         for vma in child_vmas.iter_mut().flatten() {
             for page_idx in 0..vma.page_count {
                 let Some(fid) = vma.frames.get(page_idx).copied().flatten() else {
-                    Self::rollback_increments(&mut self.frame_refcounts, incremented.get(..inc_count).unwrap_or(&[]));
+                    Self::rollback_increments(
+                        &mut self.frame_refcounts,
+                        incremented.get(..inc_count).unwrap_or(&[]),
+                    );
                     return Err(Errno::Efault);
                 };
                 if let Err(err) = self.retain_frame(fid) {
-                    Self::rollback_increments(&mut self.frame_refcounts, incremented.get(..inc_count).unwrap_or(&[]));
+                    Self::rollback_increments(
+                        &mut self.frame_refcounts,
+                        incremented.get(..inc_count).unwrap_or(&[]),
+                    );
                     return Err(err);
                 }
                 if let Some(slot) = incremented.get_mut(inc_count) {
@@ -300,7 +310,10 @@ impl MemoryManager {
         }) {
             Ok(id) => id,
             Err(err) => {
-                Self::rollback_increments(&mut self.frame_refcounts, incremented.get(..inc_count).unwrap_or(&[]));
+                Self::rollback_increments(
+                    &mut self.frame_refcounts,
+                    incremented.get(..inc_count).unwrap_or(&[]),
+                );
                 return Err(err);
             }
         };
@@ -1054,7 +1067,13 @@ mod tests {
         // addr + aligned_len overflow
         let near_max = VirtAddr(!0xFFF);
         assert_eq!(
-            mm.sys_mprotect(space, near_max, two_pages, PROT_R, MprotectPolicy::EnforceWx),
+            mm.sys_mprotect(
+                space,
+                near_max,
+                two_pages,
+                PROT_R,
+                MprotectPolicy::EnforceWx
+            ),
             Err(Errno::Einval)
         );
         // Partial overlap into a 2-page VMA

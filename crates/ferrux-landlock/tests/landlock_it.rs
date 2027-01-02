@@ -124,7 +124,10 @@ fn capacity_validation_and_all_access_bits() {
     };
 
     // Empty handled mask rejected.
-    assert_eq!(ll.create_ruleset(AccessFs::empty()), Err(LandlockError::Einval));
+    assert_eq!(
+        ll.create_ruleset(AccessFs::empty()),
+        Err(LandlockError::Einval)
+    );
     assert_eq!(
         ll.add_rule(RulesetId(99), 1, read_only),
         Err(LandlockError::Ebadf)
@@ -200,5 +203,8 @@ fn restrict_self_checked_requires_no_new_privs_and_invariants_hold() {
     assert_eq!(ll.domain_depth(), 1);
     assert!(ll.verify_invariants());
     assert_eq!(ll.check_access(&[1, 10, 20], read_only), Ok(()));
-    assert_eq!(ll.check_access(&[1, 10, 20], handled), Err(LandlockError::Eacces));
+    assert_eq!(
+        ll.check_access(&[1, 10, 20], handled),
+        Err(LandlockError::Eacces)
+    );
 }

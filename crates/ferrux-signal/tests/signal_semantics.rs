@@ -1,8 +1,8 @@
 use ferrux_signal::{
-    DefaultAction, DeliveryPlan, RtDeliveryOutcome, SigAction, SigAltStack, SigCode,
-    SigDisposition, SigHow, SigInfo, SigSet, SigVal, Signal, SignalDeliveryHook, SignalNum,
-    SignalProvider, SignalTable, MAX_RT_PENDING_SIGNALS, MINSIGSTKSZ, SA_NODEFER, SA_ONSTACK,
-    SA_RESETHAND, SA_RESTART, SIGRTMAX, SIGRTMIN, SS_DISABLE, SS_ONSTACK,
+    DefaultAction, DeliveryPlan, MAX_RT_PENDING_SIGNALS, MINSIGSTKSZ, RtDeliveryOutcome,
+    SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTART, SIGRTMAX, SIGRTMIN, SS_DISABLE, SS_ONSTACK,
+    SigAction, SigAltStack, SigCode, SigDisposition, SigHow, SigInfo, SigSet, SigVal, Signal,
+    SignalDeliveryHook, SignalNum, SignalProvider, SignalTable,
 };
 use ferrux_types::{DeterministicHasher, Errno, Pid, VirtAddr};
 
@@ -79,18 +79,20 @@ fn uncatchable_invariants_across_rt_apis() {
     let sigstop = SignalNum::from_standard(Signal::Sigstop);
     let rt35 = SignalNum::from_realtime(35).expect("valid rt");
 
-    let handler = SigAction::new(
-        SigDisposition::Handler(VirtAddr(0x40_2000)),
-        SigSet::ALL,
-        0,
-    )
-    .expect("valid handler");
+    let handler = SigAction::new(SigDisposition::Handler(VirtAddr(0x40_2000)), SigSet::ALL, 0)
+        .expect("valid handler");
     assert!(!handler.mask.contains(Signal::Sigkill));
     assert!(!handler.mask.contains(Signal::Sigstop));
     assert!(handler.mask.contains_num(rt35));
 
-    assert_eq!(table.rt_sigaction(pid, sigkill, Some(handler)), Err(Errno::Einval));
-    assert_eq!(table.rt_sigaction(pid, sigstop, Some(handler)), Err(Errno::Einval));
+    assert_eq!(
+        table.rt_sigaction(pid, sigkill, Some(handler)),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        table.rt_sigaction(pid, sigstop, Some(handler)),
+        Err(Errno::Einval)
+    );
     assert!(table.rt_sigaction(pid, rt35, Some(handler)).is_ok());
 
     // Blocking ALL (1..=64) must still strip SIGKILL and SIGSTOP while blocking RT 35.
@@ -202,7 +204,10 @@ fn rt_pending_queue_returns_eagain_when_full() {
     let rt40 = SignalNum::from_realtime(40).expect("rt40");
     for i in 0..MAX_RT_PENDING_SIGNALS {
         let val = i32::try_from(i).expect("fits i32");
-        assert_eq!(table.sigqueue(pid, rt40, Pid(1), 0, SigVal::Int(val)), Ok(true));
+        assert_eq!(
+            table.sigqueue(pid, rt40, Pid(1), 0, SigVal::Int(val)),
+            Ok(true)
+        );
     }
     assert_eq!(
         table.sigqueue(pid, rt40, Pid(1), 0, SigVal::Int(999)),
@@ -214,7 +219,10 @@ fn rt_pending_queue_returns_eagain_when_full() {
 #[test]
 fn sigaltstack_validation_onstack_delivery_and_sigreturn() {
     // Reject invalid sizes, null pointers, unknown flags, and overflow.
-    assert_eq!(SigAltStack::new(VirtAddr(0), MINSIGSTKSZ, 0), Err(Errno::Einval));
+    assert_eq!(
+        SigAltStack::new(VirtAddr(0), MINSIGSTKSZ, 0),
+        Err(Errno::Einval)
+    );
     assert_eq!(
         SigAltStack::new(VirtAddr(0x8000), MINSIGSTKSZ - 1, 0),
         Err(Errno::Enomem)
@@ -252,7 +260,10 @@ fn sigaltstack_validation_onstack_delivery_and_sigreturn() {
     )
     .expect("valid act");
     assert!(table.rt_sigaction(pid, rt33, Some(act)).is_ok());
-    assert_eq!(table.sigqueue(pid, rt33, Pid(2), 0, SigVal::Int(7)), Ok(true));
+    assert_eq!(
+        table.sigqueue(pid, rt33, Pid(2), 0, SigVal::Int(7)),
+        Ok(true)
+    );
 
     let mut hook = RecordingHook::default();
     let outcome = table.dispatch_with_hook(pid, &mut hook).expect("dispatch");
@@ -274,11 +285,7 @@ fn sigaltstack_validation_onstack_delivery_and_sigreturn() {
 
     // SA_RESETHAND must reset RT33 back to Default.
     assert_eq!(
-        table
-            .get(pid)
-            .expect("proc")
-            .action_for(rt33)
-            .disposition,
+        table.get(pid).expect("proc").action_for(rt33).disposition,
         SigDisposition::Default
     );
 

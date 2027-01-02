@@ -105,7 +105,10 @@ fn cwd_validation_bounds_and_missing_pid() -> Result<(), Errno> {
     let exact_str = core::str::from_utf8(&exact).map_err(|_| Errno::Einval)?;
     table.set_cwd(Pid(1), exact_str)?;
     assert_eq!(table.get_cwd(Pid(1))?, exact_str);
-    assert_eq!(table.get(Pid(1)).ok_or(Errno::Esrch)?.cwd_bytes().len(), MAX_CWD_LEN);
+    assert_eq!(
+        table.get(Pid(1)).ok_or(Errno::Esrch)?.cwd_bytes().len(),
+        MAX_CWD_LEN
+    );
 
     let mut too_long = [b'b'; MAX_CWD_LEN.saturating_add(1)];
     if let Some(first) = too_long.first_mut() {
@@ -125,9 +128,15 @@ fn pid_uniqueness_and_custom_table_capacity() -> Result<(), Errno> {
     let mut small: ProcTable<3> = ProcTable::new();
     assert_eq!(small.capacity(), 3);
 
-    assert_eq!(small.register_root(Pid(0), Uid(0), Gid(0)), Err(Errno::Einval));
+    assert_eq!(
+        small.register_root(Pid(0), Uid(0), Gid(0)),
+        Err(Errno::Einval)
+    );
     let _ = small.register_root(Pid(1), Uid(0), Gid(0))?;
-    assert_eq!(small.register_root(Pid(1), Uid(1), Gid(1)), Err(Errno::Eexist));
+    assert_eq!(
+        small.register_root(Pid(1), Uid(1), Gid(1)),
+        Err(Errno::Eexist)
+    );
     assert_eq!(small.spawn_child(Pid(1), Pid(0)), Err(Errno::Einval));
     assert_eq!(small.spawn_child(Pid(1), Pid(1)), Err(Errno::Eexist));
     assert_eq!(small.spawn_child(Pid(88), Pid(2)), Err(Errno::Esrch));

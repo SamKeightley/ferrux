@@ -19,10 +19,7 @@ fn one_shot_relative_timer_fires_once_and_disarms() {
     // Not yet expired.
     assert_eq!(tbl.tick(499), 0);
     assert_eq!(tbl.read(fd), Err(Errno::Eagain));
-    assert_eq!(
-        tbl.timerfd_gettime(fd),
-        Ok(Itimerspec::from_nanos(0, 1))
-    );
+    assert_eq!(tbl.timerfd_gettime(fd), Ok(Itimerspec::from_nanos(0, 1)));
 
     // Exact expiration tick.
     assert_eq!(tbl.tick(1), 1);
@@ -86,7 +83,10 @@ fn absolute_disarm_and_rearm_on_realtime_clock() {
     let rearm = tbl.timerfd_settime(fd, TFD_TIMER_ABSTIME, Itimerspec::from_nanos(100, 800));
     assert_eq!(rearm, Ok(Itimerspec::disarmed()));
     assert_eq!(tbl.read(fd), Ok(3));
-    assert_eq!(tbl.timerfd_gettime(fd), Ok(Itimerspec::from_nanos(100, 100)));
+    assert_eq!(
+        tbl.timerfd_gettime(fd),
+        Ok(Itimerspec::from_nanos(100, 100))
+    );
 }
 
 #[test]
@@ -104,7 +104,10 @@ fn nonblock_reads_validation_and_capacity_limits() {
     assert_eq!(tbl.timerfd_create(CLOCK_MONOTONIC, 0), Err(Errno::Enomem));
     // Invalid clock and flags rejected.
     assert_eq!(tbl.timerfd_create(99, 0), Err(Errno::Einval));
-    assert_eq!(tbl.timerfd_create(CLOCK_MONOTONIC, 0x10), Err(Errno::Einval));
+    assert_eq!(
+        tbl.timerfd_create(CLOCK_MONOTONIC, 0x10),
+        Err(Errno::Einval)
+    );
     // Nonblock read on unarmed timer returns EAGAIN.
     assert_eq!(tbl.read(fd1), Err(Errno::Eagain));
 
@@ -128,7 +131,10 @@ fn nonblock_reads_validation_and_capacity_limits() {
     );
 
     // Relative overflow rejected cleanly.
-    assert_eq!(tbl.advance_clock(ClockId::Monotonic, u64::MAX.saturating_sub(5)), 0);
+    assert_eq!(
+        tbl.advance_clock(ClockId::Monotonic, u64::MAX.saturating_sub(5)),
+        0
+    );
     assert_eq!(
         tbl.timerfd_settime(fd1, 0, Itimerspec::from_nanos(0, 10)),
         Err(Errno::Eoverflow)
@@ -257,7 +263,10 @@ fn clock_drift_bounds_and_realtime_backward_step() {
         Ok((-1_500, 0))
     );
     assert_eq!(tbl.clock_offset_ns(), -500);
-    assert_eq!(tbl.timerfd_gettime(fd), Ok(Itimerspec::from_nanos(0, 2_000)));
+    assert_eq!(
+        tbl.timerfd_gettime(fd),
+        Ok(Itimerspec::from_nanos(0, 2_000))
+    );
     assert_eq!(tbl.poll_readiness(fd), Ok(0));
 
     // Step CLOCK_REALTIME forward past expiry: fires once and becomes readable.

@@ -30,9 +30,7 @@ impl EdgeTrigger {
     pub const fn matches(self, edge: LineEdge) -> bool {
         matches!(
             (self, edge),
-            (Self::Rising, LineEdge::Rising)
-                | (Self::Falling, LineEdge::Falling)
-                | (Self::Both, _)
+            (Self::Rising, LineEdge::Rising) | (Self::Falling, LineEdge::Falling) | (Self::Both, _)
         )
     }
 

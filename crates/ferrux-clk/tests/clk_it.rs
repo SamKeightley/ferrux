@@ -8,7 +8,9 @@ fn rate_propagation_mux_and_divider_changes() {
     let mut tree = ClkTree::new();
     let osc_low = tree.add_fixed_rate(b"osc_24m", 24_000_000).unwrap_or(0);
     let pll_fast = tree.add_fixed_rate(b"pll_600m", 600_000_000).unwrap_or(0);
-    let cpu_mux = tree.add_mux(b"cpu_mux", &[osc_low, pll_fast], 0).unwrap_or(0);
+    let cpu_mux = tree
+        .add_mux(b"cpu_mux", &[osc_low, pll_fast], 0)
+        .unwrap_or(0);
     let cpu_div = tree.add_divider(b"cpu_div", cpu_mux, 2).unwrap_or(0);
     let cpu_gate = tree.add_gate(b"cpu_gate", cpu_div).unwrap_or(0);
 

@@ -7,14 +7,23 @@ fn proof_signal_from_num_and_bit_invariants() {
     let num: u32 = kani::any();
     match Signal::from_num(num) {
         Ok(sig) => {
-            kani::assert(num >= 1 && num <= 31, "valid signal number must be in 1..=31");
-            kani::assert(sig.as_u32() == num, "Signal round-trip must preserve number");
+            kani::assert(
+                num >= 1 && num <= 31,
+                "valid signal number must be in 1..=31",
+            );
+            kani::assert(
+                sig.as_u32() == num,
+                "Signal round-trip must preserve number",
+            );
             kani::assert(
                 sig.as_index() == (num - 1) as usize && sig.as_index() < NUM_SIGNALS,
                 "Signal index must be in 0..NUM_SIGNALS",
             );
             let expected_bit = 1u64 << (num - 1);
-            kani::assert(sig.bit() == expected_bit, "Signal bit must equal 1 << (num - 1)");
+            kani::assert(
+                sig.bit() == expected_bit,
+                "Signal bit must equal 1 << (num - 1)",
+            );
             kani::assert(
                 (sig.bit() & STANDARD_SIGNAL_MASK) == sig.bit(),
                 "Signal bit must lie within STANDARD_SIGNAL_MASK",
@@ -33,7 +42,10 @@ fn proof_signal_from_num_and_bit_invariants() {
             );
         }
         Err(err) => {
-            kani::assert(err == Errno::Einval, "invalid signal number must return Einval");
+            kani::assert(
+                err == Errno::Einval,
+                "invalid signal number must return Einval",
+            );
             kani::assert(
                 num == 0 || num > 31,
                 "from_num must only reject numbers outside 1..=31",
@@ -58,12 +70,18 @@ fn proof_sigset_bitset_algebra_and_lowest() {
         (a.raw() & !STANDARD_SIGNAL_MASK) == 0,
         "SigSet::from_raw must mask reserved bits",
     );
-    kani::assert(a.is_empty() == (a.len() == 0), "is_empty must agree with len == 0");
+    kani::assert(
+        a.is_empty() == (a.len() == 0),
+        "is_empty must agree with len == 0",
+    );
 
     let u = a.union(b);
     let inter = a.intersection(b);
     let diff = a.difference(b);
-    kani::assert(u.raw() == ((a.raw() | b.raw()) & STANDARD_SIGNAL_MASK), "union mismatch");
+    kani::assert(
+        u.raw() == ((a.raw() | b.raw()) & STANDARD_SIGNAL_MASK),
+        "union mismatch",
+    );
     kani::assert(inter.raw() == (a.raw() & b.raw()), "intersection mismatch");
     kani::assert(diff.raw() == (a.raw() & !b.raw()), "difference mismatch");
 
@@ -82,14 +100,24 @@ fn proof_sigset_bitset_algebra_and_lowest() {
     a.insert(sig);
     kani::assert(a.contains(sig), "insert must set signal bit");
     kani::assert(
-        a.len() == if was_present { len_before } else { len_before + 1 },
+        a.len()
+            == if was_present {
+                len_before
+            } else {
+                len_before + 1
+            },
         "insert len transition mismatch",
     );
 
     a.remove(sig);
     kani::assert(!a.contains(sig), "remove must clear signal bit");
     kani::assert(
-        a.len() == if was_present { len_before - 1 } else { len_before },
+        a.len()
+            == if was_present {
+                len_before - 1
+            } else {
+                len_before
+            },
         "remove len transition mismatch",
     );
 
@@ -120,7 +148,10 @@ fn proof_sigprocmask_and_uncatchable_invariant() {
             );
 
             let prev1 = proc_sig.sigprocmask(how, Some(delta_set));
-            kani::assert(prev1 == Ok(after_init), "sigprocmask must return previous mask");
+            kani::assert(
+                prev1 == Ok(after_init),
+                "sigprocmask must return previous mask",
+            );
             kani::assert(
                 !proc_sig.blocked.contains(Signal::Sigkill)
                     && !proc_sig.blocked.contains(Signal::Sigstop),
@@ -209,20 +240,35 @@ fn proof_pending_queue_coalesce_order_and_invariants() {
     let blocked = SigSet::from_raw(kani::any());
     let mut q = PendingQueue::new();
 
-    kani::assert(q.enqueue(s1, Pid(1), 1) == Ok(true), "first enqueue must succeed");
+    kani::assert(
+        q.enqueue(s1, Pid(1), 1) == Ok(true),
+        "first enqueue must succeed",
+    );
     kani::assert(q.len() == 1 && q.contains(s1), "queue must contain s1");
 
     // Standard POSIX signals coalesce.
-    kani::assert(q.enqueue(s1, Pid(2), 2) == Ok(false), "duplicate signal must coalesce");
+    kani::assert(
+        q.enqueue(s1, Pid(2), 2) == Ok(false),
+        "duplicate signal must coalesce",
+    );
     kani::assert(q.len() == 1, "coalescing must not increase queue length");
 
     let enq2 = q.enqueue(s2, Pid(3), 3);
     if s1 == s2 {
-        kani::assert(enq2 == Ok(false) && q.len() == 1, "same signal must coalesce");
+        kani::assert(
+            enq2 == Ok(false) && q.len() == 1,
+            "same signal must coalesce",
+        );
     } else {
-        kani::assert(enq2 == Ok(true) && q.len() == 2, "distinct signal must enqueue");
+        kani::assert(
+            enq2 == Ok(true) && q.len() == 2,
+            "distinct signal must enqueue",
+        );
     }
-    kani::assert(q.verify_invariants().is_ok(), "queue invariants must hold before dequeue");
+    kani::assert(
+        q.verify_invariants().is_ok(),
+        "queue invariants must hold before dequeue",
+    );
 
     let mut eff_blocked = blocked;
     eff_blocked.strip_uncatchable();
@@ -243,7 +289,10 @@ fn proof_pending_queue_coalesce_order_and_invariants() {
             "delivered signal must be removed from pending mask",
         );
     }
-    kani::assert(q.verify_invariants().is_ok(), "queue invariants must hold after dequeue");
+    kani::assert(
+        q.verify_invariants().is_ok(),
+        "queue invariants must hold after dequeue",
+    );
 }
 
 #[kani::proof]
@@ -271,9 +320,14 @@ fn proof_process_signals_deliver_handler_mask_and_resethand() {
     let Ok(act) = SigAction::new(SigDisposition::Handler(handler), act_mask, flags) else {
         return;
     };
-    kani::assert(proc_sig.sigaction(sig, Some(act)).is_ok(), "set handler must succeed");
     kani::assert(
-        proc_sig.sigprocmask(SigHow::SetMask, Some(init_blocked)).is_ok(),
+        proc_sig.sigaction(sig, Some(act)).is_ok(),
+        "set handler must succeed",
+    );
+    kani::assert(
+        proc_sig
+            .sigprocmask(SigHow::SetMask, Some(init_blocked))
+            .is_ok(),
         "set initial mask must succeed",
     );
     kani::assert(
@@ -294,8 +348,7 @@ fn proof_process_signals_deliver_handler_mask_and_resethand() {
     );
 
     kani::assert(
-        !proc_sig.blocked.contains(Signal::Sigkill)
-            && !proc_sig.blocked.contains(Signal::Sigstop),
+        !proc_sig.blocked.contains(Signal::Sigkill) && !proc_sig.blocked.contains(Signal::Sigstop),
         "handler mask must never block SIGKILL or SIGSTOP",
     );
 

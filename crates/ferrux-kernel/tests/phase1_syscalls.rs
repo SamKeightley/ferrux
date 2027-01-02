@@ -3,9 +3,13 @@ use ferrux_ipc::MAX_PIPES;
 use ferrux_kernel::{DeterministicKernel, KernelEvent};
 use ferrux_mm::{DEFAULT_MMAP_BASE, MprotectPolicy};
 use ferrux_sched::MAX_TASKS;
-use ferrux_signal::{DefaultAction, DeliveryOutcome, SigAction, SigDisposition, SigHow, SigSet, Signal};
+use ferrux_signal::{
+    DefaultAction, DeliveryOutcome, SigAction, SigDisposition, SigHow, SigSet, Signal,
+};
 use ferrux_types::{Errno, Fd, Gid, Pid, Uid, VirtAddr};
-use ferrux_vfs::{F_DUPFD, F_GETFL, F_SETFL, FcntlCmd, MAX_FDS_PER_PROC, O_CLOEXEC, S_IFCHR, S_IFREG};
+use ferrux_vfs::{
+    F_DUPFD, F_GETFL, F_SETFL, FcntlCmd, MAX_FDS_PER_PROC, O_CLOEXEC, S_IFCHR, S_IFREG,
+};
 
 fn with_large_stack<F, R>(f: F) -> Option<R>
 where
@@ -59,7 +63,12 @@ fn mprotect_enforces_wx_and_validates_ranges() {
     let res = with_large_stack(|| -> Result<(), Errno> {
         let mut k = DeterministicKernel::new();
         assert_eq!(
-            k.sys_mprotect(VirtAddr(DEFAULT_MMAP_BASE), 4096, prot_rw()?, MprotectPolicy::EnforceWx),
+            k.sys_mprotect(
+                VirtAddr(DEFAULT_MMAP_BASE),
+                4096,
+                prot_rw()?,
+                MprotectPolicy::EnforceWx
+            ),
             Err(Errno::Esrch)
         );
 
@@ -219,7 +228,10 @@ fn fcntl_handles_getfl_setfl_and_dupfd() {
 
         // Out-of-range F_DUPFD fails with EINVAL; bad FD fails with EBADF.
         assert_eq!(
-            k.sys_fcntl(fd, FcntlCmd::DupFd(Fd(u32::try_from(MAX_FDS_PER_PROC).unwrap_or(16)))),
+            k.sys_fcntl(
+                fd,
+                FcntlCmd::DupFd(Fd(u32::try_from(MAX_FDS_PER_PROC).unwrap_or(16)))
+            ),
             Err(Errno::Einval)
         );
         assert_eq!(k.sys_fcntl(Fd(14), FcntlCmd::GetFl), Err(Errno::Ebadf));

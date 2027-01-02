@@ -13,7 +13,10 @@ const SAMPLE_OPPS: [Opp; 4] = [
 #[test]
 fn opp_validation_and_policy_clamping() {
     // Empty, zero freq/voltage, non-ascending freq, bad threshold rejected
-    assert_eq!(CpufreqPolicy::new(&[], Governor::Performance), Err(Errno::Einval));
+    assert_eq!(
+        CpufreqPolicy::new(&[], Governor::Performance),
+        Err(Errno::Einval)
+    );
     assert_eq!(
         CpufreqPolicy::new(&[Opp::new(0, 700_000)], Governor::Powersave),
         Err(Errno::Einval)
@@ -41,8 +44,8 @@ fn opp_validation_and_policy_clamping() {
         Err(Errno::Einval)
     );
 
-    let mut policy = CpufreqPolicy::new(&SAMPLE_OPPS, Governor::Performance)
-        .unwrap_or_else(|_| unreachable!());
+    let mut policy =
+        CpufreqPolicy::new(&SAMPLE_OPPS, Governor::Performance).unwrap_or_else(|_| unreachable!());
     assert_eq!(policy.limits(), (800_000, 2_400_000));
 
     // Invalid limits rejected without corrupting state
@@ -99,11 +102,8 @@ fn governors_across_utilization_levels_and_accounting() {
 #[test]
 fn hash_state_is_deterministic() {
     let run = || {
-        let mut p = CpufreqPolicy::new(
-            &SAMPLE_OPPS,
-            Governor::Ondemand { up_threshold: 75 },
-        )
-        .unwrap_or_else(|_| unreachable!());
+        let mut p = CpufreqPolicy::new(&SAMPLE_OPPS, Governor::Ondemand { up_threshold: 75 })
+            .unwrap_or_else(|_| unreachable!());
         let h0 = p.hash_state();
         let _ = p.update(90, 25);
         let h1 = p.hash_state();

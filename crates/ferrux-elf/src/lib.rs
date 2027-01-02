@@ -213,7 +213,10 @@ pub struct InterpSegment {
 impl InterpSegment {
     /// Returns the raw interpreter bytes (including the trailing NUL) from `image_bytes`.
     pub fn as_bytes(self, image_bytes: &[u8]) -> Result<&[u8], Errno> {
-        let end = self.file_offset.checked_add(self.filesz).ok_or(Errno::Enoexec)?;
+        let end = self
+            .file_offset
+            .checked_add(self.filesz)
+            .ok_or(Errno::Enoexec)?;
         image_bytes.get(self.file_offset..end).ok_or(Errno::Enoexec)
     }
 
@@ -276,7 +279,10 @@ impl AuxvEntry {
     /// Returns the terminating `AT_NULL` entry.
     #[must_use]
     pub const fn null() -> Self {
-        Self { key: AT_NULL, val: 0 }
+        Self {
+            key: AT_NULL,
+            val: 0,
+        }
     }
 }
 
@@ -579,7 +585,10 @@ fn parse_load_segment(bytes: &[u8], raw: &RawPhdr) -> Result<LoadSegment, Errno>
         return Err(Errno::Enoexec);
     }
 
-    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    let file_end = raw
+        .p_offset
+        .checked_add(raw.p_filesz)
+        .ok_or(Errno::Enoexec)?;
     if file_end > bytes.len() {
         return Err(Errno::Enoexec);
     }
@@ -610,7 +619,10 @@ fn parse_tls_segment(bytes: &[u8], raw: &RawPhdr) -> Result<TlsSegment, Errno> {
     if raw.p_filesz_u64 > raw.p_memsz {
         return Err(Errno::Enoexec);
     }
-    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    let file_end = raw
+        .p_offset
+        .checked_add(raw.p_filesz)
+        .ok_or(Errno::Enoexec)?;
     if file_end > bytes.len() {
         return Err(Errno::Enoexec);
     }
@@ -634,7 +646,10 @@ fn parse_interp_segment(bytes: &[u8], raw: &RawPhdr) -> Result<InterpSegment, Er
     if raw.p_filesz == 0 {
         return Err(Errno::Enoexec);
     }
-    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    let file_end = raw
+        .p_offset
+        .checked_add(raw.p_filesz)
+        .ok_or(Errno::Enoexec)?;
     let interp_bytes = bytes.get(raw.p_offset..file_end).ok_or(Errno::Enoexec)?;
     if interp_bytes.last() != Some(&0) {
         return Err(Errno::Enoexec);
@@ -649,7 +664,10 @@ fn parse_phdr_segment(bytes: &[u8], raw: &RawPhdr) -> Result<PhdrSegment, Errno>
     if raw.p_filesz_u64 > raw.p_memsz {
         return Err(Errno::Enoexec);
     }
-    let file_end = raw.p_offset.checked_add(raw.p_filesz).ok_or(Errno::Enoexec)?;
+    let file_end = raw
+        .p_offset
+        .checked_add(raw.p_filesz)
+        .ok_or(Errno::Enoexec)?;
     if file_end > bytes.len() {
         return Err(Errno::Enoexec);
     }
@@ -1508,8 +1526,14 @@ mod tests {
     #[test]
     fn parse_elf64_for_arch_rejects_mismatched_arch() {
         let x86 = valid_elf64();
-        assert_eq!(parse_elf64_for_arch(&x86, ElfArch::AArch64), Err(Errno::Enoexec));
-        assert_eq!(parse_elf64_for_arch(&x86, ElfArch::RiscV64), Err(Errno::Enoexec));
+        assert_eq!(
+            parse_elf64_for_arch(&x86, ElfArch::AArch64),
+            Err(Errno::Enoexec)
+        );
+        assert_eq!(
+            parse_elf64_for_arch(&x86, ElfArch::RiscV64),
+            Err(Errno::Enoexec)
+        );
     }
 
     #[test]
@@ -1614,7 +1638,10 @@ mod tests {
                     align: 16,
                 })
             );
-            assert_eq!(img.tls.and_then(TlsSegment::end_vaddr), Some(VirtAddr(0x1360)));
+            assert_eq!(
+                img.tls.and_then(TlsSegment::end_vaddr),
+                Some(VirtAddr(0x1360))
+            );
             assert!(img.interp.is_some());
             if let Some(interp) = img.interp {
                 assert_eq!(interp.as_bytes(&buf), Ok(&interp_str[..]));
@@ -1663,7 +1690,10 @@ mod tests {
                 p_align: 8,
             },
         );
-        assert_eq!(parse_elf64_for_arch(&bad_tls, ElfArch::AArch64), Err(Errno::Enoexec));
+        assert_eq!(
+            parse_elf64_for_arch(&bad_tls, ElfArch::AArch64),
+            Err(Errno::Enoexec)
+        );
 
         // Duplicate PT_TLS
         let mut dup_tls = [0u8; 4096];
@@ -1692,7 +1722,10 @@ mod tests {
         };
         write_phdr(&mut dup_tls, 120, tls_spec);
         write_phdr(&mut dup_tls, 176, tls_spec);
-        assert_eq!(parse_elf64_for_arch(&dup_tls, ElfArch::AArch64), Err(Errno::Enoexec));
+        assert_eq!(
+            parse_elf64_for_arch(&dup_tls, ElfArch::AArch64),
+            Err(Errno::Enoexec)
+        );
     }
 
     #[test]
@@ -1904,7 +1937,10 @@ mod kani_proofs {
         let p_flags: u32 = kani::any();
         let prot = ProtFlags::from_elf_flags(p_flags);
         kani::assert(prot.read == ((p_flags & PF_R) != 0), "PF_R decode mismatch");
-        kani::assert(prot.write == ((p_flags & PF_W) != 0), "PF_W decode mismatch");
+        kani::assert(
+            prot.write == ((p_flags & PF_W) != 0),
+            "PF_W decode mismatch",
+        );
         kani::assert(prot.exec == ((p_flags & PF_X) != 0), "PF_X decode mismatch");
         kani::assert(
             prot.is_wx() == (prot.write && prot.exec),
@@ -1932,7 +1968,10 @@ mod kani_proofs {
         };
 
         let expected_end = a.vaddr.0.checked_add(a.memsz).map(VirtAddr);
-        kani::assert(a.end_vaddr() == expected_end, "LoadSegment end_vaddr mismatch");
+        kani::assert(
+            a.end_vaddr() == expected_end,
+            "LoadSegment end_vaddr mismatch",
+        );
 
         let probe = VirtAddr(kani::any());
         match expected_end {
@@ -2055,7 +2094,10 @@ mod kani_proofs {
                             .is_some_and(|end| end <= buf.len()),
                         "PT_LOAD file bytes must stay in buffer bounds",
                     );
-                    kani::assert(seg.end_vaddr().is_some(), "PT_LOAD vaddr range must not overflow");
+                    kani::assert(
+                        seg.end_vaddr().is_some(),
+                        "PT_LOAD vaddr range must not overflow",
+                    );
                     kani::assert(!seg.prot.is_wx(), "PT_LOAD must not be W+X");
 
                     for j in (i + 1)..MAX_LOAD_SEGMENTS {
@@ -2129,7 +2171,10 @@ mod kani_proofs {
         }
 
         let finished = builder.finish();
-        kani::assert(finished.is_ok(), "finish must succeed when AT_NULL slot is reserved");
+        kani::assert(
+            finished.is_ok(),
+            "finish must succeed when AT_NULL slot is reserved",
+        );
         if let Ok(auxv) = finished {
             kani::assert(
                 auxv.len() <= MAX_AUXV_ENTRIES,

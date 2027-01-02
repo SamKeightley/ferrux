@@ -249,7 +249,11 @@ fn vma_non_aligned_lengths_and_hint_fallback() {
         mm.sys_mmap_anon(
             space,
             VirtAddr(0),
-            pages(u64::try_from(MAX_PAGES_PER_VMA).unwrap_or(0).saturating_add(1)),
+            pages(
+                u64::try_from(MAX_PAGES_PER_VMA)
+                    .unwrap_or(0)
+                    .saturating_add(1)
+            ),
             PROT_RW
         ),
         Err(Errno::Enomem)
@@ -684,7 +688,10 @@ fn address_space_exhaustion_and_reuse_recovery() {
         let Ok(sid) = sid_res else {
             return;
         };
-        assert!(mm.sys_mmap_anon(sid, VirtAddr(0), pages(2), PROT_RW).is_ok());
+        assert!(
+            mm.sys_mmap_anon(sid, VirtAddr(0), pages(2), PROT_RW)
+                .is_ok()
+        );
         *slot = Some(sid);
         check_invariants(&mm);
     }
@@ -788,10 +795,9 @@ fn run_deterministic_trace(mm: &mut MemoryManager, seed: u64, steps: u32) -> [u6
                 }
             }
             4 => {
-                if let (Some(Some(sid)), Some(last)) = (
-                    spaces.get(slot_idx).copied(),
-                    last_addr.get_mut(slot_idx),
-                ) && let Some((addr, len)) = last.take()
+                if let (Some(Some(sid)), Some(last)) =
+                    (spaces.get(slot_idx).copied(), last_addr.get_mut(slot_idx))
+                    && let Some((addr, len)) = last.take()
                 {
                     let _ = mm.sys_munmap(sid, addr, len);
                 }

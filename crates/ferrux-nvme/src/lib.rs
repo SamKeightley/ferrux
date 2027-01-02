@@ -419,12 +419,7 @@ impl<const DEPTH: usize> NvmeQueuePair<DEPTH> {
     ///
     /// Returns [`Errno::Eagain`] if the CQ is full, or [`Errno::Einval`] if
     /// `cid` is not currently tracked as in flight.
-    pub fn complete(
-        &mut self,
-        cid: u16,
-        result: u32,
-        status_field: u16,
-    ) -> Result<NvmeCqe, Errno> {
+    pub fn complete(&mut self, cid: u16, result: u32, status_field: u16) -> Result<NvmeCqe, Errno> {
         if DEPTH == 0 || self.cq_count >= DEPTH {
             return Err(Errno::Eagain);
         }

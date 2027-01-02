@@ -1,6 +1,4 @@
-use ferrux_iommu::{
-    DeviceId, FaultReason, Iommu, IommuAccess, IommuPerms, Iova, PhysAddr,
-};
+use ferrux_iommu::{DeviceId, FaultReason, Iommu, IommuAccess, IommuPerms, Iova, PhysAddr};
 use ferrux_types::{Errno, PAGE_SIZE};
 
 #[test]
@@ -106,7 +104,13 @@ fn overlap_unaligned_overflow_and_capacity_errors() {
         Err(Errno::Einval)
     );
     assert_eq!(
-        iommu.map(d, Iova(u64::MAX - PAGE_SIZE + 1), PhysAddr(0x2000), PAGE_SIZE * 2, rw),
+        iommu.map(
+            d,
+            Iova(u64::MAX - PAGE_SIZE + 1),
+            PhysAddr(0x2000),
+            PAGE_SIZE * 2,
+            rw
+        ),
         Err(Errno::Einval)
     );
 
