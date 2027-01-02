@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #![forbid(unsafe_code)]
 
 use ferrux_netlink::{
@@ -126,7 +127,7 @@ fn nested_tlv_encode_and_decode_with_alignment() -> Result<(), Errno> {
     let a2 = iter.next().ok_or(Errno::Eio)??;
     assert_eq!(a2.attr_type(), 2);
     assert_eq!(a2.payload, b"lo");
-    assert_eq!(usize::from(a2.nla_len), NLA_HDRLEN + 2);
+    assert_eq!(usize::from(a2.nla_len), NLA_HDRLEN.saturating_add(2));
 
     let a3 = iter.next().ok_or(Errno::Eio)??;
     assert_eq!(a3.attr_type(), 3);
