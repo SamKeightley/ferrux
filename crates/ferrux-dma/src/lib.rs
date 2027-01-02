@@ -15,6 +15,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod iommu;
+
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId};
 
 /// Default maximum number of concurrent DMA mappings in [`DmaPool`].

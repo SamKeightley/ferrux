@@ -273,6 +273,12 @@ impl Default for ChaCha20Csprng {
     }
 }
 
+impl ferrux_traits::EntropySource for ChaCha20Csprng {
+    fn fill_entropy(&mut self, dst: &mut [u8]) -> Result<(), Errno> {
+        self.fill_bytes(dst).map_err(CsprngError::to_errno)
+    }
+}
+
 impl ChaCha20Csprng {
     /// Creates a new unseeded CSPRNG with zeroed internal state.
     #[must_use]

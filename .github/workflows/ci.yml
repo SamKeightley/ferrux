@@ -28,11 +28,23 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check root crate feature matrix
+        run: |
+          cargo check --locked -p ferrux --no-default-features
+          cargo check --locked -p ferrux --no-default-features --features ds
+          cargo check --locked -p ferrux --no-default-features --features crypto
+          cargo check --locked -p ferrux --no-default-features --features fmt
+          cargo check --locked -p ferrux --no-default-features --features compress
+          cargo check --locked -p ferrux --all-features
+
       - name: Run Clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --locked --workspace --no-fail-fast
+
+      - name: Run Deterministic Simulation Testing (DST)
+        run: cargo run --locked -p ferrux-sim
 
   fitness-and-commits:
     name: Interlinked Fitness & Commit Hygiene
@@ -74,15 +86,14 @@ jobs:
                           errors.append(f"Prod .unwrap( found at {norm}:{idx}")
 
           if over_cap:
-              print("::warning::Files exceeding 1500-line cap (scheduled for Phase 3 splits):")
               for p, n in over_cap:
-                  print(f"  {p}: {n} lines")
+                  errors.append(f"Module exceeds 1500-line cap: {p} ({n} lines)")
 
           if errors:
               for e in errors:
                   print(f"::error::{e}")
               sys.exit(1)
-          print(f"Fitness check passed (AGENTS.md={agents_lines}/100, over_cap_advisory={len(over_cap)})")
+          print(f"Fitness check passed (AGENTS.md={agents_lines}/100, maxFileLines_violations=0)")
           PY
 
       - name: Check Conventional Commits & zero AI trailers on PR

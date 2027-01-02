@@ -12,6 +12,8 @@
 use core::slice;
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId};
 
+pub mod splice;
+
 /// Fixed per-pipe ring buffer capacity in bytes (must be a power of two).
 pub const PIPE_BUF_SIZE: usize = 256;
 

@@ -21,21 +21,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-aio"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-alsa"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-audit"
+name = "ferrux-block"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -49,42 +35,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-can"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-cgroup"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-clk"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-cpufreq"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-cpuset"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-cred"
+name = "ferrux-bus"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -95,19 +46,12 @@ name = "ferrux-csprng"
 version = "0.1.0"
 dependencies = [
  "ferrux",
+ "ferrux-traits",
  "ferrux-types",
 ]
 
 [[package]]
-name = "ferrux-devtmpfs"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
- "ferrux-vfs",
-]
-
-[[package]]
-name = "ferrux-dm"
+name = "ferrux-diag"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -124,32 +68,12 @@ dependencies = [
 name = "ferrux-drivers-virtio"
 version = "0.1.0"
 dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-drm"
-version = "0.1.0"
-dependencies = [
+ "ferrux-traits",
  "ferrux-types",
 ]
 
 [[package]]
 name = "ferrux-ds"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-edac"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-efivar"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -166,13 +90,7 @@ dependencies = [
 name = "ferrux-epoll"
 version = "0.1.0"
 dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-evdev"
-version = "0.1.0"
-dependencies = [
+ "ferrux-traits",
  "ferrux-types",
 ]
 
@@ -188,33 +106,21 @@ name = "ferrux-ext2"
 version = "0.1.0"
 dependencies = [
  "ferrux-abi",
+ "ferrux-traits",
  "ferrux-types",
  "ferrux-vfs",
 ]
 
 [[package]]
-name = "ferrux-extcon"
+name = "ferrux-firmware"
 version = "0.1.0"
 dependencies = [
+ "ferrux",
  "ferrux-types",
 ]
 
 [[package]]
-name = "ferrux-fanotify"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-fb"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-flock"
+name = "ferrux-fs-extras"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -222,13 +128,6 @@ dependencies = [
 
 [[package]]
 name = "ferrux-futex"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-gpio"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -270,65 +169,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-hid"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-hv"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-hwmon"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-i2c"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-initramfs"
-version = "0.1.0"
-dependencies = [
- "ferrux-abi",
- "ferrux-types",
- "ferrux-vfs",
-]
-
-[[package]]
-name = "ferrux-inotify"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
 name = "ferrux-io-uring"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-iommu"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-ioprio"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -342,7 +183,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-irq"
+name = "ferrux-isolation"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -368,49 +209,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-kexec"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-keyring"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-kmsg"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-landlock"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-loop"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-mdio"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-memfd"
+name = "ferrux-media-input"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -421,20 +220,7 @@ name = "ferrux-mm"
 version = "0.1.0"
 dependencies = [
  "ferrux-abi",
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-mmc"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-mmio"
-version = "0.1.0"
-dependencies = [
+ "ferrux-traits",
  "ferrux-types",
 ]
 
@@ -443,23 +229,9 @@ name = "ferrux-mount"
 version = "0.1.0"
 dependencies = [
  "ferrux-ext2",
- "ferrux-initramfs",
+ "ferrux-pseudofs",
  "ferrux-types",
  "ferrux-vfs",
-]
-
-[[package]]
-name = "ferrux-mqueue"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-msg"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
 ]
 
 [[package]]
@@ -477,56 +249,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-ns"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-nvme"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-nvmem"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
 name = "ferrux-pci"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-perf"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-pidfd"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-pinctrl"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-power"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -540,69 +263,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-procfs"
+name = "ferrux-pseudofs"
 version = "0.1.0"
 dependencies = [
  "ferrux-abi",
+ "ferrux-traits",
  "ferrux-types",
  "ferrux-vfs",
-]
-
-[[package]]
-name = "ferrux-pstore"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-ptrace"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-pty"
-version = "0.1.0"
-dependencies = [
- "ferrux-tty",
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-pwm"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-quota"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-regulator"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-rlimit"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-rtc"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
 ]
 
 [[package]]
@@ -615,25 +282,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-sec"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-seccomp"
-version = "0.1.0"
-
-[[package]]
-name = "ferrux-sem"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-shm"
+name = "ferrux-security"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -641,13 +290,6 @@ dependencies = [
 
 [[package]]
 name = "ferrux-signal"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-signalfd"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -664,42 +306,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-smbios"
+name = "ferrux-soc"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
 ]
 
 [[package]]
-name = "ferrux-spi"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-splice"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-swap"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-sysctl"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-sysfs"
+name = "ferrux-sysv-ipc"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",
@@ -714,40 +328,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrux-thermal"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
 name = "ferrux-timer"
 version = "0.1.0"
 dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-timerfd"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-tmpfs"
-version = "0.1.0"
-dependencies = [
- "ferrux-abi",
- "ferrux-types",
- "ferrux-vfs",
-]
-
-[[package]]
-name = "ferrux-tpm"
-version = "0.1.0"
-dependencies = [
- "ferrux",
  "ferrux-types",
 ]
 
@@ -762,6 +345,7 @@ dependencies = [
 name = "ferrux-tty"
 version = "0.1.0"
 dependencies = [
+ "ferrux-traits",
  "ferrux-types",
 ]
 
@@ -773,14 +357,7 @@ version = "0.1.0"
 name = "ferrux-uart"
 version = "0.1.0"
 dependencies = [
- "ferrux-tty",
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-usb"
-version = "0.1.0"
-dependencies = [
+ "ferrux-traits",
  "ferrux-types",
 ]
 
@@ -790,33 +367,5 @@ version = "0.1.0"
 dependencies = [
  "ferrux-abi",
  "ferrux-ipc",
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-virtio"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-watchdog"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-wmi"
-version = "0.1.0"
-dependencies = [
- "ferrux-types",
-]
-
-[[package]]
-name = "ferrux-xattr"
-version = "0.1.0"
-dependencies = [
  "ferrux-types",
 ]

@@ -6,7 +6,7 @@
 //! coupling directly to `ferrux-epoll` internals.
 
 use crate::{EpollEvent, EpollFlags, EpollId};
-use ferrux_types::Fd;
+use ferrux_types::{Fd, PollFlags};
 
 /// Kernel object class reporting readiness through `epoll`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -262,6 +262,42 @@ pub trait ReadinessProvider {
     /// non-pollable descriptors (or [`EpollFlags::EPOLLHUP`] / [`EpollFlags::EPOLLERR`]
     /// if the descriptor has hung up or faulted).
     fn poll_fd_readiness(&self, fd: Fd) -> EpollFlags;
+}
+
+impl ferrux_traits::ReadinessSource for ReadinessSnapshot {
+    fn poll_readiness(&self) -> PollFlags {
+        self.flags.to_poll_flags()
+    }
+}
+
+/// Zero-cost adapter exposing any local [`ReadinessSource`] or [`ReadinessProvider`]
+/// through the shared [`ferrux_traits`] readiness contracts.
+#[derive(Debug, Copy, Clone)]
+pub struct ReadinessBridge<'a, T: ?Sized>(pub &'a T);
+
+impl<T: ReadinessSource + ?Sized> ferrux_traits::ReadinessSource for ReadinessBridge<'_, T> {
+    fn poll_readiness(&self) -> PollFlags {
+        self.0.readiness_flags().to_poll_flags()
+    }
+}
+
+impl<T: ReadinessProvider + ?Sized> ferrux_traits::ReadinessProvider for ReadinessBridge<'_, T> {
+    fn poll_fd_readiness(&self, fd: Fd) -> PollFlags {
+        self.0.poll_fd_readiness(fd).to_poll_flags()
+    }
+}
+
+/// Zero-cost adapter exposing any [`ferrux_traits::ReadinessProvider`] to local
+/// `ferrux-epoll` helpers (`poll_with_provider`, `do_poll`, `do_select`).
+#[derive(Debug, Copy, Clone)]
+pub struct TraitProviderAdapter<'a, T: ?Sized>(pub &'a T);
+
+impl<T: ferrux_traits::ReadinessProvider + ?Sized> ReadinessProvider
+    for TraitProviderAdapter<'_, T>
+{
+    fn poll_fd_readiness(&self, fd: Fd) -> EpollFlags {
+        EpollFlags::from_poll_flags(self.0.poll_fd_readiness(fd))
+    }
 }
 
 /// Dispatched notification emitted when a readiness push matches an epoll watch.

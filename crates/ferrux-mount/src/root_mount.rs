@@ -6,7 +6,7 @@
 //! lookup, and bounded reads.
 
 use ferrux_ext2::{Ext2Error, Ext2Fs};
-use ferrux_initramfs::{CpioArchive, PopulateReport};
+use ferrux_pseudofs::initramfs::{CpioArchive, PopulateReport};
 use ferrux_types::{DeterministicHasher, Errno};
 use ferrux_vfs::{FileStat, VfsState};
 

@@ -9,7 +9,7 @@ repository.workspace = true
 ferrux-types = { path = "../ferrux-types" }
 ferrux-vfs = { path = "../ferrux-vfs" }
 ferrux-ext2 = { path = "../ferrux-ext2" }
-ferrux-initramfs = { path = "../ferrux-initramfs" }
+ferrux-pseudofs = { path = "../ferrux-pseudofs" }
 
 [lints]
 workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "ferrux-pseudofs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ferrux-abi = { path = "../ferrux-abi" }
+ferrux-traits = { path = "../ferrux-traits" }
+ferrux-types = { path = "../ferrux-types" }
+ferrux-vfs = { path = "../ferrux-vfs" }
+
+[lints]
+workspace = true

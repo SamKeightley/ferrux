@@ -16,6 +16,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod aer;
+
 use ferrux_types::Errno;
 
 /// Standard PCI configuration space size (non-extended).

@@ -13,10 +13,14 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-pub use ferrux_tty::{CharDevice, ConsoleDevice};
+pub use ferrux_traits::{CharDevice, ConsoleDevice};
 
-use ferrux_tty::poll;
-use ferrux_types::{DeterministicHasher, Errno};
+use ferrux_types::{DeterministicHasher, DevId, Errno, PollFlags};
+
+/// Standard Linux serial TTY major number (`TTY_MAJOR`).
+pub const UART_TTY_MAJOR: u32 = 4;
+/// Standard Linux `ttyS0` minor number.
+pub const UART_TTYS0_MINOR: u32 = 64;
 
 /// Receive Buffer / Transmit Holding / Divisor Latch Low (`offset 0`).
 pub const REG_RBR_THR_DLL: u8 = 0;
@@ -418,13 +422,17 @@ impl<const FIFO_CAP: usize> Uart16550<FIFO_CAP> {
 }
 
 impl<const FIFO_CAP: usize> CharDevice for Uart16550<FIFO_CAP> {
-    fn char_read(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
-        if out.is_empty() {
+    fn dev_id(&self) -> DevId {
+        DevId::makedev(UART_TTY_MAJOR, UART_TTYS0_MINOR)
+    }
+
+    fn read(&mut self, dst: &mut [u8]) -> Result<usize, Errno> {
+        if dst.is_empty() {
             return Ok(0);
         }
         self.overrun = false;
         let mut read = 0usize;
-        for slot in out.iter_mut() {
+        for slot in dst.iter_mut() {
             match self.rx_fifo.pop() {
                 Some(byte) => {
                     *slot = byte;
@@ -440,7 +448,7 @@ impl<const FIFO_CAP: usize> CharDevice for Uart16550<FIFO_CAP> {
         }
     }
 
-    fn char_write(&mut self, src: &[u8]) -> Result<usize, Errno> {
+    fn write(&mut self, src: &[u8]) -> Result<usize, Errno> {
         if src.is_empty() {
             return Ok(0);
         }
@@ -464,10 +472,10 @@ impl<const FIFO_CAP: usize> CharDevice for Uart16550<FIFO_CAP> {
         }
     }
 
-    fn poll_ready(&self) -> u32 {
-        let mut flags = 0u32;
+    fn poll_readiness(&self) -> PollFlags {
+        let mut flags = PollFlags::empty();
         if !self.rx_fifo.is_empty() {
-            flags |= poll::POLLIN;
+            flags |= PollFlags::POLLIN;
         }
         let tx_ready = if self.is_loopback() {
             !self.rx_fifo.is_full()
@@ -475,16 +483,24 @@ impl<const FIFO_CAP: usize> CharDevice for Uart16550<FIFO_CAP> {
             !self.tx_fifo.is_full()
         };
         if tx_ready {
-            flags |= poll::POLLOUT;
+            flags |= PollFlags::POLLOUT;
         }
         if self.overrun {
-            flags |= poll::POLLERR;
+            flags |= PollFlags::POLLERR;
         }
         flags
     }
 }
 
-impl<const FIFO_CAP: usize> ConsoleDevice for Uart16550<FIFO_CAP> {}
+impl<const FIFO_CAP: usize> ConsoleDevice for Uart16550<FIFO_CAP> {
+    fn write_console(&mut self, bytes: &[u8]) -> Result<usize, Errno> {
+        CharDevice::write(self, bytes)
+    }
+
+    fn flush_console(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -493,17 +509,22 @@ mod tests {
     #[test]
     fn uart_console_device_read_write_and_backpressure() -> Result<(), Errno> {
         let mut uart: Uart16550<2> = Uart16550::new();
-        assert!(uart.is_console_ready());
-        assert_eq!(uart.poll_ready(), poll::POLLOUT);
-        assert_eq!(uart.read_byte()?, None);
+        assert_eq!(
+            uart.dev_id(),
+            DevId::makedev(UART_TTY_MAJOR, UART_TTYS0_MINOR)
+        );
+        assert_eq!(uart.poll_readiness(), PollFlags::POLLOUT);
+        let mut one = [0u8; 1];
+        assert_eq!(uart.read(&mut one), Err(Errno::Eagain));
 
-        uart.write_byte(b'A')?;
-        uart.write_byte(b'B')?;
-        assert_eq!(uart.poll_ready(), 0);
-        assert_eq!(uart.write_byte(b'C'), Err(Errno::Eagain));
+        assert_eq!(uart.write_console(b"A")?, 1);
+        assert_eq!(uart.write_console(b"B")?, 1);
+        uart.flush_console()?;
+        assert_eq!(uart.poll_readiness(), PollFlags::empty());
+        assert_eq!(uart.write_console(b"C"), Err(Errno::Eagain));
         assert_eq!(uart.pop_tx(), Some(b'A'));
         assert_eq!(uart.pop_tx(), Some(b'B'));
-        assert!(uart.is_console_ready());
+        assert!(uart.poll_readiness().contains(PollFlags::POLLOUT));
         Ok(())
     }
 
@@ -513,11 +534,13 @@ mod tests {
         assert!(uart.push_rx(0x42));
         assert!(!uart.push_rx(0x43));
         assert_eq!(
-            uart.poll_ready(),
-            poll::POLLIN | poll::POLLOUT | poll::POLLERR
+            uart.poll_readiness(),
+            PollFlags::POLLIN | PollFlags::POLLOUT | PollFlags::POLLERR
         );
-        assert_eq!(uart.read_byte()?, Some(0x42));
-        assert_eq!(uart.read_byte()?, None);
+        let mut one = [0u8; 1];
+        assert_eq!(uart.read(&mut one)?, 1);
+        assert_eq!(one, [0x42]);
+        assert_eq!(uart.read(&mut one), Err(Errno::Eagain));
         Ok(())
     }
 }
