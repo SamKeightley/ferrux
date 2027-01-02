@@ -1,9 +1,12 @@
 //! Deterministic, fixed-capacity DRM/KMS mode-setting and dumb framebuffer state model.
 //!
 //! Provides `#![no_std]`, `#![forbid(unsafe_code)]`, zero-heap implementations of:
-//! - [`DisplayMode`], [`DumbFb`] (checked pitch/size overflow), [`Crtc`], and [`Connector`].
+//! - [`DisplayMode`], [`DumbFb`] (checked pitch/size overflow and stride alignment), [`Crtc`],
+//!   and [`Connector`].
 //! - Atomic modeset validation ([`DrmDevice::commit_modeset`]) that rejects disconnected
 //!   connectors, unaligned/undersized framebuffers, or invalid IDs without mutating active state.
+//! - Atomic [`DrmDevice::page_flip`], [`DrmDevice::disable_crtc`], and busy-checked
+//!   [`DrmDevice::destroy_dumb_fb`].
 //! - Monotonic per-CRTC [`DrmDevice::tick_vblank`] counter.
 //! - Deterministic [`DrmDevice::hash_state`] hashing via [`DeterministicHasher`].
 
@@ -57,6 +60,12 @@ impl DisplayMode {
         }
         Ok(())
     }
+
+    /// Returns total pixel count (`width * height`) using checked arithmetic.
+    #[must_use]
+    pub const fn pixel_count(self) -> Option<u64> {
+        (self.width as u64).checked_mul(self.height as u64)
+    }
 }
 
 /// Dumb linear framebuffer metadata with checked size and pitch calculation.
@@ -101,6 +110,18 @@ impl DumbFb {
             pitch,
             size,
         })
+    }
+
+    /// Returns `Ok(())` if `pitch` is aligned to a non-zero power-of-two `align_bytes`.
+    pub const fn validate_stride_alignment(&self, align_bytes: u32) -> Result<(), Errno> {
+        if align_bytes == 0 || !align_bytes.is_power_of_two() {
+            return Err(Errno::Einval);
+        }
+        let mask = align_bytes.wrapping_sub(1);
+        if (self.pitch & mask) != 0 {
+            return Err(Errno::Einval);
+        }
+        Ok(())
     }
 
     /// Returns `true` if pitch is aligned to bytes-per-pixel and `size` covers `height * pitch`.
@@ -265,6 +286,26 @@ impl<const MAX_CRTCS: usize, const MAX_CONNECTORS: usize, const MAX_FBS: usize>
         Err(Errno::Enospc)
     }
 
+    /// Frees a dumb framebuffer slot if it is not currently bound to any active CRTC.
+    ///
+    /// Returns [`Errno::Enoent`] if `fb_id` does not exist, or [`Errno::Ebusy`] if it is
+    /// actively being scanned out.
+    pub fn destroy_dumb_fb(&mut self, fb_id: FbId) -> Result<(), Errno> {
+        let in_use = self.crtcs.iter().flatten().any(|c| c.fb_id == Some(fb_id));
+        if in_use {
+            return Err(Errno::Ebusy);
+        }
+        for slot in &mut self.fbs {
+            if let Some(fb) = slot
+                && fb.id == fb_id
+            {
+                *slot = None;
+                return Ok(());
+            }
+        }
+        Err(Errno::Enoent)
+    }
+
     /// Looks up a CRTC by identifier.
     #[must_use]
     pub fn crtc(&self, id: CrtcId) -> Option<&Crtc> {
@@ -330,6 +371,46 @@ impl<const MAX_CRTCS: usize, const MAX_CONNECTORS: usize, const MAX_FBS: usize>
             c.crtc_id = Some(req.crtc_id);
         }
 
+        Ok(())
+    }
+
+    /// Atomically swaps the scanout framebuffer on an active CRTC without changing mode
+    /// or connector bindings. Leaves state unchanged if validation fails.
+    pub fn page_flip(&mut self, crtc_id: CrtcId, fb_id: FbId) -> Result<(), Errno> {
+        let active_mode = self
+            .crtc(crtc_id)
+            .ok_or(Errno::Enoent)?
+            .active_mode
+            .ok_or(Errno::Einval)?;
+        let fb = self.fb(fb_id).ok_or(Errno::Enoent)?;
+        if !fb.is_valid_for_mode(active_mode) {
+            return Err(Errno::Einval);
+        }
+        if let Some(crtc) = self.crtcs.iter_mut().flatten().find(|c| c.id == crtc_id) {
+            crtc.fb_id = Some(fb_id);
+        }
+        Ok(())
+    }
+
+    /// Disables an active CRTC and clears its paired connector binding.
+    pub fn disable_crtc(&mut self, crtc_id: CrtcId) -> Result<(), Errno> {
+        let connector_id = {
+            let crtc = self
+                .crtcs
+                .iter_mut()
+                .flatten()
+                .find(|c| c.id == crtc_id)
+                .ok_or(Errno::Enoent)?;
+            crtc.active_mode = None;
+            crtc.fb_id = None;
+            crtc.connector_id.take()
+        };
+        if let Some(cid) = connector_id
+            && let Some(conn) = self.connectors.iter_mut().flatten().find(|c| c.id == cid)
+        {
+            conn.crtc_id = None;
+            conn.mode = None;
+        }
         Ok(())
     }
 
