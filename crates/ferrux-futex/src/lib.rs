@@ -1,7 +1,18 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod pi;
+pub mod robust;
+pub mod waitv;
+
 use ferrux_types::{DeterministicHasher, Errno, Pid, VirtAddr};
+
+pub use pi::{MAX_PI_FUTEXES, MAX_PI_WAITERS, PiFutexLock, PiFutexTable, PiLockOutcome, PiWaiter};
+pub use robust::{
+    FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS, MAX_ROBUST_OWNERS, ROBUST_LIST_LIMIT,
+    RobustExitReport, RobustListEntry, RobustListHead, RobustListRegistry,
+};
+pub use waitv::{FUTEX_WAITV_MAX, FutexWaitvEntry, MAX_WAITV_GROUPS, WaitvTable};
 
 /// Fixed capacity of the deterministic futex wait-queue table.
 pub const MAX_WAITERS: usize = 64;
