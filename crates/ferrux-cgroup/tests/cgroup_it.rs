@@ -278,3 +278,79 @@ fn state_hash_is_deterministic_and_order_independent_for_procs() -> Result<(), E
     assert_ne!(before, tree.hash_state());
     Ok(())
 }
+
+#[test]
+fn effective_limits_exit_proc_and_invariants() -> Result<(), Errno> {
+    let mut tree = CgroupTree::new();
+    let root = tree.root();
+    let parent = tree.create_cgroup(root, b"slice")?;
+    let child = tree.create_cgroup(parent, b"svc")?;
+
+    tree.set_pids_max(root, Limit::Value(10))?;
+    tree.set_pids_max(parent, Limit::Value(4))?;
+    tree.set_pids_max(child, Limit::Value(8))?;
+    assert_eq!(tree.effective_pids_max(child)?, Limit::Value(4));
+
+    tree.set_memory_limits(root, Limit::Max, Limit::Value(65_536))?;
+    tree.set_memory_limits(parent, Limit::Max, Limit::Value(16_384))?;
+    tree.set_memory_limits(child, Limit::Max, Limit::Value(32_768))?;
+    assert_eq!(tree.effective_memory_max(child)?, Limit::Value(16_384));
+
+    // Parent has 20ms / 100ms (0.20), child has 30ms / 100ms (0.30) -> parent wins.
+    tree.set_cpu_max(parent, Limit::Value(20_000), 100_000)?;
+    tree.set_cpu_max(child, Limit::Value(30_000), 100_000)?;
+    assert_eq!(tree.effective_cpu_max(child)?, (Limit::Value(20_000), 100_000));
+
+    // Attach, charge, migrate, and exit -> invariants hold at every step.
+    tree.attach_proc(child, Pid(100), 4096)?;
+    tree.charge_memory(Pid(100), 2048)?;
+    tree.verify_invariants()?;
+
+    let reclaimed = tree.exit_proc(Pid(100))?;
+    assert_eq!(reclaimed, 6144);
+    assert_eq!(tree.proc_count(), 0);
+    assert_eq!(tree.cgroup_stat(root)?.memory_current, 0);
+    assert_eq!(tree.cgroup_stat(root)?.pids_current, 0);
+    tree.verify_invariants()?;
+    Ok(())
+}
+
+#[test]
+fn io_window_state_affects_deterministic_hash() -> Result<(), Errno> {
+    let mut t1 = CgroupTree::new();
+    let cg1 = t1.create_cgroup(t1.root(), b"io")?;
+    t1.set_io_max(
+        cg1,
+        IoLimits {
+            rbps_max: Limit::Value(4096),
+            wbps_max: Limit::Max,
+            riops_max: Limit::Max,
+            wiops_max: Limit::Max,
+        },
+        1_000_000,
+    )?;
+    t1.attach_proc(cg1, Pid(1), 0)?;
+    let _ = t1.charge_io_read(Pid(1), 0, 512)?;
+
+    let mut t2 = CgroupTree::new();
+    let cg2 = t2.create_cgroup(t2.root(), b"io")?;
+    t2.set_io_max(
+        cg2,
+        IoLimits {
+            rbps_max: Limit::Value(4096),
+            wbps_max: Limit::Max,
+            riops_max: Limit::Max,
+            wiops_max: Limit::Max,
+        },
+        1_000_000,
+    )?;
+    t2.attach_proc(cg2, Pid(1), 0)?;
+    let _ = t2.charge_io_read(Pid(1), 0, 256)?;
+    let _ = t2.charge_io_read(Pid(1), 0, 256)?;
+
+    // Same total bytes (512) and same window_read_bytes (512), different window_read_ios (1 vs 2).
+    assert_ne!(t1.hash_state(), t2.hash_state());
+    t1.verify_invariants()?;
+    t2.verify_invariants()?;
+    Ok(())
+}
