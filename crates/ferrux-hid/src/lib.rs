@@ -5,9 +5,13 @@
 //! Provides:
 //! - [`decode_short_item`]: decodes a single short item (0/1/2/4-byte
 //!   little-endian payload) into [`HidShortItem`] with strict truncation checks.
+//! - [`HidItemIter`]: zero-allocation streaming iterator over short items.
+//! - [`HidReportFlags`]: decodes Main item (`Input`/`Output`/`Feature`) flags.
 //! - [`parse_report_descriptor`]: parses a full report descriptor with a
-//!   bounded collection-depth stack (`HID_MAX_COLLECTION_DEPTH`), rejecting
-//!   unmatched `EndCollection`, unclosed `Collection`, and truncated items.
+//!   bounded collection-depth stack (`HID_MAX_COLLECTION_DEPTH`) and bounded
+//!   global-state `Push`/`Pop` stack (`HID_MAX_STATE_STACK_DEPTH`), rejecting
+//!   unmatched `EndCollection`, unclosed `Collection`, empty-stack `Pop`, and
+//!   truncated items.
 //! - [`HidDescriptorSummary::hash_state`]: deterministic 64-bit FNV-1a digest
 //!   over the parsed descriptor summary and item sequence.
 
@@ -18,6 +22,8 @@ use ferrux_types::{DeterministicHasher, Errno};
 
 /// Maximum permitted nesting depth for HID `Collection` items.
 pub const HID_MAX_COLLECTION_DEPTH: usize = 8;
+/// Maximum permitted nesting depth for Global `Push`/`Pop` state items.
+pub const HID_MAX_STATE_STACK_DEPTH: usize = 8;
 /// Prefix byte reserved by USB HID 1.11 for long items (rejected as unsupported).
 pub const HID_LONG_ITEM_PREFIX: u8 = 0xFE;
 
@@ -79,8 +85,16 @@ pub enum HidTag {
     ReportId,
     /// Global: `ReportCount` (`0x9`).
     ReportCount,
+    /// Global: `Push` (`0xA`).
+    Push,
+    /// Global: `Pop` (`0xB`).
+    Pop,
     /// Local: `Usage` (`0x0`).
     Usage,
+    /// Local: `UsageMin` (`0x1`).
+    UsageMin,
+    /// Local: `UsageMax` (`0x2`).
+    UsageMax,
     /// Any other valid short-item tag.
     Unknown { item_type: HidItemType, tag: u8 },
 }
@@ -99,12 +113,70 @@ impl HidTag {
             (HidItemType::Global, 0x7) => Self::ReportSize,
             (HidItemType::Global, 0x8) => Self::ReportId,
             (HidItemType::Global, 0x9) => Self::ReportCount,
+            (HidItemType::Global, 0xA) => Self::Push,
+            (HidItemType::Global, 0xB) => Self::Pop,
             (HidItemType::Local, 0x0) => Self::Usage,
+            (HidItemType::Local, 0x1) => Self::UsageMin,
+            (HidItemType::Local, 0x2) => Self::UsageMax,
             _ => Self::Unknown {
                 item_type,
                 tag: raw_tag,
             },
         }
+    }
+}
+
+/// Decoded flags from a Main `Input`, `Output`, or `Feature` item payload.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct HidReportFlags {
+    pub raw: u32,
+}
+
+impl HidReportFlags {
+    /// Creates a decoded flag view from a Main item's raw payload.
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self { raw }
+    }
+
+    #[must_use]
+    pub const fn is_constant(self) -> bool {
+        (self.raw & (1 << 0)) != 0
+    }
+
+    #[must_use]
+    pub const fn is_variable(self) -> bool {
+        (self.raw & (1 << 1)) != 0
+    }
+
+    #[must_use]
+    pub const fn is_relative(self) -> bool {
+        (self.raw & (1 << 2)) != 0
+    }
+
+    #[must_use]
+    pub const fn is_wrap(self) -> bool {
+        (self.raw & (1 << 3)) != 0
+    }
+
+    #[must_use]
+    pub const fn is_non_linear(self) -> bool {
+        (self.raw & (1 << 4)) != 0
+    }
+
+    #[must_use]
+    pub const fn is_no_preferred(self) -> bool {
+        (self.raw & (1 << 5)) != 0
+    }
+
+    #[must_use]
+    pub const fn has_null_state(self) -> bool {
+        (self.raw & (1 << 6)) != 0
+    }
+
+    #[must_use]
+    pub const fn is_buffered_bytes(self) -> bool {
+        (self.raw & (1 << 8)) != 0
     }
 }
 
@@ -133,6 +205,12 @@ impl HidShortItem {
             2 => (self.data as u16) as i16 as i32,
             _ => self.data as i32,
         }
+    }
+
+    /// Interprets the payload as Main item (`Input`/`Output`/`Feature`) flags.
+    #[must_use]
+    pub const fn report_flags(self) -> HidReportFlags {
+        HidReportFlags::from_raw(self.data)
     }
 
     fn hash_into(self, hasher: &mut DeterministicHasher) {
@@ -181,6 +259,63 @@ pub fn decode_short_item(bytes: &[u8]) -> Result<(HidShortItem, usize), Errno> {
     ))
 }
 
+/// Zero-allocation streaming iterator over short items in a HID report descriptor.
+#[derive(Debug, Copy, Clone)]
+pub struct HidItemIter<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+    failed: bool,
+}
+
+impl HidItemIter<'_> {
+    /// Returns `true` if iteration halted on a truncated or unsupported item.
+    #[must_use]
+    pub const fn had_error(&self) -> bool {
+        self.failed
+    }
+}
+
+/// Returns a streaming iterator over HID short items in `bytes`.
+#[must_use]
+pub const fn iter_short_items(bytes: &[u8]) -> HidItemIter<'_> {
+    HidItemIter {
+        bytes,
+        offset: 0,
+        failed: false,
+    }
+}
+
+impl Iterator for HidItemIter<'_> {
+    type Item = HidShortItem;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed || self.offset >= self.bytes.len() {
+            return None;
+        }
+        let rest = self.bytes.get(self.offset..)?;
+        match decode_short_item(rest) {
+            Ok((item, consumed)) => {
+                self.offset = self.offset.checked_add(consumed)?;
+                Some(item)
+            }
+            Err(_) => {
+                self.failed = true;
+                None
+            }
+        }
+    }
+}
+
+/// Snapshot of HID global item state saved/restored by `Push`/`Pop`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
+struct HidGlobalState {
+    usage_page: u32,
+    logical_min: i32,
+    logical_max: i32,
+    report_size: u32,
+    report_count: u32,
+}
+
 /// Deterministic summary produced by [`parse_report_descriptor`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct HidDescriptorSummary {
@@ -206,6 +341,10 @@ pub struct HidDescriptorSummary {
     pub last_report_size: u32,
     /// Most recent `ReportCount` value.
     pub last_report_count: u32,
+    /// Most recent signed `LogicalMin` value.
+    pub last_logical_min: i32,
+    /// Most recent signed `LogicalMax` value.
+    pub last_logical_max: i32,
     /// Total bit width summed across all `Input` items.
     pub input_bits: u64,
     /// Total bit width summed across all `Output` items.
@@ -216,6 +355,24 @@ pub struct HidDescriptorSummary {
 }
 
 impl HidDescriptorSummary {
+    /// Byte length required to hold all `Input` report bits (rounded up).
+    #[must_use]
+    pub const fn input_byte_len(&self) -> u64 {
+        self.input_bits.div_ceil(8)
+    }
+
+    /// Byte length required to hold all `Output` report bits (rounded up).
+    #[must_use]
+    pub const fn output_byte_len(&self) -> u64 {
+        self.output_bits.div_ceil(8)
+    }
+
+    /// Byte length required to hold all `Feature` report bits (rounded up).
+    #[must_use]
+    pub const fn feature_byte_len(&self) -> u64 {
+        self.feature_bits.div_ceil(8)
+    }
+
     /// Computes a deterministic 64-bit FNV-1a digest over the parsed summary
     /// and exact sequence of short items.
     #[must_use]
@@ -232,6 +389,8 @@ impl HidDescriptorSummary {
         h.write_u32(self.last_usage);
         h.write_u32(self.last_report_size);
         h.write_u32(self.last_report_count);
+        h.write_u32(self.last_logical_min as u32);
+        h.write_u32(self.last_logical_max as u32);
         h.write_u64(self.input_bits);
         h.write_u64(self.output_bits);
         h.write_u64(self.feature_bits);
@@ -246,6 +405,7 @@ impl HidDescriptorSummary {
 /// - Empty descriptor slices (`Errno::Einval`).
 /// - Truncated short items or unsupported long-item prefixes (`Errno::Einval`).
 /// - Nesting deeper than [`HID_MAX_COLLECTION_DEPTH`] (`Errno::Einval`).
+/// - Global `Push` deeper than [`HID_MAX_STATE_STACK_DEPTH`] or `Pop` on empty stack (`Errno::Einval`).
 /// - Unmatched `EndCollection` or unclosed `Collection` (`Errno::Einval`).
 pub fn parse_report_descriptor(bytes: &[u8]) -> Result<HidDescriptorSummary, Errno> {
     if bytes.is_empty() {
@@ -254,6 +414,9 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<HidDescriptorSummary, Err
     let mut offset = 0usize;
     let mut depth = 0usize;
     let mut stack = [0u8; HID_MAX_COLLECTION_DEPTH];
+    let mut global_stack = [HidGlobalState::default(); HID_MAX_STATE_STACK_DEPTH];
+    let mut global_depth = 0usize;
+    let mut global = HidGlobalState::default();
     let mut stream_hasher = DeterministicHasher::new();
 
     let mut summary = HidDescriptorSummary {
@@ -268,6 +431,8 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<HidDescriptorSummary, Err
         last_usage: 0,
         last_report_size: 0,
         last_report_count: 0,
+        last_logical_min: 0,
+        last_logical_max: 0,
         input_bits: 0,
         output_bits: 0,
         feature_bits: 0,
@@ -281,15 +446,29 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<HidDescriptorSummary, Err
         summary.item_count = summary.item_count.saturating_add(1);
         item.hash_into(&mut stream_hasher);
 
-        let field_bits = u64::from(summary.last_report_size)
-            .saturating_mul(u64::from(summary.last_report_count));
+        let field_bits =
+            u64::from(global.report_size).saturating_mul(u64::from(global.report_count));
 
         match item.tag {
-            HidTag::UsagePage => summary.last_usage_page = item.data,
-            HidTag::Usage => summary.last_usage = item.data,
-            HidTag::ReportSize => summary.last_report_size = item.data,
-            HidTag::ReportCount => summary.last_report_count = item.data,
+            HidTag::UsagePage => global.usage_page = item.data,
+            HidTag::LogicalMin => global.logical_min = item.data_signed(),
+            HidTag::LogicalMax => global.logical_max = item.data_signed(),
+            HidTag::ReportSize => global.report_size = item.data,
+            HidTag::ReportCount => global.report_count = item.data,
             HidTag::ReportId => summary.has_report_id = true,
+            HidTag::Push => {
+                let slot = global_stack.get_mut(global_depth).ok_or(Errno::Einval)?;
+                *slot = global;
+                global_depth = global_depth.saturating_add(1);
+            }
+            HidTag::Pop => {
+                if global_depth == 0 {
+                    return Err(Errno::Einval);
+                }
+                global_depth = global_depth.saturating_sub(1);
+                global = *global_stack.get(global_depth).ok_or(Errno::Einval)?;
+            }
+            HidTag::Usage => summary.last_usage = item.data,
             HidTag::Input => {
                 summary.input_count = summary.input_count.saturating_add(1);
                 summary.input_bits = summary.input_bits.saturating_add(field_bits);
@@ -317,13 +496,18 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<HidDescriptorSummary, Err
                 }
                 depth = depth.saturating_sub(1);
             }
-            HidTag::LogicalMin | HidTag::LogicalMax | HidTag::Unknown { .. } => {}
+            HidTag::UsageMin | HidTag::UsageMax | HidTag::Unknown { .. } => {}
         }
     }
 
     if depth != 0 {
         return Err(Errno::Einval);
     }
+    summary.last_usage_page = global.usage_page;
+    summary.last_report_size = global.report_size;
+    summary.last_report_count = global.report_count;
+    summary.last_logical_min = global.logical_min;
+    summary.last_logical_max = global.logical_max;
     summary.item_stream_hash = stream_hasher.finish();
     Ok(summary)
 }
