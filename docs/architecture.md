@@ -109,10 +109,6 @@ Slice 1 ports errno, 64-bit bit helpers, and bitmaps. Slice 2 adds index-linked 
 | xz_dec | [`src/xz_dec.rs`](../src/xz_dec.rs) | Linux `xz_dec_run`, CRC32/CRC64/SHA-256 checks, and BCJ filters |
 | zstd | [`src/zstd.rs`](../src/zstd.rs) | Linux `ZSTD_decompress`, dictionaries, Huffman and FSE blocks, and xxHash64 checksums |
 | zstd_stream | [`src/zstd_stream.rs`](../src/zstd_stream.rs) | Linux `ZSTD_decompressStream` across chunked input and output |
-| uapi | [`src/uapi.rs`](../src/uapi.rs) | Typed `x86_64` syscall numbers, capability flags, `UtsName`, and `HardwareEffect` batch |
-| hal_tcb | [`src/hal_tcb.rs`](../src/hal_tcb.rs) | Sanitized `UserContext` and `HardwareSubstrate` Framekernel Ring-B contract |
-| elf64 | [`src/elf64.rs`](../src/elf64.rs) | Safe slice-based static `ET_EXEC`/`ET_DYN` `x86_64` ELF64 loader |
-| ipc | [`src/ipc.rs`](../src/ipc.rs) | Bounded anonymous `Pipe` ring buffer with `EPIPE`/`EAGAIN`/EOF semantics |
 | ferrux-types | [`crates/ferrux-types/src/lib.rs`](../crates/ferrux-types/src/lib.rs) | `#![no_std]` `Errno`, `Pid`, `Fd`, `VirtAddr`, `Timespec`, and generational `Arena<T, N>` |
 | ferrux-abi | [`crates/ferrux-abi/src/lib.rs`](../crates/ferrux-abi/src/lib.rs) | `#![no_std]` `x86_64` syscall decoder, `SyscallReq`/`SyscallResp`, and `HardwareEffect` |
 | ferrux-hal-tcb | [`crates/ferrux-hal-tcb/src/lib.rs`](../crates/ferrux-hal-tcb/src/lib.rs) | `#![no_std]` `HardwareSubstrate` Ring-B verified boundary contract |
