@@ -61,7 +61,28 @@
       "pattern": "\\.unwrap\\("
     }
   ],
-  "importRules": [],
+  "importRules": [
+    {
+      "forbidImportPattern": "\\bferrux_(abi|acpi|block|bpf|bus|csprng|diag|dma|drivers_virtio|ds|elf|epoll|eventfd|ext2|firmware|fs_extras|futex|hal_|io_uring|ipc|isolation|kernel|media_input|mm|mount|net|netlink|pci|proc|pseudofs|sched|security|signal|sim|soc|sysv_ipc|tcpip|timer|traits|tty|uart|vfs)\\b",
+      "fromGlob": "crates/ferrux-types/src/**/*.rs",
+      "name": "layer0-types-no-upward-imports"
+    },
+    {
+      "forbidImportPattern": "\\bferrux_(abi|acpi|block|bpf|bus|csprng|diag|dma|drivers_virtio|elf|epoll|eventfd|ext2|firmware|fs_extras|futex|hal_|io_uring|ipc|isolation|kernel|media_input|mm|mount|net|netlink|pci|proc|pseudofs|sched|security|signal|sim|soc|sysv_ipc|tcpip|timer|tty|uart|vfs)\\b",
+      "fromGlob": "crates/{ferrux-ds,ferrux-traits}/src/**/*.rs",
+      "name": "layer1-core-no-layer2-or-layer3-imports"
+    },
+    {
+      "forbidImportPattern": "\\bferrux_tty\\b",
+      "fromGlob": "crates/ferrux-uart/src/**/*.rs",
+      "name": "uart-no-concrete-tty-import"
+    },
+    {
+      "forbidImportPattern": "\\bferrux_(kernel|sim)\\b",
+      "fromGlob": "crates/ferrux-{abi,acpi,block,bpf,bus,csprng,diag,dma,drivers-virtio,elf,epoll,eventfd,ext2,firmware,fs-extras,futex,hal-aarch64,hal-rv64gc,hal-tcb,hal-x86-64,io-uring,ipc,isolation,media-input,mm,mount,net,netlink,pci,proc,pseudofs,sched,security,signal,soc,sysv-ipc,tcpip,timer,tty,uart,vfs}/src/**/*.rs",
+      "name": "layer2-subsystems-no-kernel-or-sim-imports"
+    }
+  ],
   "maxAgentLines": 100,
   "maxFileLines": [
     {
