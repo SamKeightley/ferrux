@@ -3,8 +3,10 @@
 
 use ferrux_abi::{EffectBatch, HardwareEffect, ProtFlags, SyscallReq, SyscallResp, UtsName};
 use ferrux_elf::{Elf64Image, ElfArch};
-use ferrux_epoll::{EpollEvent, EpollFlags, EpollId, EpollInstance, EpollTable};
-use ferrux_futex::{FutexKey, FutexTable};
+pub use ferrux_epoll::{EpollEvent, EpollFlags, EpollId};
+use ferrux_epoll::{EpollInstance, EpollTable};
+pub use ferrux_futex::FutexKey;
+use ferrux_futex::FutexTable;
 use ferrux_ipc::{Pipe, PipeArena};
 pub mod process;
 
@@ -16,18 +18,22 @@ pub use process::{
     ProcessState, ProcessStateTable, VmaDescriptor,
 };
 
-use ferrux_mm::{DEFAULT_BRK_BASE, MemoryManager, MprotectPolicy};
-use ferrux_net::{ShutdownHow, SocketArena, SocketId, SocketType};
+pub use ferrux_mm::MprotectPolicy;
+use ferrux_mm::{DEFAULT_BRK_BASE, MemoryManager};
+use ferrux_net::SocketArena;
+pub use ferrux_net::{ShutdownHow, SocketId, SocketType};
 use ferrux_proc::{ProcMeta, ProcTable};
 use ferrux_sched::{SYSCALL_FUEL_COST_NS, Scheduler, TaskState};
-use ferrux_signal::{Signal, SignalTable};
+use ferrux_signal::SignalTable;
+pub use ferrux_signal::{SigDisposition, Signal};
 use ferrux_timer::{
     ClockId as TimerClockId, FiredTimer, ItimerWhich, TimerEntry, TimerId, TimerWheel,
 };
 use ferrux_types::{
     DeterministicHasher, Errno, Fd, GenId, Gid, LogicalTick, Pid, Timespec, Uid, VirtAddr,
 };
-use ferrux_vfs::{FcntlCmd, FileStat, VfsState};
+use ferrux_vfs::VfsState;
+pub use ferrux_vfs::{FD_CLOEXEC, FcntlCmd, FileStat, O_CLOEXEC};
 
 /// External event driving the Sans-IO deterministic kernel state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
