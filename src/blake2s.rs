@@ -4,6 +4,10 @@
 //! Output length is 1..=32 bytes. A keyed hash takes a key of 1..=32 bytes.
 //! `blake2s_final` zeroizes the context.
 
+use core::fmt;
+
+use crate::memneq::{memzero_explicit, memzero_explicit_u32};
+
 /// Linux `BLAKE2S_BLOCK_SIZE`.
 pub const BLAKE2S_BLOCK_SIZE: usize = 64;
 /// Linux `BLAKE2S_HASH_SIZE`.
@@ -44,7 +48,7 @@ const BLAKE2S_SIGMA: [[usize; 16]; 10] = [
 ];
 
 /// Linux `blake2s_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct Blake2sCtx {
     h: [u32; 8],
     t: [u32; 2],
@@ -54,16 +58,33 @@ pub struct Blake2sCtx {
     outlen: usize,
 }
 
+impl fmt::Debug for Blake2sCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Blake2sCtx")
+            .field("h", &"[REDACTED]")
+            .field("t", &self.t)
+            .field("f", &self.f)
+            .field("buf", &"[REDACTED]")
+            .field("buflen", &self.buflen)
+            .field("outlen", &self.outlen)
+            .finish()
+    }
+}
+
+impl Drop for Blake2sCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl Blake2sCtx {
     fn zeroize(&mut self) {
-        *self = Self {
-            h: [0; 8],
-            t: [0; 2],
-            f: [0; 2],
-            buf: [0; BLAKE2S_BLOCK_SIZE],
-            buflen: 0,
-            outlen: 0,
-        };
+        memzero_explicit_u32(&mut self.h);
+        memzero_explicit_u32(&mut self.t);
+        memzero_explicit_u32(&mut self.f);
+        memzero_explicit(&mut self.buf);
+        self.buflen = 0;
+        self.outlen = 0;
     }
 }
 

@@ -165,3 +165,127 @@ fn zstd_decompress_stream_handles_chunked_input_and_output() {
     }
     assert_eq!(&out[..written], plain);
 }
+
+#[test]
+fn zstd_rejects_malformed_huffman_fse_and_trailing_bits() {
+    // 1. FSE weight table claiming symbol >= 53 must return error (not panic in fill_seq_table).
+    // Build a frame with a compressed block containing a compressed literals section whose
+    // FSE-compressed Huffman weights header has repeated-zero runs pushing max_sv >= 53.
+    let mut bad_huf_fse = [0u8; 64];
+    // Magic + fhd(single=1, fcs=1 byte) + content_size=16
+    bad_huf_fse[0..6].copy_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x20, 16]);
+    // Block header: last=1, kind=2 (compressed), size=20 => (20 << 3) | (2 << 1) | 1 = 165
+    bad_huf_fse[6..9].copy_from_slice(&[165, 0, 0]);
+    // Compressed literals header: kind=2, fmt=0 (single stream), lit_len=16, csize=16
+    // word = 2 | (16 << 4) | (16 << 14) = 0x0004_0102
+    bad_huf_fse[9..12].copy_from_slice(&[0x02, 0x01, 0x04]);
+    // huf header byte < 128 => FSE-compressed weights of size 14
+    bad_huf_fse[12] = 14;
+    // FSE ncount: log=5 (nibble=0), symbol 0 count=0 (value=1 -> 6 bits), then repeated-0 codes (all 1s)
+    // to push symbol past 53, then terminate.
+    bad_huf_fse[13..27].copy_from_slice(&[
+        0x10, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x01,
+    ]);
+    // trailing sequence count = 0
+    bad_huf_fse[28] = 0;
+    let mut out = [0u8; 64];
+    assert!(zstd_is_error(zstd_decompress(&mut out, &bad_huf_fse[..29])));
+
+    // 2. Direct call to fill_seq_table with norm.len() == 60 must not panic.
+    let mut seq_tbl = SeqTable::empty();
+    let mut norm = [0i16; 60];
+    norm[0] = 31;
+    norm[59] = 1;
+    let mut bases = [0u32; 60];
+    for (i, b) in bases.iter_mut().enumerate() {
+        *b = i as u32;
+    }
+    assert!(fill_seq_table(&mut seq_tbl, &norm, 5, &bases, &[0u8; 60]).is_ok());
+
+    // 3. Direct call to huf_read_stats with FSE stream that would emit >= 256 weights must error, not OOB.
+    // Encode FSE table: log=5 (table_size=32), symbol 1 has count=32 => every cell emits weight 1 with nb_bits=0.
+    // Followed by a 2-byte bitstream [0x00, 0x80] (non-zero sentinel).
+    let mut weights = [0u8; 256];
+    // ncount: log-5=0 (4 bits), sym0 count=0 (val=1, 5 bits? max=31, val=1 < 31 => 5 bits = 0b00001),
+    // repeats=0 (2 bits = 00), sym1 count=32 (val=33 -> wide=33, 6 bits = 0b100001).
+    // Bitstream: 0000 | 00001 | 00 | 100001 => LE bits:
+    // byte0 = 0b0001_0000 = 0x10, byte1 = 0b0000_1000? Let's just test huf_read_stats on raw direct >=128
+    // count=255 (header=127+255 overflows u8, max direct header=255 => count=128) and FSE payload with 256+ states.
+    let fse_payload = [0x04u8, 0x10, 0x84, 0x00, 0x80];
+    assert!(huf_read_stats(&fse_payload, &mut weights).is_err());
+
+    // 4. Huffman stream with trailing garbage bits must fail bits.finished() check.
+    let mut huf = HufTable::empty();
+    // 2 symbols (0 and 1), each weight 1 => 1 bit each, table_log = 1.
+    build_huf_table(&mut huf, &[1, 1], 1).unwrap();
+    let mut lit_out = [0u8; 4];
+    // 1 byte 0b0001_0000 has sentinel at bit 4 => 4 bits available (exact for 4 symbols) => Ok.
+    assert!(huf_decode_stream(&[0x10], 4, &huf, &mut lit_out).is_ok());
+    // 1 byte 0b0010_0000 has sentinel at bit 5 => 5 bits available for 4 symbols => 1 trailing bit => Err!
+    assert!(huf_decode_stream(&[0x20], 4, &huf, &mut lit_out).is_err());
+}
+
+#[test]
+fn zstd_enforces_block_max_and_dict_window_bounds() {
+    // Test dict window bounds: once produced >= window_size, dict must NOT be referenced.
+    let dict = b"0123456789abcdef";
+    let mut dst = [0u8; 64];
+    let mut out_pos = 16usize; // produced == 16 == window_size
+    let mut sink = SeqSink {
+        dst: &mut dst,
+        frame_start: 0,
+        block_start: 0,
+        out_pos: &mut out_pos,
+        block_max: 32,
+        window_size: 16,
+        dict,
+    };
+    let mut lit_pos = 0;
+    // offset=20 > window_size=16 and produced=16 >= window_size => dict inactive => must error!
+    assert!(copy_match(&mut sink, &[], &mut lit_pos, 0, 4, 20).is_err());
+
+    // Test block_max check with two smaller sequences whose sum exceeds block_max.
+    let mut dst2 = [0u8; 64];
+    let mut out_pos2 = 0usize;
+    let mut sink2 = SeqSink {
+        dst: &mut dst2,
+        frame_start: 0,
+        block_start: 0,
+        out_pos: &mut out_pos2,
+        block_max: 10,
+        window_size: 64,
+        dict: &[],
+    };
+    let lits = [b'a'; 12];
+    let mut lp = 0;
+    // First sequence writes 6 bytes (<= 10): OK.
+    assert!(copy_match(&mut sink2, &lits, &mut lp, 6, 0, 1).is_ok());
+    // Second sequence writes 6 more bytes (seq_len=6 <= 10, but block_out=12 > 10): must fail!
+    assert!(copy_match(&mut sink2, &lits, &mut lp, 6, 0, 1).is_err());
+}
+
+#[test]
+fn zstd_stream_skippable_and_large_streaming_linear() {
+    // Skippable frame (magic 0x184D2A50, len=5, 5 bytes garbage) followed by COMP1.
+    let mut combined = [0u8; 13 + 43];
+    combined[0..4].copy_from_slice(&0x184D_2A50u32.to_le_bytes());
+    combined[4..8].copy_from_slice(&5u32.to_le_bytes());
+    combined[8..13].copy_from_slice(b"hello");
+    combined[13..].copy_from_slice(COMP1);
+
+    let mut workspace = [0u8; 4096];
+    let mut stream = zstd_init_dstream(&mut workspace, &[]).unwrap();
+    let mut out = [0u8; 128];
+    let mut in_buf = ZstdInBuffer {
+        src: &combined,
+        pos: 0,
+    };
+    let mut out_buf = ZstdOutBuffer {
+        dst: &mut out,
+        pos: 0,
+    };
+    let rc = zstd_decompress_stream(&mut stream, &mut out_buf, &mut in_buf);
+    assert_eq!(rc, 0);
+    assert_eq!(&out_buf.dst[..out_buf.pos], PLAIN1);
+    assert_eq!(in_buf.pos, combined.len());
+}

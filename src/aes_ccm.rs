@@ -5,19 +5,22 @@
 //! Associated-data and payload lengths must be known at init. Decrypt fails
 //! closed on a bad tag and clears the output.
 
+use core::fmt;
+
 use crate::aes::{AES_BLOCK_SIZE, AesEnckey, aes_encrypt, aes_prepareenckey};
 use crate::aes_ctr::aes_ctr;
 use crate::errno::Errno;
+use crate::memneq::{crypto_memneq, memzero_explicit};
 
 /// Linux `aes_ccm_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesCcmKey {
     aes: AesEnckey,
     authtag_len: usize,
 }
 
 /// Linux `aes_ccm_ctx`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AesCcmCtx {
     key: AesCcmKey,
     mac: [u8; AES_BLOCK_SIZE],
@@ -28,6 +31,42 @@ pub struct AesCcmCtx {
     data_remaining: u64,
     partial_len: usize,
     ad_padded: bool,
+    failed: bool,
+}
+
+impl fmt::Debug for AesCcmKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesCcmKey")
+            .field("aes", &"[REDACTED]")
+            .field("authtag_len", &self.authtag_len)
+            .finish()
+    }
+}
+
+impl fmt::Debug for AesCcmCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesCcmCtx")
+            .field("key", &"[REDACTED]")
+            .field("mac", &"[REDACTED]")
+            .field("ctr", &"[REDACTED]")
+            .field("keystream", &"[REDACTED]")
+            .field("s0", &"[REDACTED]")
+            .field("ad_remaining", &self.ad_remaining)
+            .field("data_remaining", &self.data_remaining)
+            .finish()
+    }
+}
+
+impl Drop for AesCcmKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for AesCcmCtx {
+    fn drop(&mut self) {
+        zeroize_ctx(self);
+    }
 }
 
 impl AesCcmKey {
@@ -42,7 +81,8 @@ impl AesCcmKey {
 
     /// Linux `aes_ccm_zeroize_key`.
     pub fn zeroize(&mut self) {
-        *self = Self::new();
+        self.aes.zeroize();
+        self.authtag_len = 0;
     }
 }
 
@@ -76,14 +116,6 @@ fn inc_be128_ctr(ctr: &mut [u8; AES_BLOCK_SIZE]) {
         }
         i -= 1;
     }
-}
-
-fn memneq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff != 0
 }
 
 fn xor_into(dst: &mut [u8], src: &[u8]) {
@@ -158,6 +190,7 @@ pub fn aes_ccm_init(
         data_remaining: data_len,
         partial_len: 0,
         ad_padded: false,
+        failed: false,
     };
     ctx.mac[8..].copy_from_slice(&data_len.to_be_bytes());
     ctx.ctr[0] = (l - 1) as u8;
@@ -195,11 +228,19 @@ pub fn aes_ccm_init(
 
 /// Linux `aes_ccm_auth_update`.
 pub fn aes_ccm_auth_update(ctx: &mut AesCcmCtx, ad: &[u8]) {
+    if ad.is_empty() {
+        return;
+    }
+    if ctx.ad_padded || (ad.len() as u64) > ctx.ad_remaining {
+        ctx.failed = true;
+        ctx.ad_remaining = 0;
+        return;
+    }
+    ctx.ad_remaining -= ad.len() as u64;
+
     let mut ad = ad;
     let mut partial_len = ctx.partial_len;
     let mut enc_before = false;
-
-    ctx.ad_remaining = ctx.ad_remaining.saturating_sub(ad.len() as u64);
 
     if partial_len != 0 {
         let n = ad.len().min(AES_BLOCK_SIZE - partial_len);
@@ -233,11 +274,16 @@ fn crypt_update(ctx: &mut AesCcmCtx, dst: &mut [u8], src: &[u8], enc: bool) {
     if len == 0 {
         return;
     }
+    if ctx.ad_remaining != 0 || (len as u64) > ctx.data_remaining {
+        ctx.failed = true;
+        ctx.data_remaining = 0;
+        return;
+    }
+    ctx.data_remaining -= len as u64;
+
     let mut src_off = 0;
     let mut dst_off = 0;
     let mut partial_len = ctx.partial_len;
-
-    ctx.data_remaining = ctx.data_remaining.saturating_sub(len as u64);
 
     if !ctx.ad_padded {
         ctx.ad_padded = true;
@@ -347,20 +393,22 @@ fn finish_mac(ctx: &mut AesCcmCtx) {
 
 fn zeroize_ctx(ctx: &mut AesCcmCtx) {
     ctx.key.zeroize();
-    ctx.mac.fill(0);
-    ctx.ctr.fill(0);
-    ctx.keystream.fill(0);
-    ctx.s0.fill(0);
+    memzero_explicit(&mut ctx.mac);
+    memzero_explicit(&mut ctx.ctr);
+    memzero_explicit(&mut ctx.keystream);
+    memzero_explicit(&mut ctx.s0);
     ctx.ad_remaining = 0;
     ctx.data_remaining = 0;
     ctx.partial_len = 0;
     ctx.ad_padded = false;
+    ctx.failed = false;
 }
 
 /// Linux `aes_ccm_encrypt_final`. Zeroizes `ctx`.
 pub fn aes_ccm_encrypt_final(ctx: &mut AesCcmCtx, authtag: &mut [u8]) {
     finish_mac(ctx);
-    for i in 0..ctx.key.authtag_len {
+    let n = ctx.key.authtag_len.min(authtag.len());
+    for i in 0..n {
         authtag[i] = ctx.mac[i] ^ ctx.s0[i];
     }
     zeroize_ctx(ctx);
@@ -368,13 +416,19 @@ pub fn aes_ccm_encrypt_final(ctx: &mut AesCcmCtx, authtag: &mut [u8]) {
 
 /// Linux `aes_ccm_decrypt_final`. Zeroizes `ctx`.
 pub fn aes_ccm_decrypt_final(ctx: &mut AesCcmCtx, authtag: &[u8]) -> Result<(), Errno> {
-    if ctx.ad_remaining != 0 || ctx.data_remaining != 0 {
+    if ctx.failed
+        || ctx.ad_remaining != 0
+        || ctx.data_remaining != 0
+        || ctx.key.authtag_len == 0
+        || authtag.len() != ctx.key.authtag_len
+    {
         zeroize_ctx(ctx);
         return Err(Errno::Badmsg);
     }
+    let tag_len = ctx.key.authtag_len;
     finish_mac(ctx);
-    xor_into(&mut ctx.mac, &ctx.s0[..ctx.key.authtag_len]);
-    let err = if memneq(&ctx.mac[..ctx.key.authtag_len], authtag) {
+    xor_into(&mut ctx.mac[..tag_len], &ctx.s0[..tag_len]);
+    let err = if crypto_memneq(&ctx.mac[..tag_len], authtag, tag_len) != 0 {
         Err(Errno::Badmsg)
     } else {
         Ok(())
@@ -392,6 +446,9 @@ pub fn aes_ccm_encrypt(
     nonce: &[u8],
     key: &AesCcmKey,
 ) -> Result<(), Errno> {
+    if key.authtag_len == 0 || authtag.len() != key.authtag_len || dst.len() < src.len() {
+        return Err(Errno::Inval);
+    }
     let mut ctx = aes_ccm_init(src.len() as u64, ad.len() as u64, nonce, key)?;
     aes_ccm_auth_update(&mut ctx, ad);
     aes_ccm_encrypt_update(&mut ctx, dst, src);
@@ -408,12 +465,16 @@ pub fn aes_ccm_decrypt(
     nonce: &[u8],
     key: &AesCcmKey,
 ) -> Result<(), Errno> {
+    if key.authtag_len == 0 || authtag.len() != key.authtag_len || dst.len() < src.len() {
+        memzero_explicit(dst);
+        return Err(Errno::Badmsg);
+    }
     let mut ctx = aes_ccm_init(src.len() as u64, ad.len() as u64, nonce, key)?;
     aes_ccm_auth_update(&mut ctx, ad);
     aes_ccm_decrypt_update(&mut ctx, dst, src);
     let err = aes_ccm_decrypt_final(&mut ctx, authtag);
     if err.is_err() {
-        dst.fill(0);
+        memzero_explicit(dst);
     }
     err
 }
@@ -657,6 +718,50 @@ mod tests {
         assert_eq!(
             aes_ccm_init(0x1_0000, 0, &[0; 13], &key).unwrap_err(),
             Errno::Overflow
+        );
+    }
+
+    #[test]
+    fn aes_ccm_rejects_streaming_overfeed_and_bad_tag_len() {
+        let raw_key = [0x33u8; 16];
+        let nonce = [0x22u8; 12];
+        let ad = *b"header12";
+        let pt = *b"payload_data_123";
+        let mut key = AesCcmKey::new();
+        aes_ccm_preparekey(&mut key, &raw_key, 16).unwrap();
+
+        let mut ct = [0u8; 16];
+        let mut tag = [0u8; 16];
+        aes_ccm_encrypt(&mut ct, &pt, &mut tag, &ad, &nonce, &key).unwrap();
+
+        // Over-feeding AD beyond declared ad_len must fail final verification.
+        let mut ctx = aes_ccm_init(pt.len() as u64, ad.len() as u64, &nonce, &key).unwrap();
+        aes_ccm_auth_update(&mut ctx, &ad);
+        aes_ccm_auth_update(&mut ctx, b"extra");
+        let mut plain = [0u8; 16];
+        aes_ccm_decrypt_update(&mut ctx, &mut plain, &ct);
+        assert_eq!(aes_ccm_decrypt_final(&mut ctx, &tag), Err(Errno::Badmsg));
+
+        // Over-feeding ciphertext beyond declared data_len must fail final verification.
+        let mut ctx = aes_ccm_init(pt.len() as u64, ad.len() as u64, &nonce, &key).unwrap();
+        aes_ccm_auth_update(&mut ctx, &ad);
+        aes_ccm_decrypt_update(&mut ctx, &mut plain, &ct);
+        let mut extra_out = [0u8; 4];
+        aes_ccm_decrypt_update(&mut ctx, &mut extra_out, b"1234");
+        assert_eq!(aes_ccm_decrypt_final(&mut ctx, &tag), Err(Errno::Badmsg));
+
+        // Truncated and oversized tags must be rejected.
+        plain = [0x55; 16];
+        assert_eq!(
+            aes_ccm_decrypt(&mut plain, &ct, &tag[..8], &ad, &nonce, &key),
+            Err(Errno::Badmsg)
+        );
+        assert_eq!(plain, [0; 16]);
+        let mut long_tag = [0u8; 20];
+        long_tag[..16].copy_from_slice(&tag);
+        assert_eq!(
+            aes_ccm_decrypt(&mut plain, &ct, &long_tag, &ad, &nonce, &key),
+            Err(Errno::Badmsg)
         );
     }
 }

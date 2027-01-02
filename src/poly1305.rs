@@ -3,6 +3,10 @@
 //!
 //! Keys are 32 bytes. Tags are 16 bytes. `poly1305_final` zeroizes the context.
 
+use core::fmt;
+
+use crate::memneq::{memzero_explicit, memzero_explicit_u32, memzero_explicit_u64};
+
 /// Linux `POLY1305_BLOCK_SIZE`.
 pub const POLY1305_BLOCK_SIZE: usize = 16;
 /// Linux `POLY1305_KEY_SIZE`.
@@ -14,20 +18,20 @@ const MASK44: u64 = 0xfff_ffff_ffff;
 const MASK42: u64 = 0x3ff_ffff_ffff;
 
 /// Linux `poly1305_core_key` in the 64-bit limb layout.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct Poly1305CoreKey {
     r: [u64; 3],
     s: [u64; 2],
 }
 
 /// Linux `poly1305_state` in the 64-bit limb layout.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct Poly1305State {
     h: [u64; 3],
 }
 
 /// Linux `poly1305_desc_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct Poly1305DescCtx {
     buf: [u8; POLY1305_BLOCK_SIZE],
     buflen: usize,
@@ -36,18 +40,75 @@ pub struct Poly1305DescCtx {
     key: Poly1305CoreKey,
 }
 
+impl fmt::Debug for Poly1305CoreKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Poly1305CoreKey")
+            .field("r", &"[REDACTED]")
+            .field("s", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for Poly1305State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Poly1305State")
+            .field("h", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for Poly1305DescCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Poly1305DescCtx")
+            .field("buf", &"[REDACTED]")
+            .field("buflen", &self.buflen)
+            .field("s", &"[REDACTED]")
+            .field("h", &"[REDACTED]")
+            .field("key", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Poly1305CoreKey {
+    /// Explicitly zeroize the Poly1305 core key.
+    pub fn zeroize(&mut self) {
+        memzero_explicit_u64(&mut self.r);
+        memzero_explicit_u64(&mut self.s);
+    }
+}
+
+impl Poly1305State {
+    /// Explicitly zeroize the Poly1305 state.
+    pub fn zeroize(&mut self) {
+        memzero_explicit_u64(&mut self.h);
+    }
+}
+
+impl Drop for Poly1305CoreKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for Poly1305State {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for Poly1305DescCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl Poly1305DescCtx {
     fn zeroize(&mut self) {
-        *self = Self {
-            buf: [0; POLY1305_BLOCK_SIZE],
-            buflen: 0,
-            s: [0; 4],
-            h: Poly1305State { h: [0; 3] },
-            key: Poly1305CoreKey {
-                r: [0; 3],
-                s: [0; 2],
-            },
-        };
+        memzero_explicit(&mut self.buf);
+        self.buflen = 0;
+        memzero_explicit_u32(&mut self.s);
+        self.h.zeroize();
+        self.key.zeroize();
     }
 }
 
@@ -219,6 +280,8 @@ pub fn poly1305_core_emit(
 pub fn poly1305_init(key: &[u8; POLY1305_KEY_SIZE]) -> Poly1305DescCtx {
     let mut r = [0u8; POLY1305_BLOCK_SIZE];
     r.copy_from_slice(&key[..POLY1305_BLOCK_SIZE]);
+    let core_key = poly1305_core_setkey(&r);
+    memzero_explicit(&mut r);
     Poly1305DescCtx {
         buf: [0; POLY1305_BLOCK_SIZE],
         buflen: 0,
@@ -229,7 +292,7 @@ pub fn poly1305_init(key: &[u8; POLY1305_KEY_SIZE]) -> Poly1305DescCtx {
             le32_at(key, 28),
         ],
         h: poly1305_core_init(),
-        key: poly1305_core_setkey(&r),
+        key: core_key,
     }
 }
 

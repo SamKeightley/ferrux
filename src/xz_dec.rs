@@ -227,6 +227,9 @@ impl XzDec {
             self.vli = 0;
         }
         while *in_pos < input.len() {
+            if self.pos >= 7 * 9 {
+                return XzRet::DataError;
+            }
             let byte = input[*in_pos];
             *in_pos += 1;
             self.vli |= u64::from(byte & 0x7F) << self.pos;
@@ -238,7 +241,7 @@ impl XzDec {
                 return XzRet::StreamEnd;
             }
             self.pos += 7;
-            if self.pos == 7 * 9 {
+            if self.pos >= 7 * 9 {
                 return XzRet::DataError;
             }
         }
@@ -322,10 +325,15 @@ impl XzDec {
                     {
                         return XzRet::DataError;
                     }
-                    self.block_hash.unpadded +=
-                        u64::from(self.block_header_size) + self.observed_compressed;
-                    self.block_hash.unpadded += check_size(self.check_type) as u64;
-                    self.block_hash.uncompressed += self.observed_uncompressed;
+                    self.block_hash.unpadded = self
+                        .block_hash
+                        .unpadded
+                        .wrapping_add(u64::from(self.block_header_size) + self.observed_compressed)
+                        .wrapping_add(check_size(self.check_type) as u64);
+                    self.block_hash.uncompressed = self
+                        .block_hash
+                        .uncompressed
+                        .wrapping_add(self.observed_uncompressed);
                     self.block_hash.update();
                     self.block_count += 1;
                     self.seq = Seq::BlockPadding;
@@ -415,11 +423,12 @@ impl XzDec {
                     self.index_seq = IndexSeq::Unpadded;
                 }
                 IndexSeq::Unpadded => {
-                    self.index_hash.unpadded += self.vli;
+                    self.index_hash.unpadded = self.index_hash.unpadded.wrapping_add(self.vli);
                     self.index_seq = IndexSeq::Uncompressed;
                 }
                 IndexSeq::Uncompressed => {
-                    self.index_hash.uncompressed += self.vli;
+                    self.index_hash.uncompressed =
+                        self.index_hash.uncompressed.wrapping_add(self.vli);
                     self.index_hash.update();
                     self.index_count -= 1;
                     self.index_seq = IndexSeq::Unpadded;
@@ -836,5 +845,83 @@ mod tests {
             assert!(ret == XzRet::Ok || ret == XzRet::BufError);
         }
         assert_eq!(&out[..out_at], PLAIN_X86);
+    }
+
+    #[test]
+    fn xz_dec_single_mode_handles_multi_block_stream() {
+        // Build a valid 2-block XZ stream (check_type = None) by repeating the single block
+        // from XZ_NONE (bytes 12..72 = 60 bytes: 12-byte header + 48-byte LZMA2 + 0 pad).
+        let block = &XZ_NONE[12..72];
+        let mut stream = [0u8; 256];
+        let mut pos = 0usize;
+        // Stream header from XZ_NONE (12 bytes)
+        stream[pos..pos + 12].copy_from_slice(&XZ_NONE[..12]);
+        pos += 12;
+        // Block 1
+        stream[pos..pos + block.len()].copy_from_slice(block);
+        pos += block.len();
+        // Block 2
+        stream[pos..pos + block.len()].copy_from_slice(block);
+        pos += block.len();
+        // Index: 0x00, count=2, (unpadded=60, uncompressed=70) x 2, pad to 4 bytes, crc32
+        // Wait: in XZ_NONE, unpadded = 12 (hdr) + 48 (lzma2) = 60 (0x3c), uncompressed = 70 (0x46).
+        let idx_start = pos;
+        stream[pos] = 0x00;
+        pos += 1;
+        stream[pos] = 0x02; // 2 blocks
+        pos += 1;
+        for _ in 0..2 {
+            stream[pos] = 0x3c; // unpadded = 60
+            stream[pos + 1] = 0x46; // uncompressed = 70
+            pos += 2;
+        }
+        while (pos - idx_start) & 3 != 0 {
+            stream[pos] = 0;
+            pos += 1;
+        }
+        let idx_crc = xz_crc32(&stream[idx_start..pos], 0);
+        stream[pos..pos + 4].copy_from_slice(&idx_crc.to_le_bytes());
+        pos += 4;
+        let index_size = pos - idx_start;
+        // Stream footer: crc32(backward_size + flags), backward_size = (index_size / 4) - 1, flags=[0,0], "YZ"
+        let mut footer_body = [0u8; 6];
+        let backward = ((index_size >> 2) - 1) as u32;
+        footer_body[..4].copy_from_slice(&backward.to_le_bytes());
+        footer_body[4] = 0;
+        footer_body[5] = 0;
+        let footer_crc = xz_crc32(&footer_body, 0);
+        stream[pos..pos + 4].copy_from_slice(&footer_crc.to_le_bytes());
+        pos += 4;
+        stream[pos..pos + 6].copy_from_slice(&footer_body);
+        pos += 6;
+        stream[pos..pos + 2].copy_from_slice(b"YZ");
+        pos += 2;
+
+        let mut out = [0u8; 256];
+        let (ret, n) = decode_single(&stream[..pos], &mut out);
+        assert_eq!(ret, XzRet::StreamEnd);
+        assert_eq!(n, PLAIN.len() * 2);
+        assert_eq!(&out[..PLAIN.len()], PLAIN);
+        assert_eq!(&out[PLAIN.len()..n], PLAIN);
+    }
+
+    #[test]
+    fn xz_dec_rejects_nonzero_rc_init_byte_and_overlong_vli() {
+        // Non-zero range-coder init byte (XZ[30] is 0x00, mutate to 0x01).
+        let mut bad_rc = [0u8; 96];
+        bad_rc.copy_from_slice(XZ);
+        assert_eq!(bad_rc[30], 0x00);
+        bad_rc[30] = 0x01;
+        let mut out = [0u8; 128];
+        let (ret, _) = decode_single(&bad_rc, &mut out);
+        assert_eq!(ret, XzRet::DataError);
+
+        // Overlong VLI (10 continuation bytes) must return DataError without shift panic,
+        // even if dec_vli is called again afterwards.
+        let mut dec = XzDec::new(XzMode::Prealloc, 4096);
+        let overlong = [0x81u8; 12];
+        let mut pos = 0usize;
+        assert_eq!(dec.dec_vli(&overlong, &mut pos), XzRet::DataError);
+        assert_eq!(dec.dec_vli(&overlong, &mut pos), XzRet::DataError);
     }
 }

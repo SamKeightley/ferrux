@@ -74,18 +74,12 @@ pub fn zstd_get_error_code(code: usize) -> usize {
 
 /// Linux `ZSTD_decompress`.
 pub fn zstd_decompress(dst: &mut [u8], src: &[u8]) -> usize {
-    match decompress(dst, src, &[]) {
-        Ok(n) => n,
-        Err(err) => err,
-    }
+    decompress(dst, src, &[]).unwrap_or_else(|e| e)
 }
 
 /// Linux `ZSTD_decompress_usingDict`.
 pub fn zstd_decompress_using_dict(dst: &mut [u8], src: &[u8], dict: &[u8]) -> usize {
-    match decompress(dst, src, dict) {
-        Ok(n) => n,
-        Err(err) => err,
-    }
+    decompress(dst, src, dict).unwrap_or_else(|e| e)
 }
 
 fn err(code: u32) -> usize {
@@ -195,10 +189,8 @@ fn parse_frame_header(src: &[u8], pos: usize) -> Result<FrameHeader, usize> {
         None
     } else {
         let mut value = 0u64;
-        let mut i = 0usize;
-        while i < fcs_len {
+        for i in 0..fcs_len {
             value |= u64::from(src[cursor + i]) << (8 * i);
-            i += 1;
         }
         if fcs_id == 1 {
             value += 256;
@@ -234,16 +226,15 @@ struct SeqTable {
 
 impl SeqTable {
     fn empty() -> Self {
+        const EMPTY: SeqCell = SeqCell {
+            next_state: 0,
+            nb_bits: 0,
+            add_bits: 0,
+            base: 0,
+        };
         Self {
             table_log: 0,
-            cells: [const {
-                SeqCell {
-                    next_state: 0,
-                    nb_bits: 0,
-                    add_bits: 0,
-                    base: 0,
-                }
-            }; 512],
+            cells: [EMPTY; 512],
             ready: false,
         }
     }
@@ -419,6 +410,7 @@ fn decompress_compressed_block(
     let mut sink = SeqSink {
         dst,
         frame_start,
+        block_start,
         out_pos,
         block_max: limits.block_max,
         window_size: limits.window_size,
@@ -542,6 +534,7 @@ fn compressed_lit_header(block: &[u8]) -> Result<(usize, usize, usize, bool), us
 struct SeqSink<'a> {
     dst: &'a mut [u8],
     frame_start: usize,
+    block_start: usize,
     out_pos: &'a mut usize,
     block_max: usize,
     window_size: usize,
@@ -562,7 +555,13 @@ fn execute_sequences(
         if cursor != seq.len() {
             return Err(err(E_CORRUPT));
         }
-        return copy_literals_out(sink.dst, sink.out_pos, literals, sink.block_max);
+        return copy_literals_out(
+            sink.dst,
+            sink.block_start,
+            sink.out_pos,
+            literals,
+            sink.block_max,
+        );
     }
     if cursor >= seq.len() || seq[cursor] & 3 != 0 {
         return Err(err(E_CORRUPT));
@@ -669,16 +668,29 @@ fn execute_sequences(
         return Err(err(E_CORRUPT));
     }
     state.rep = rep;
-    copy_literals_out(sink.dst, sink.out_pos, &literals[lit_pos..], sink.block_max)
+    copy_literals_out(
+        sink.dst,
+        sink.block_start,
+        sink.out_pos,
+        &literals[lit_pos..],
+        sink.block_max,
+    )
 }
 
 fn copy_literals_out(
     dst: &mut [u8],
+    block_start: usize,
     out_pos: &mut usize,
     literals: &[u8],
     block_max: usize,
 ) -> Result<(), usize> {
-    if literals.len() > block_max || dst.len().saturating_sub(*out_pos) < literals.len() {
+    let block_out = (*out_pos - block_start)
+        .checked_add(literals.len())
+        .ok_or_else(|| err(E_CORRUPT))?;
+    if literals.len() > block_max || block_out > block_max {
+        return Err(err(E_CORRUPT));
+    }
+    if dst.len().saturating_sub(*out_pos) < literals.len() {
         return Err(err(E_DST));
     }
     dst[*out_pos..*out_pos + literals.len()].copy_from_slice(literals);
@@ -697,12 +709,16 @@ fn copy_match(
     if lit_len > literals.len().saturating_sub(*lit_pos) {
         return Err(err(E_CORRUPT));
     }
-    if (*sink.out_pos - sink.frame_start) + lit_len + match_len > sink.block_max
-        && lit_len + match_len > sink.block_max
-    {
+    let seq_len = lit_len
+        .checked_add(match_len)
+        .ok_or_else(|| err(E_CORRUPT))?;
+    let block_out = (*sink.out_pos - sink.block_start)
+        .checked_add(seq_len)
+        .ok_or_else(|| err(E_CORRUPT))?;
+    if block_out > sink.block_max || seq_len > sink.block_max {
         return Err(err(E_CORRUPT));
     }
-    if sink.dst.len().saturating_sub(*sink.out_pos) < lit_len + match_len {
+    if sink.dst.len().saturating_sub(*sink.out_pos) < seq_len {
         return Err(err(E_DST));
     }
     let out = *sink.out_pos;
@@ -710,25 +726,34 @@ fn copy_match(
     *sink.out_pos += lit_len;
     *lit_pos += lit_len;
     let produced = *sink.out_pos - sink.frame_start;
-    if offset == 0 || offset > produced + sink.dict.len() {
+    let dict_active = !sink.dict.is_empty() && produced < sink.window_size;
+    let max_offset = if dict_active {
+        produced
+            .checked_add(sink.dict.len())
+            .ok_or_else(|| err(E_CORRUPT))?
+            .min(sink.window_size.saturating_add(sink.dict.len()))
+    } else if sink.window_size != 0 {
+        produced.min(sink.window_size)
+    } else {
+        produced
+    };
+    if offset == 0 || offset > max_offset {
         return Err(err(E_CORRUPT));
     }
-    if sink.window_size != 0 && offset > sink.window_size && offset <= produced {
-        return Err(err(E_CORRUPT));
-    }
-    let mut i = 0usize;
-    while i < match_len {
+    for _ in 0..match_len {
         let pos = *sink.out_pos;
         let produced_now = pos - sink.frame_start;
         let byte = if offset <= produced_now {
             sink.dst[pos - offset]
         } else {
             let back = offset - produced_now;
+            if back > sink.dict.len() {
+                return Err(err(E_CORRUPT));
+            }
             sink.dict[sink.dict.len() - back]
         };
         sink.dst[pos] = byte;
         *sink.out_pos += 1;
-        i += 1;
     }
     Ok(())
 }
@@ -786,20 +811,13 @@ fn load_dictionary<'a>(dict: &'a [u8], state: &mut BlockState) -> Result<&'a [u8
         return Err(err(E_DICT_CORRUPT));
     }
     let content = &dict[cursor + 12..];
-    let mut i = 0usize;
-    while i < 3 {
-        let rep = u32::from_le_bytes([
-            dict[cursor],
-            dict[cursor + 1],
-            dict[cursor + 2],
-            dict[cursor + 3],
-        ]);
+    for slot in &mut state.rep {
+        let rep = read_le32(dict, cursor).map_err(|_| err(E_DICT_CORRUPT))?;
         if rep == 0 || rep as usize > content.len() {
             return Err(err(E_DICT_CORRUPT));
         }
-        state.rep[i] = rep;
+        *slot = rep;
         cursor += 4;
-        i += 1;
     }
     Ok(content)
 }
@@ -917,19 +935,23 @@ fn fill_seq_table(
     base: &[u32],
     bits: &[u8],
 ) -> Result<(), usize> {
-    if table_log == 0 || table_log > 9 || norm.len() > base.len() {
+    if table_log == 0
+        || table_log > 9
+        || norm.len() > 256
+        || norm.len() > base.len()
+        || norm.len() > bits.len()
+    {
         return Err(err(E_CORRUPT));
     }
     let table_size = 1usize << table_log;
     let mut symbols = [0u8; 512];
     spread_symbols(norm, table_log, &mut symbols[..table_size])?;
-    let mut next = [0u16; MAX_SEQ + 1];
+    let mut next = [0u16; 256];
     for (symbol, count) in norm.iter().enumerate() {
         next[symbol] = if *count == -1 { 1 } else { *count as u16 };
     }
-    let mut u = 0usize;
-    while u < table_size {
-        let symbol = usize::from(symbols[u]);
+    for (u, &sym) in symbols[..table_size].iter().enumerate() {
+        let symbol = usize::from(sym);
         if symbol >= norm.len() {
             return Err(err(E_CORRUPT));
         }
@@ -942,7 +964,6 @@ fn fill_seq_table(
             add_bits: bits[symbol],
             base: base[symbol],
         };
-        u += 1;
     }
     table.table_log = table_log;
     table.ready = true;
@@ -1066,7 +1087,7 @@ fn fse_read_ncount(
             threshold = 1 << (nb_bits - 1);
         }
     }
-    if remaining != 1 || symbol > max_sv1 {
+    if remaining != 1 || symbol == 0 || symbol > max_sv1 {
         return Err(err(E_CORRUPT));
     }
     *max_sv = symbol - 1;
@@ -1116,27 +1137,29 @@ fn huf_read_stats(src: &[u8], weights: &mut [u8]) -> Result<(usize, usize, u32),
         let mut max_sv = 255usize;
         let mut table_log = 0u32;
         let ncount = fse_read_ncount(&mut norm, &mut max_sv, &mut table_log, &src[1..1 + size])?;
-        if ncount > size || table_log > 6 {
+        if ncount > size || table_log > 6 || max_sv > HUF_TABLELOG_MAX as usize {
             return Err(err(E_CORRUPT));
         }
+        let max_decoded = weights.len().saturating_sub(1);
         let decoded = fse_decode_weights(
             &src[1 + ncount..1 + size],
             &norm[..=max_sv],
             table_log,
-            weights,
+            &mut weights[..max_decoded],
         )?;
         (1 + size, decoded)
     };
+    if count >= weights.len() {
+        return Err(err(E_CORRUPT));
+    }
     let mut rank = [0u32; 13];
     let mut total = 0u32;
-    let mut n = 0usize;
-    while n < count {
-        if u32::from(weights[n]) > HUF_TABLELOG_MAX {
+    for &w in &weights[..count] {
+        if u32::from(w) > HUF_TABLELOG_MAX {
             return Err(err(E_CORRUPT));
         }
-        rank[weights[n] as usize] += 1;
-        total += (1u32 << weights[n]) >> 1;
-        n += 1;
+        rank[w as usize] += 1;
+        total += (1u32 << w) >> 1;
     }
     if total == 0 {
         return Err(err(E_CORRUPT));
@@ -1149,8 +1172,12 @@ fn huf_read_stats(src: &[u8], weights: &mut [u8]) -> Result<(usize, usize, u32),
     if rest == 0 || rest & (rest - 1) != 0 {
         return Err(err(E_CORRUPT));
     }
-    weights[count] = (highbit32(rest) + 1) as u8;
-    rank[weights[count] as usize] += 1;
+    let last_weight = highbit32(rest) + 1;
+    if last_weight > HUF_TABLELOG_MAX {
+        return Err(err(E_CORRUPT));
+    }
+    weights[count] = last_weight as u8;
+    rank[last_weight as usize] += 1;
     if rank[1] < 2 || rank[1] & 1 != 0 {
         return Err(err(E_CORRUPT));
     }
@@ -1164,16 +1191,10 @@ fn fse_decode_weights(
     out: &mut [u8],
 ) -> Result<usize, usize> {
     let mut table = SeqTable::empty();
-    let base = [0u32; 256];
-    let bits = [0u8; 256];
-    // Weights are raw symbols. Build an FSE table whose base is the symbol id.
     let mut bases = [0u32; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        bases[i] = i as u32;
-        i += 1;
+    for (i, b) in bases.iter_mut().enumerate() {
+        *b = i as u32;
     }
-    let _ = (base, bits);
     fill_seq_table(&mut table, norm, table_log, &bases, &[0u8; 256])?;
     let mut bits_in = RevBits::new(src)?;
     let mut s1 = bits_in.read(table_log)? as usize;
@@ -1240,20 +1261,16 @@ fn build_huf_table(huf: &mut HufTable, weights: &[u8], table_log: u32) -> Result
         let count = rank[weight as usize] as usize;
         let length = 1usize << (weight - 1);
         let nb_bits = table_log + 1 - weight;
-        let mut s = 0usize;
-        while s < count {
+        for s in 0..count {
             let symbol = symbols[symbol_index + s];
-            let mut u = 0usize;
-            while u < length {
+            for u in 0..length {
                 if cursor + u >= table_size {
                     return Err(err(E_CORRUPT));
                 }
                 huf.symbol[cursor + u] = symbol;
                 huf.bits[cursor + u] = nb_bits as u8;
-                u += 1;
             }
             cursor += length;
-            s += 1;
         }
         symbol_index += count;
         weight += 1;
@@ -1338,9 +1355,13 @@ fn huf_decode_stream(
         out[n] = huf.symbol[look];
         n += 1;
     }
+    if !bits.finished() {
+        return Err(err(E_CORRUPT));
+    }
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct RevBits<'a> {
     src: &'a [u8],
     consumed: usize,
@@ -1367,20 +1388,14 @@ impl<'a> RevBits<'a> {
             return Err(err(E_CORRUPT));
         }
         let mut value = 0u32;
-        let mut i = 0u32;
-        while i < n {
+        for _ in 0..n {
             value = (value << 1) | u32::from(self.next_bit()?);
-            i += 1;
         }
         Ok(value)
     }
 
     fn peek(&self, n: u32) -> Result<u32, usize> {
-        let mut copy = Self {
-            src: self.src,
-            consumed: self.consumed,
-            overflowed: self.overflowed,
-        };
+        let mut copy = *self;
         copy.read(n)
     }
 
@@ -1436,8 +1451,7 @@ impl<'a> FwdBits<'a> {
             return Ok(0);
         }
         let mut value = 0u32;
-        let mut i = 0u32;
-        while i < n {
+        for i in 0..n {
             let pos = self.bit + i as usize;
             let byte = pos / 8;
             if byte >= self.src.len() {
@@ -1445,7 +1459,6 @@ impl<'a> FwdBits<'a> {
             }
             let bit = (self.src[byte] >> (pos % 8)) & 1;
             value |= u32::from(bit) << i;
-            i += 1;
         }
         Ok(value)
     }
@@ -1456,15 +1469,12 @@ impl<'a> FwdBits<'a> {
 }
 
 fn read_le32(src: &[u8], pos: usize) -> Result<u32, usize> {
-    if src.len().saturating_sub(pos) < 4 {
-        return Err(err(E_SRC));
-    }
-    Ok(u32::from_le_bytes([
-        src[pos],
-        src[pos + 1],
-        src[pos + 2],
-        src[pos + 3],
-    ]))
+    let end = pos.checked_add(4).ok_or_else(|| err(E_SRC))?;
+    let bytes: [u8; 4] = src
+        .get(pos..end)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| err(E_SRC))?;
+    Ok(u32::from_le_bytes(bytes))
 }
 
 fn highbit32(value: u32) -> u32 {
@@ -1475,10 +1485,7 @@ fn highbit32(value: u32) -> u32 {
 /// the entropy header; raw dictionaries are used as-is.
 pub(crate) fn zstd_dict_content(dict: &[u8]) -> &[u8] {
     let mut state = BlockState::new();
-    match load_dictionary(dict, &mut state) {
-        Ok(content) => content,
-        Err(_) => &[],
-    }
+    load_dictionary(dict, &mut state).unwrap_or(&[])
 }
 
 /// Dictionary id stored in a formatted dictionary, or 0 for raw content.

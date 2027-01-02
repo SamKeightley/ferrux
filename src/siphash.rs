@@ -4,6 +4,10 @@
 //! `siphash` is SipHash2-4. This port sets `BITS_PER_LONG = 64`, so `hsiphash`
 //! is SipHash1-3 and returns the low 32 bits of that 64-bit result.
 
+use core::fmt;
+
+use crate::memneq::memzero_explicit_u64;
+
 /// Linux `SIPHASH_CONST_0`.
 const SIPHASH_CONST_0: u64 = 0x736f_6d65_7073_6575;
 /// Linux `SIPHASH_CONST_1`.
@@ -14,10 +18,18 @@ const SIPHASH_CONST_2: u64 = 0x6c79_6765_6e65_7261;
 const SIPHASH_CONST_3: u64 = 0x7465_6462_7974_6573;
 
 /// Linux `siphash_key_t`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct SiphashKey {
     /// Two 64-bit key words.
     pub key: [u64; 2],
+}
+
+impl fmt::Debug for SiphashKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SiphashKey")
+            .field("key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Linux `hsiphash_key_t` on a 64-bit kernel.
@@ -28,6 +40,11 @@ impl SiphashKey {
     #[must_use]
     pub const fn new(k0: u64, k1: u64) -> Self {
         Self { key: [k0, k1] }
+    }
+
+    /// Explicitly zeroize the SipHash key words.
+    pub fn zeroize(&mut self) {
+        memzero_explicit_u64(&mut self.key);
     }
 }
 

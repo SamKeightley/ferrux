@@ -4,7 +4,10 @@
 //! Keys are 1 to 256 bytes. Encryption and decryption are the same XOR
 //! keystream. A zero-length crypt call leaves the context unchanged.
 
+use core::fmt;
+
 use crate::errno::Errno;
+use crate::memneq::memzero_explicit;
 
 /// Linux `ARC4_MIN_KEY_SIZE`.
 pub const ARC4_MIN_KEY_SIZE: usize = 1;
@@ -12,11 +15,27 @@ pub const ARC4_MIN_KEY_SIZE: usize = 1;
 pub const ARC4_MAX_KEY_SIZE: usize = 256;
 
 /// Linux `arc4_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct Arc4Ctx {
     s: [u8; 256],
     x: u32,
     y: u32,
+}
+
+impl fmt::Debug for Arc4Ctx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Arc4Ctx")
+            .field("s", &"[REDACTED]")
+            .field("x", &"[REDACTED]")
+            .field("y", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for Arc4Ctx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl Arc4Ctx {
@@ -28,6 +47,13 @@ impl Arc4Ctx {
             x: 0,
             y: 0,
         }
+    }
+
+    /// Explicitly zeroize the ARC4 S-box and indices.
+    pub fn zeroize(&mut self) {
+        memzero_explicit(&mut self.s);
+        self.x = 0;
+        self.y = 0;
     }
 }
 
@@ -244,7 +270,9 @@ mod tests {
         }
         arc4_crypt(&mut ctx_stream, &mut empty_out, &empty_in);
         assert_eq!(out, expected);
-        assert_eq!(ctx_stream, ctx_full);
+        assert_eq!(ctx_stream.s, ctx_full.s);
+        assert_eq!(ctx_stream.x, ctx_full.x);
+        assert_eq!(ctx_stream.y, ctx_full.y);
 
         arc4_setkey(&mut ctx_stream, &key).unwrap();
         let mut chunked = [0u8; 512];

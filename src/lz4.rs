@@ -14,7 +14,8 @@ const ML_MASK: usize = 15;
 const RUN_MASK: usize = 15;
 
 fn error_at(ip: usize) -> i32 {
-    -((ip as i32) + 1)
+    let clamped = ip.min((i32::MAX - 1) as usize) as i32;
+    -(clamped + 1)
 }
 
 fn read_length(src: &[u8], ip: &mut usize, mut length: usize) -> Result<usize, i32> {
@@ -42,7 +43,7 @@ fn copy_literals(
     op: &mut usize,
     length: usize,
 ) -> Result<(), i32> {
-    if *ip + length > src.len() || *op + length > dst.len() {
+    if length > src.len().saturating_sub(*ip) || length > dst.len().saturating_sub(*op) {
         return Err(error_at(*ip));
     }
     dst[*op..*op + length].copy_from_slice(&src[*ip..*ip + length]);
@@ -52,7 +53,7 @@ fn copy_literals(
 }
 
 fn copy_match(dst: &mut [u8], op: &mut usize, offset: usize, length: usize) -> Result<(), i32> {
-    if offset == 0 || offset > *op || *op + length > dst.len() {
+    if offset == 0 || offset > *op || length > dst.len().saturating_sub(*op) {
         return Err(-1);
     }
     for _ in 0..length {
@@ -87,35 +88,38 @@ fn decompress(src: &[u8], dst: &mut [u8], partial: bool) -> i32 {
             }
         }
 
-        let lit_end = op + lit_len;
+        let Some(lit_end) = op.checked_add(lit_len) else {
+            return error_at(ip);
+        };
+        let src_lit_end = ip.checked_add(lit_len);
         let near_end = lit_end > dst.len().saturating_sub(MFLIMIT)
-            || ip + lit_len > src.len().saturating_sub(2 + 1 + LASTLITERALS);
+            || src_lit_end.is_none_or(|end| end > src.len().saturating_sub(2 + 1 + LASTLITERALS));
         if near_end {
             if partial {
                 let take = lit_len.min(dst.len().saturating_sub(op));
-                if ip + take > src.len() {
+                if take > src.len().saturating_sub(ip) {
                     return error_at(ip);
                 }
                 if copy_literals(src, &mut ip, dst, &mut op, take).is_err() {
                     return error_at(ip);
                 }
                 if op == dst.len() || ip >= src.len().saturating_sub(2) {
-                    return op as i32;
+                    return i32::try_from(op).unwrap_or(-1);
                 }
             } else {
-                if ip + lit_len != src.len() || lit_end > dst.len() {
+                if src_lit_end != Some(src.len()) || lit_end > dst.len() {
                     return error_at(ip);
                 }
                 if copy_literals(src, &mut ip, dst, &mut op, lit_len).is_err() {
                     return error_at(ip);
                 }
-                return op as i32;
+                return i32::try_from(op).unwrap_or(-1);
             }
         } else if copy_literals(src, &mut ip, dst, &mut op, lit_len).is_err() {
             return error_at(ip);
         }
 
-        if ip + 2 > src.len() {
+        if src.len().saturating_sub(ip) < 2 {
             return error_at(ip);
         }
         let offset = usize::from(src[ip]) | (usize::from(src[ip + 1]) << 8);
@@ -141,16 +145,21 @@ fn decompress(src: &[u8], dst: &mut [u8], partial: bool) -> i32 {
                 }
             }
         }
-        match_len += MINMATCH;
+        match_len = match match_len.checked_add(MINMATCH) {
+            Some(length) => length,
+            None => return error_at(ip),
+        };
 
-        let match_end = op + match_len;
+        let Some(match_end) = op.checked_add(match_len) else {
+            return error_at(ip);
+        };
         if partial && match_end > dst.len().saturating_sub(MATCH_SAFEGUARD_DISTANCE) {
             let take = match_len.min(dst.len().saturating_sub(op));
             if copy_match(dst, &mut op, offset, take).is_err() {
                 return error_at(ip);
             }
             if op == dst.len() {
-                return op as i32;
+                return i32::try_from(op).unwrap_or(-1);
             }
             continue;
         }
@@ -254,9 +263,10 @@ impl Out<'_> {
 }
 
 fn encode_literals(out: &mut Out<'_>, src: &[u8], anchor: usize, lit_len: usize) -> bool {
-    if out.limited
-        && out.op + 1 + lit_len + (2 + 1 + LASTLITERALS) + (lit_len / 255) > out.dst.len()
-    {
+    let overhead = lit_len
+        .checked_add(1 + (2 + 1 + LASTLITERALS))
+        .and_then(|n| n.checked_add(lit_len / 255));
+    if out.limited && overhead.is_none_or(|need| need > out.dst.len().saturating_sub(out.op)) {
         return false;
     }
     if lit_len >= RUN_MASK {
@@ -276,7 +286,7 @@ fn encode_literals(out: &mut Out<'_>, src: &[u8], anchor: usize, lit_len: usize)
     } else if !out.push((lit_len as u8) << 4) {
         return false;
     }
-    if out.op + lit_len > out.dst.len() {
+    if lit_len > out.dst.len().saturating_sub(out.op) {
         return false;
     }
     out.dst[out.op..out.op + lit_len].copy_from_slice(&src[anchor..anchor + lit_len]);
@@ -285,7 +295,8 @@ fn encode_literals(out: &mut Out<'_>, src: &[u8], anchor: usize, lit_len: usize)
 }
 
 fn encode_match(out: &mut Out<'_>, token_at: usize, mut match_code: usize) -> bool {
-    if out.limited && out.op + (1 + LASTLITERALS) + (match_code >> 8) > out.dst.len() {
+    let need = (1 + LASTLITERALS).saturating_add(match_code >> 8);
+    if out.limited && need > out.dst.len().saturating_sub(out.op) {
         return false;
     }
     if match_code >= ML_MASK {
@@ -613,5 +624,31 @@ mod tests {
 
         let mut tiny = [0u8; 1];
         assert_eq!(lz4_compress_default(PLAIN, &mut tiny), 0);
+    }
+
+    #[test]
+    fn lz4_rejects_malformed_and_overflowing_streams_without_panicking() {
+        let mut out = [0u8; 64];
+        // Truncated literal run extension (all 0xFF bytes)
+        let bad1 = [0xf0u8; 32];
+        assert!(lz4_decompress_safe(&bad1, &mut out) < 0);
+        // Zero offset
+        let bad2 = [
+            0x40, b'a', b'b', b'c', b'd', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert!(lz4_decompress_safe(&bad2, &mut out) < 0);
+        // Offset larger than output produced so far
+        let bad3 = [
+            0x40, b'a', b'b', b'c', b'd', 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert!(lz4_decompress_safe(&bad3, &mut out) < 0);
+        // Match length extension running past end of input
+        let bad4 = [
+            0x4f, b'a', b'b', b'c', b'd', 0x01, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        assert!(lz4_decompress_safe(&bad4, &mut out) < 0);
+        // Partial decompression on malformed streams must also not panic
+        assert!(lz4_decompress_safe_partial(&bad2, &mut out, 32) < 0);
+        assert!(lz4_decompress_safe_partial(&bad3, &mut out, 32) < 0);
     }
 }

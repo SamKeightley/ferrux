@@ -3,6 +3,10 @@
 //!
 //! SHA-384 and SHA-512 share a 128-byte block. Finalization zeroizes the context.
 
+use core::fmt;
+
+use crate::memneq::{memzero_explicit, memzero_explicit_u64};
+
 /// Linux `SHA384_DIGEST_SIZE`.
 pub const SHA384_DIGEST_SIZE: usize = 48;
 /// Linux `SHA512_DIGEST_SIZE`.
@@ -150,7 +154,7 @@ pub struct Sha512Ctx {
 pub type Sha384Ctx = Sha512Ctx;
 
 /// Linux `hmac_sha512_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacSha512Key {
     istate: Sha512BlockState,
     ostate: Sha512BlockState,
@@ -160,7 +164,7 @@ pub struct HmacSha512Key {
 pub type HmacSha384Key = HmacSha512Key;
 
 /// Linux `hmac_sha512_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacSha512Ctx {
     sha_ctx: Sha512Ctx,
     ostate: Sha512BlockState,
@@ -168,6 +172,44 @@ pub struct HmacSha512Ctx {
 
 /// Linux `hmac_sha384_ctx`.
 pub type HmacSha384Ctx = HmacSha512Ctx;
+
+impl fmt::Debug for HmacSha512Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSha512Key")
+            .field("istate", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for HmacSha512Ctx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSha512Ctx")
+            .field("sha_ctx", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for Sha512Ctx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for HmacSha512Key {
+    fn drop(&mut self) {
+        memzero_explicit_u64(&mut self.istate.h);
+        memzero_explicit_u64(&mut self.ostate.h);
+    }
+}
+
+impl Drop for HmacSha512Ctx {
+    fn drop(&mut self) {
+        self.sha_ctx.zeroize();
+        memzero_explicit_u64(&mut self.ostate.h);
+    }
+}
 
 impl Sha512Ctx {
     fn from_iv(iv: [u64; 8]) -> Self {
@@ -180,10 +222,10 @@ impl Sha512Ctx {
     }
 
     fn zeroize(&mut self) {
-        self.state = Sha512BlockState { h: [0; 8] };
+        memzero_explicit_u64(&mut self.state.h);
         self.bytecount_lo = 0;
         self.bytecount_hi = 0;
-        self.buf = [0; SHA512_BLOCK_SIZE];
+        memzero_explicit(&mut self.buf);
     }
 }
 
@@ -263,6 +305,7 @@ fn sha512_block(state: &mut Sha512BlockState, data: &[u8; SHA512_BLOCK_SIZE]) {
     state.h[5] = state.h[5].wrapping_add(f);
     state.h[6] = state.h[6].wrapping_add(g);
     state.h[7] = state.h[7].wrapping_add(h);
+    memzero_explicit_u64(&mut w);
 }
 
 fn store_digest(state: &Sha512BlockState, out: &mut [u8]) {
@@ -373,10 +416,12 @@ fn hmac_prepare_states(raw_key: &[u8], iv: [u64; 8], use_sha384: bool) -> HmacSh
             let mut hashed = [0u8; SHA384_DIGEST_SIZE];
             sha384(raw_key, &mut hashed);
             derived[..SHA384_DIGEST_SIZE].copy_from_slice(&hashed);
+            memzero_explicit(&mut hashed);
         } else {
             let mut hashed = [0u8; SHA512_DIGEST_SIZE];
             sha512(raw_key, &mut hashed);
             derived[..SHA512_DIGEST_SIZE].copy_from_slice(&hashed);
+            memzero_explicit(&mut hashed);
         }
     } else {
         derived[..raw_key.len()].copy_from_slice(raw_key);
@@ -391,6 +436,7 @@ fn hmac_prepare_states(raw_key: &[u8], iv: [u64; 8], use_sha384: bool) -> HmacSh
     }
     let mut ostate = Sha512BlockState { h: iv };
     sha512_block(&mut ostate, &derived);
+    memzero_explicit(&mut derived);
     HmacSha512Key { istate, ostate }
 }
 
@@ -447,7 +493,7 @@ fn hmac_final_raw(ctx: &mut HmacSha512Ctx, out: &mut [u8]) {
     sha512_block(&mut ctx.ostate, &ctx.sha_ctx.buf);
     store_digest(&ctx.ostate, out);
     ctx.sha_ctx.zeroize();
-    ctx.ostate = Sha512BlockState { h: [0; 8] };
+    memzero_explicit_u64(&mut ctx.ostate.h);
 }
 
 /// Linux `hmac_sha512_final`. Zeroizes `ctx`.

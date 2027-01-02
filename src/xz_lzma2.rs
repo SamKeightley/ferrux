@@ -78,6 +78,7 @@ pub struct Lzma2 {
     dict_full: usize,
     dict_limit: usize,
     dict_end: usize,
+    single_out_base: usize,
     rc_range: u32,
     rc_code: u32,
     rc_init_left: u32,
@@ -139,6 +140,7 @@ impl Lzma2 {
             dict_full: 0,
             dict_limit: 0,
             dict_end: 0,
+            single_out_base: 0,
             rc_range: 0,
             rc_code: 0,
             rc_init_left: 0,
@@ -196,9 +198,10 @@ impl Lzma2 {
         XzRet::Ok
     }
 
-    fn dict_reset(&mut self, out_len: usize) {
+    fn dict_reset(&mut self, out_pos: usize, out_len: usize) {
         if self.mode == XzMode::Single {
-            self.dict_end = out_len;
+            self.single_out_base = out_pos;
+            self.dict_end = out_len.saturating_sub(out_pos);
         }
         self.dict_start = 0;
         self.dict_pos = 0;
@@ -229,14 +232,24 @@ impl Lzma2 {
     }
 
     fn dict_repeat(&mut self, dict: &mut [u8]) -> bool {
-        if self.rep0 as usize >= self.dict_full || self.rep0 >= self.dict_size {
+        if self.rep0 as usize >= self.dict_full
+            || self.rep0 >= self.dict_size
+            || self.dict_end == 0
+            || self.dict_end > dict.len()
+        {
             return false;
         }
         let mut left = (self.dict_limit - self.dict_pos).min(self.len);
         self.len -= left;
-        let mut back = self.dict_pos - self.rep0 as usize - 1;
+        let mut back = self
+            .dict_pos
+            .wrapping_sub(self.rep0 as usize)
+            .wrapping_sub(1);
         if self.rep0 as usize >= self.dict_pos {
-            back += self.dict_end;
+            back = back.wrapping_add(self.dict_end);
+        }
+        if back >= self.dict_end {
+            return false;
         }
         while left > 0 {
             let byte = dict[back];
@@ -705,6 +718,12 @@ impl Lzma2 {
         out_pos: &mut usize,
         dict_buf: &mut [u8],
     ) -> XzRet {
+        if *in_pos > input.len() || *out_pos > output.len() {
+            return XzRet::BufError;
+        }
+        if self.mode != XzMode::Single && (self.dict_end == 0 || dict_buf.len() < self.dict_end) {
+            return XzRet::MemlimitError;
+        }
         while *in_pos < input.len() || self.seq == Seq::LzmaRun {
             match self.seq {
                 Seq::Control => {
@@ -716,7 +735,7 @@ impl Lzma2 {
                     if tmp >= 0xE0 || tmp == 0x01 {
                         self.need_props = true;
                         self.need_dict_reset = false;
-                        self.dict_reset(output.len() - *out_pos);
+                        self.dict_reset(*out_pos, output.len());
                     } else if self.need_dict_reset {
                         return XzRet::DataError;
                     }
@@ -777,7 +796,11 @@ impl Lzma2 {
                         if *in_pos == input.len() {
                             return XzRet::Ok;
                         }
-                        self.rc_code = (self.rc_code << 8) + u32::from(input[*in_pos]);
+                        let byte = input[*in_pos];
+                        if self.rc_init_left == RC_INIT_BYTES as u32 && byte != 0 {
+                            return XzRet::DataError;
+                        }
+                        self.rc_code = (self.rc_code << 8) + u32::from(byte);
                         *in_pos += 1;
                         self.rc_init_left -= 1;
                     }
@@ -792,7 +815,10 @@ impl Lzma2 {
                         self.dict_limit = self.dict_pos + out_max;
                     }
                     if self.mode == XzMode::Single {
-                        if !self.lzma2_lzma(input, in_pos, output) {
+                        if self.single_out_base > output.len() {
+                            return XzRet::BufError;
+                        }
+                        if !self.lzma2_lzma(input, in_pos, &mut output[self.single_out_base..]) {
                             return XzRet::DataError;
                         }
                         let copy = self.dict_pos - self.dict_start;
@@ -805,12 +831,12 @@ impl Lzma2 {
                         }
                         let flushed = {
                             let copy = self.dict_pos - self.dict_start;
-                            if self.dict_pos == self.dict_end {
-                                self.dict_pos = 0;
-                            }
                             output[*out_pos..*out_pos + copy].copy_from_slice(
                                 &dict_buf[self.dict_start..self.dict_start + copy],
                             );
+                            if self.dict_pos == self.dict_end {
+                                self.dict_pos = 0;
+                            }
                             self.dict_start = self.dict_pos;
                             *out_pos += copy;
                             copy
@@ -858,21 +884,84 @@ impl Lzma2 {
             if self.mode == XzMode::Single {
                 output[*out_pos..*out_pos + copy].copy_from_slice(&input[*in_pos..*in_pos + copy]);
                 self.dict_pos += copy;
+                if self.dict_full < self.dict_pos {
+                    self.dict_full = self.dict_pos;
+                }
             } else {
                 dict_buf[self.dict_pos..self.dict_pos + copy]
                     .copy_from_slice(&input[*in_pos..*in_pos + copy]);
                 self.dict_pos += copy;
+                if self.dict_full < self.dict_pos {
+                    self.dict_full = self.dict_pos;
+                }
                 if self.dict_pos == self.dict_end {
                     self.dict_pos = 0;
                 }
                 output[*out_pos..*out_pos + copy].copy_from_slice(&input[*in_pos..*in_pos + copy]);
             }
-            if self.dict_full < self.dict_pos {
-                self.dict_full = self.dict_pos;
-            }
             self.dict_start = self.dict_pos;
             *out_pos += copy;
             *in_pos += copy;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lzma2_dict_repeat_wraps_around_without_underflow() {
+        let mut lz = Lzma2::new(XzMode::Prealloc, 4096);
+        assert_eq!(lz.reset(0), XzRet::Ok);
+        let mut dict = [0u8; 4096];
+        dict[4093] = b'W';
+        dict[4094] = b'X';
+        dict[4095] = b'Y';
+        dict[0] = b'Z';
+        dict[1] = b'!';
+        lz.dict_pos = 2;
+        lz.dict_full = 4096;
+        lz.dict_limit = 8;
+        lz.rep0 = 4; // distance 5 -> starts at 4093, wraps across 4096 to 0
+        lz.len = 5;
+        assert!(lz.dict_repeat(&mut dict));
+        assert_eq!(&dict[2..7], b"WXYZ!");
+        assert_eq!(lz.len, 0);
+    }
+
+    #[test]
+    fn lzma2_prealloc_rejects_short_dict_buf_and_tracks_uncompressed_wrap() {
+        let mut lz = Lzma2::new(XzMode::Prealloc, 4096);
+        assert_eq!(lz.reset(0), XzRet::Ok);
+        let mut short_dict = [0u8; 16];
+        let mut out = [0u8; 16];
+        let mut in_pos = 0;
+        let mut out_pos = 0;
+        assert_eq!(
+            lz.run(
+                &[0x00],
+                &mut in_pos,
+                &mut out,
+                &mut out_pos,
+                &mut short_dict
+            ),
+            XzRet::MemlimitError
+        );
+
+        // Uncompressed chunk ending exactly at dict_end must set dict_full = dict_end before wrapping.
+        let mut full_dict = [0u8; 4096];
+        lz.dict_pos = 4092;
+        lz.dict_start = 4092;
+        lz.dict_full = 4092;
+        lz.compressed = 4;
+        let src = *b"ABCD";
+        in_pos = 0;
+        out_pos = 0;
+        lz.copy_uncompressed(&src, &mut in_pos, &mut out, &mut out_pos, &mut full_dict);
+        assert_eq!(out_pos, 4);
+        assert_eq!(&out[..4], b"ABCD");
+        assert_eq!(lz.dict_pos, 0);
+        assert_eq!(lz.dict_full, 4096);
     }
 }

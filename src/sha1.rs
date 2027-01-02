@@ -3,6 +3,10 @@
 //!
 //! Digests are 20 bytes. Blocks are 64 bytes. `sha1_final` zeroizes the context.
 
+use core::fmt;
+
+use crate::memneq::{memzero_explicit, memzero_explicit_u32};
+
 /// Linux `SHA1_DIGEST_SIZE`.
 pub const SHA1_DIGEST_SIZE: usize = 20;
 /// Linux `SHA1_BLOCK_SIZE`.
@@ -37,17 +41,55 @@ pub struct Sha1Ctx {
 }
 
 /// Linux `hmac_sha1_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacSha1Key {
     istate: Sha1BlockState,
     ostate: Sha1BlockState,
 }
 
 /// Linux `hmac_sha1_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacSha1Ctx {
     sha_ctx: Sha1Ctx,
     ostate: Sha1BlockState,
+}
+
+impl fmt::Debug for HmacSha1Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSha1Key")
+            .field("istate", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for HmacSha1Ctx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSha1Ctx")
+            .field("sha_ctx", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for Sha1Ctx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for HmacSha1Key {
+    fn drop(&mut self) {
+        memzero_explicit_u32(&mut self.istate.h);
+        memzero_explicit_u32(&mut self.ostate.h);
+    }
+}
+
+impl Drop for HmacSha1Ctx {
+    fn drop(&mut self) {
+        self.sha_ctx.zeroize();
+        memzero_explicit_u32(&mut self.ostate.h);
+    }
 }
 
 impl Sha1BlockState {
@@ -70,9 +112,9 @@ impl Sha1Ctx {
     }
 
     fn zeroize(&mut self) {
-        self.state = Sha1BlockState { h: [0; 5] };
+        memzero_explicit_u32(&mut self.state.h);
         self.bytecount = 0;
-        self.buf = [0; SHA1_BLOCK_SIZE];
+        memzero_explicit(&mut self.buf);
     }
 }
 
@@ -129,6 +171,7 @@ fn sha1_block(state: &mut Sha1BlockState, data: &[u8; SHA1_BLOCK_SIZE]) {
     state.h[2] = state.h[2].wrapping_add(c);
     state.h[3] = state.h[3].wrapping_add(d);
     state.h[4] = state.h[4].wrapping_add(e);
+    memzero_explicit_u32(&mut w);
 }
 
 fn store_digest(state: &Sha1BlockState, out: &mut [u8; SHA1_DIGEST_SIZE]) {
@@ -201,6 +244,7 @@ fn hmac_sha1_prepare_states(raw_key: &[u8]) -> (Sha1BlockState, Sha1BlockState) 
         let mut hashed = [0u8; SHA1_DIGEST_SIZE];
         sha1(raw_key, &mut hashed);
         derived[..SHA1_DIGEST_SIZE].copy_from_slice(&hashed);
+        memzero_explicit(&mut hashed);
     } else {
         derived[..raw_key.len()].copy_from_slice(raw_key);
     }
@@ -214,6 +258,7 @@ fn hmac_sha1_prepare_states(raw_key: &[u8]) -> (Sha1BlockState, Sha1BlockState) 
     }
     let mut ostate = Sha1BlockState::iv();
     sha1_block(&mut ostate, &derived);
+    memzero_explicit(&mut derived);
     (istate, ostate)
 }
 
@@ -259,7 +304,7 @@ pub fn hmac_sha1_final(ctx: &mut HmacSha1Ctx, out: &mut [u8; SHA1_DIGEST_SIZE]) 
     sha1_block(&mut ctx.ostate, &ctx.sha_ctx.buf);
     store_digest(&ctx.ostate, out);
     ctx.sha_ctx.zeroize();
-    ctx.ostate = Sha1BlockState { h: [0; 5] };
+    memzero_explicit_u32(&mut ctx.ostate.h);
 }
 
 /// Linux `hmac_sha1`.

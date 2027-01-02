@@ -337,11 +337,8 @@ impl ZDeflate {
         if self.status == INIT_STATE {
             let w_bits = self.w_size.trailing_zeros();
             let mut header = (Z_DEFLATED as u32 + ((w_bits - 8) << 4)) << 8;
-            let mut level_flags = (self.level - 1) >> 1;
-            if level_flags > 3 {
-                level_flags = 3;
-            }
-            header |= (level_flags as u32) << 6;
+            let level_flags = ((self.level.wrapping_sub(1) as u32) >> 1).min(3);
+            header |= level_flags << 6;
             header += 31 - (header % 31);
             self.status = BUSY_STATE;
             self.put_short_msb(header);
@@ -406,7 +403,8 @@ impl ZDeflate {
         }
         if self.noheader == 0 {
             let adler = self.adler;
-            self.put_short_msb(adler);
+            self.put_short_msb(adler >> 16);
+            self.put_short_msb(adler & 0xffff);
         }
         wrote += self.flush_pending(output, wrote);
         if self.noheader == 0 {
@@ -698,7 +696,7 @@ impl ZDeflate {
             self.strstart += self.lookahead;
             self.lookahead = 0;
             let max_start = self.block_start as u32 + max_block;
-            if self.strstart == 0 || self.strstart >= max_start {
+            if self.strstart >= max_start {
                 self.lookahead = self.strstart - max_start;
                 self.strstart = max_start;
                 if self.flush_block(false, output, wrote) {
@@ -989,5 +987,51 @@ mod tests {
         let (ret, _, n) = inflate.inflate(&out[..wrote], &mut plain, Z_FINISH);
         assert_eq!(ret, INFLATE_END);
         assert_eq!(&plain[..n], DOC);
+    }
+
+    #[test]
+    fn zlib_deflate_wrapper_adler32_level0_and_empty_input() {
+        // Test zlib-wrapped roundtrip (window_bits = 15) across levels 0, 1, 6, 9 and empty/non-empty inputs.
+        for level in [0, 1, 6, 9] {
+            for payload in [&b""[..], b"a", JOIN, DOC] {
+                let mut def = ZDeflate::new();
+                assert_eq!(
+                    def.init2(level, Z_DEFLATED, 15, MAX_MEM_LEVEL, Z_DEFAULT_STRATEGY),
+                    Z_OK
+                );
+                let mut comp = [0u8; 512];
+                let (ret, used, wrote) = def.deflate(payload, &mut comp, Z_FINISH);
+                assert_eq!(
+                    ret,
+                    Z_STREAM_END,
+                    "deflate level={level} len={}",
+                    payload.len()
+                );
+                assert_eq!(used, payload.len());
+                // Check valid zlib header (CMF/FLG % 31 == 0) and 4-byte Adler-32 trailer.
+                let hdr = (u16::from(comp[0]) << 8) | u16::from(comp[1]);
+                assert_eq!(hdr % 31, 0, "bad zlib header for level={level}");
+                let expect_adler = zlib_adler32(1, payload).to_be_bytes();
+                assert_eq!(
+                    &comp[wrote - 4..wrote],
+                    &expect_adler,
+                    "bad adler32 trailer for level={level} len={}",
+                    payload.len()
+                );
+
+                let mut inf = ZInflate::new();
+                assert_eq!(inf.init2(15), Z_OK);
+                let mut plain = [0u8; 512];
+                let (iret, iused, iwrote) = inf.inflate(&comp[..wrote], &mut plain, Z_FINISH);
+                assert_eq!(
+                    iret,
+                    INFLATE_END,
+                    "inflate level={level} len={}",
+                    payload.len()
+                );
+                assert_eq!(iused, wrote);
+                assert_eq!(&plain[..iwrote], payload);
+            }
+        }
     }
 }

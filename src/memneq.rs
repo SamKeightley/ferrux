@@ -6,6 +6,40 @@
 //! be at least `size` bytes.
 
 use core::hint::black_box;
+use core::sync::atomic::{Ordering, compiler_fence};
+
+/// Linux `memzero_explicit` for byte slices.
+///
+/// Overwrites `buf` with zeros using an optimization barrier and compiler fence
+/// so dead-store elimination cannot remove the wipe.
+#[inline(never)]
+pub fn memzero_explicit(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        *byte = black_box(0u8);
+    }
+    black_box(buf);
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// Linux `memzero_explicit` for `u32` slices.
+#[inline(never)]
+pub fn memzero_explicit_u32(buf: &mut [u32]) {
+    for word in buf.iter_mut() {
+        *word = black_box(0u32);
+    }
+    black_box(buf);
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// Linux `memzero_explicit` for `u64` slices.
+#[inline(never)]
+pub fn memzero_explicit_u64(buf: &mut [u64]) {
+    for word in buf.iter_mut() {
+        *word = black_box(0u64);
+    }
+    black_box(buf);
+    compiler_fence(Ordering::SeqCst);
+}
 
 fn load_u64(data: &[u8], offset: usize) -> u64 {
     let mut bytes = [0u8; 8];
@@ -41,23 +75,23 @@ fn memneq_generic(a: &[u8], b: &[u8], size: usize) -> u64 {
 }
 
 /// Linux `__crypto_memneq`.
+#[inline(never)]
 #[must_use]
 pub fn __crypto_memneq(a: &[u8], b: &[u8], size: usize) -> u64 {
-    if size == 16 {
+    let neq = if size == 16 {
         memneq_16(a, b)
     } else {
         memneq_generic(a, b, size)
-    }
+    };
+    black_box(neq)
 }
 
 /// Linux `crypto_memneq`. Returns 0 when equal and 1 otherwise.
+#[inline(never)]
 #[must_use]
 pub fn crypto_memneq(a: &[u8], b: &[u8], size: usize) -> i32 {
-    if __crypto_memneq(a, b, size) != 0 {
-        1
-    } else {
-        0
-    }
+    let neq = black_box(__crypto_memneq(a, b, size));
+    i32::from(neq != 0)
 }
 
 #[cfg(test)]
@@ -101,5 +135,20 @@ mod tests {
         right[3] = 9;
         assert_eq!(crypto_memneq(&left, &right, 3), 0);
         assert_eq!(crypto_memneq(&left, &right, 4), 1);
+    }
+
+    #[test]
+    fn memzero_explicit_clears_buffers() {
+        let mut bytes = [0xaau8; 37];
+        memzero_explicit(&mut bytes);
+        assert_eq!(bytes, [0u8; 37]);
+
+        let mut words32 = [0xdead_beefu32; 16];
+        memzero_explicit_u32(&mut words32);
+        assert_eq!(words32, [0u32; 16]);
+
+        let mut words64 = [0x0123_4567_89ab_cdefu64; 8];
+        memzero_explicit_u64(&mut words64);
+        assert_eq!(words64, [0u64; 8]);
     }
 }

@@ -4,12 +4,15 @@
 //! Nonces are 12 bytes. Tags are 4, 8, 12, 13, 14, 15, or 16 bytes.
 //! Decrypt fails closed on a bad tag and clears the output.
 
+use core::fmt;
+
 use crate::aes::{AES_BLOCK_SIZE, AesEnckey, aes_encrypt, aes_prepareenckey};
 use crate::aes_ctr::aes_ctr;
 use crate::errno::Errno;
 use crate::ghash::{
     GHASH_BLOCK_SIZE, GhashCtx, GhashKey, ghash_final, ghash_init, ghash_preparekey, ghash_update,
 };
+use crate::memneq::{crypto_memneq, memzero_explicit};
 
 /// Linux `GCM_AES_IV_SIZE`.
 pub const AES_GCM_NONCE_LEN: usize = 12;
@@ -19,7 +22,7 @@ pub const AES_GCM_MAX_AD_LEN: u64 = (1u64 << 61) - 1;
 pub const AES_GCM_MAX_DATA_LEN: u64 = (1u64 << 36) - 32;
 
 /// Linux `aes_gcm_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesGcmKey {
     aes: AesEnckey,
     ghash: GhashKey,
@@ -27,7 +30,7 @@ pub struct AesGcmKey {
 }
 
 /// Linux `aes_gcm_ctx`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AesGcmCtx {
     key: AesGcmKey,
     ghash: GhashCtx,
@@ -36,6 +39,42 @@ pub struct AesGcmCtx {
     j0_enc: [u8; AES_BLOCK_SIZE],
     ad_len: u64,
     data_len: u64,
+}
+
+impl fmt::Debug for AesGcmKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesGcmKey")
+            .field("aes", &"[REDACTED]")
+            .field("ghash", &"[REDACTED]")
+            .field("authtag_len", &self.authtag_len)
+            .finish()
+    }
+}
+
+impl fmt::Debug for AesGcmCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesGcmCtx")
+            .field("key", &"[REDACTED]")
+            .field("ghash", &"[REDACTED]")
+            .field("ctr", &"[REDACTED]")
+            .field("keystream", &"[REDACTED]")
+            .field("j0_enc", &"[REDACTED]")
+            .field("ad_len", &self.ad_len)
+            .field("data_len", &self.data_len)
+            .finish()
+    }
+}
+
+impl Drop for AesGcmKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for AesGcmCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl AesGcmKey {
@@ -51,7 +90,20 @@ impl AesGcmKey {
 
     /// Linux `aes_gcm_zeroize_key`.
     pub fn zeroize(&mut self) {
-        *self = Self::new();
+        self.aes.zeroize();
+        self.ghash.zeroize();
+        self.authtag_len = 0;
+    }
+}
+
+impl AesGcmCtx {
+    fn zeroize(&mut self) {
+        self.key.zeroize();
+        memzero_explicit(&mut self.ctr);
+        memzero_explicit(&mut self.keystream);
+        memzero_explicit(&mut self.j0_enc);
+        self.ad_len = 0;
+        self.data_len = 0;
     }
 }
 
@@ -82,14 +134,6 @@ fn inc_gcm_ctr(ctr: &mut [u8; AES_BLOCK_SIZE]) {
     ctr[12..].copy_from_slice(&n.to_be_bytes());
 }
 
-fn memneq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff != 0
-}
-
 /// Linux `aes_gcm_preparekey`.
 pub fn aes_gcm_preparekey(
     key: &mut AesGcmKey,
@@ -102,7 +146,7 @@ pub fn aes_gcm_preparekey(
     aes_encrypt(&key.aes, &mut h, &[0u8; AES_BLOCK_SIZE]);
     ghash_preparekey(&mut key.ghash, &h);
     key.authtag_len = authtag_len;
-    h.fill(0);
+    memzero_explicit(&mut h);
     Ok(())
 }
 
@@ -244,41 +288,39 @@ fn finish_tag(ctx: &mut AesGcmCtx, tag: &mut [u8]) {
     ghash_update(&mut ctx.ghash, &lens);
     let mut ghash_out = [0u8; 16];
     ghash_final(&mut ctx.ghash, &mut ghash_out);
-    for i in 0..ctx.key.authtag_len {
+    let n = ctx.key.authtag_len.min(tag.len());
+    for i in 0..n {
         tag[i] = ghash_out[i] ^ ctx.j0_enc[i];
     }
+    memzero_explicit(&mut ghash_out);
 }
 
 /// Linux `aes_gcm_encrypt_final`. Zeroizes `ctx`.
 pub fn aes_gcm_encrypt_final(ctx: &mut AesGcmCtx, authtag: &mut [u8]) {
     finish_tag(ctx, authtag);
-    ctx.key.zeroize();
-    ctx.ctr.fill(0);
-    ctx.keystream.fill(0);
-    ctx.j0_enc.fill(0);
-    ctx.ad_len = 0;
-    ctx.data_len = 0;
+    ctx.zeroize();
 }
 
 /// Linux `aes_gcm_decrypt_final`. Zeroizes `ctx`.
 pub fn aes_gcm_decrypt_final(ctx: &mut AesGcmCtx, authtag: &[u8]) -> Result<(), Errno> {
-    if ctx.ad_len > AES_GCM_MAX_AD_LEN || ctx.data_len > AES_GCM_MAX_DATA_LEN {
-        ctx.key.zeroize();
+    if ctx.ad_len > AES_GCM_MAX_AD_LEN
+        || ctx.data_len > AES_GCM_MAX_DATA_LEN
+        || ctx.key.authtag_len == 0
+        || authtag.len() != ctx.key.authtag_len
+    {
+        ctx.zeroize();
         return Err(Errno::Badmsg);
     }
+    let tag_len = ctx.key.authtag_len;
     let mut computed = [0u8; 16];
-    finish_tag(ctx, &mut computed[..ctx.key.authtag_len]);
-    let err = if memneq(&computed[..ctx.key.authtag_len], authtag) {
+    finish_tag(ctx, &mut computed[..tag_len]);
+    let err = if crypto_memneq(&computed[..tag_len], authtag, tag_len) != 0 {
         Err(Errno::Badmsg)
     } else {
         Ok(())
     };
-    ctx.key.zeroize();
-    ctx.ctr.fill(0);
-    ctx.keystream.fill(0);
-    ctx.j0_enc.fill(0);
-    ctx.ad_len = 0;
-    ctx.data_len = 0;
+    memzero_explicit(&mut computed);
+    ctx.zeroize();
     err
 }
 
@@ -306,12 +348,16 @@ pub fn aes_gcm_decrypt(
     nonce: &[u8; AES_GCM_NONCE_LEN],
     key: &AesGcmKey,
 ) -> Result<(), Errno> {
+    if key.authtag_len == 0 || authtag.len() != key.authtag_len || dst.len() < src.len() {
+        memzero_explicit(dst);
+        return Err(Errno::Badmsg);
+    }
     let mut ctx = aes_gcm_init(nonce, key);
     aes_gcm_auth_update(&mut ctx, ad);
     aes_gcm_decrypt_update(&mut ctx, dst, src);
     let err = aes_gcm_decrypt_final(&mut ctx, authtag);
     if err.is_err() {
-        dst.fill(0);
+        memzero_explicit(dst);
     }
     err
 }
@@ -587,6 +633,44 @@ mod tests {
         assert_eq!(
             aes_gcm_preparekey(&mut key, &fips_key, 7),
             Err(Errno::Inval)
+        );
+    }
+
+    #[test]
+    fn aes_gcm_rejects_mismatched_tag_lengths() {
+        let raw_key = [0x42u8; 16];
+        let nonce = [0x11u8; 12];
+        let pt = *b"hello world 1234";
+        let mut key = AesGcmKey::new();
+        aes_gcm_preparekey(&mut key, &raw_key, 16).unwrap();
+
+        let mut ct = [0u8; 16];
+        let mut tag = [0u8; 16];
+        aes_gcm_encrypt(&mut ct, &pt, &mut tag, b"ad", &nonce, &key);
+
+        let mut plain = [0xaa; 16];
+        // Truncated tag must fail closed and clear dst without panicking.
+        assert_eq!(
+            aes_gcm_decrypt(&mut plain, &ct, &tag[..8], b"ad", &nonce, &key),
+            Err(Errno::Badmsg)
+        );
+        assert_eq!(plain, [0; 16]);
+
+        // Oversized tag must also be rejected.
+        let mut long_tag = [0u8; 20];
+        long_tag[..16].copy_from_slice(&tag);
+        plain = [0xbb; 16];
+        assert_eq!(
+            aes_gcm_decrypt(&mut plain, &ct, &long_tag, b"ad", &nonce, &key),
+            Err(Errno::Badmsg)
+        );
+        assert_eq!(plain, [0; 16]);
+
+        // Uninitialized key (authtag_len == 0) must be rejected.
+        let zero_key = AesGcmKey::new();
+        assert_eq!(
+            aes_gcm_decrypt(&mut plain, &ct, &[], b"ad", &nonce, &zero_key),
+            Err(Errno::Badmsg)
         );
     }
 }

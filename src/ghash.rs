@@ -4,6 +4,10 @@
 //! Both hashes operate in GF(2^128). GHASH uses the NIST bit order. POLYVAL
 //! uses little-endian natural bit order. Blocks are 16 bytes.
 
+use core::fmt;
+
+use crate::memneq::memzero_explicit;
+
 /// Linux `GHASH_BLOCK_SIZE`.
 pub const GHASH_BLOCK_SIZE: usize = 16;
 /// Linux `GHASH_DIGEST_SIZE`.
@@ -21,19 +25,19 @@ pub struct PolyvalElem {
 }
 
 /// Linux `ghash_key`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default)]
 pub struct GhashKey {
     h: PolyvalElem,
 }
 
 /// Linux `polyval_key`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default)]
 pub struct PolyvalKey {
     h: PolyvalElem,
 }
 
 /// Linux `ghash_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct GhashCtx {
     key: GhashKey,
     acc: PolyvalElem,
@@ -41,11 +45,89 @@ pub struct GhashCtx {
 }
 
 /// Linux `polyval_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct PolyvalCtx {
     key: PolyvalKey,
     acc: PolyvalElem,
     partial: usize,
+}
+
+impl fmt::Debug for GhashKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GhashKey")
+            .field("h", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for PolyvalKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PolyvalKey")
+            .field("h", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for GhashCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GhashCtx")
+            .field("key", &"[REDACTED]")
+            .field("acc", &"[REDACTED]")
+            .field("partial", &self.partial)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PolyvalCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PolyvalCtx")
+            .field("key", &"[REDACTED]")
+            .field("acc", &"[REDACTED]")
+            .field("partial", &self.partial)
+            .finish()
+    }
+}
+
+impl GhashKey {
+    /// Explicitly zeroize the GHASH key.
+    pub fn zeroize(&mut self) {
+        memzero_explicit(&mut self.h.bytes);
+    }
+}
+
+impl PolyvalKey {
+    /// Explicitly zeroize the POLYVAL key.
+    pub fn zeroize(&mut self) {
+        memzero_explicit(&mut self.h.bytes);
+    }
+}
+
+impl Drop for GhashKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for PolyvalKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for GhashCtx {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        memzero_explicit(&mut self.acc.bytes);
+        self.partial = 0;
+    }
+}
+
+impl Drop for PolyvalCtx {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        memzero_explicit(&mut self.acc.bytes);
+        self.partial = 0;
+    }
 }
 
 fn le64_at(data: &[u8], offset: usize) -> u64 {
@@ -114,10 +196,10 @@ fn clmul64(a: u64, b: u64) -> (u64, u64) {
         ^ (u128::from(a2) * u128::from(b1))
         ^ (u128::from(a3) * u128::from(b0));
 
-    let e0 = if a & 1 != 0 { b } else { 0 };
-    let e1 = if (a >> 1) & 1 != 0 { b } else { 0 };
-    let e2 = if (a >> 2) & 1 != 0 { b } else { 0 };
-    let e3 = if (a >> 3) & 1 != 0 { b } else { 0 };
+    let e0 = b & 0u64.wrapping_sub(a & 1);
+    let e1 = b & 0u64.wrapping_sub((a >> 1) & 1);
+    let e2 = b & 0u64.wrapping_sub((a >> 2) & 1);
+    let e3 = b & 0u64.wrapping_sub((a >> 3) & 1);
     let extra_lo = e0 ^ (e1 << 1) ^ (e2 << 2) ^ (e3 << 3);
     let extra_hi = (e1 >> 63) ^ (e2 >> 62) ^ (e3 >> 61);
 
@@ -154,7 +236,7 @@ pub fn polyval_mul(a: &mut PolyvalElem, b: &PolyvalElem) {
 fn ghash_key_to_polyval(input: &[u8; GHASH_BLOCK_SIZE]) -> PolyvalElem {
     let hi = be64_at(input, 0);
     let lo = be64_at(input, 8);
-    let mask = if (hi as i64) < 0 { u64::MAX } else { 0 };
+    let mask = ((hi as i64) >> 63) as u64;
     let hi = (hi << 1) ^ (lo >> 63) ^ (mask & (0xc2u64 << 56));
     let lo = (lo << 1) ^ (mask & 1);
     let mut out = PolyvalElem::default();
@@ -181,7 +263,7 @@ pub fn polyval_preparekey(key: &mut PolyvalKey, raw_key: &[u8; POLYVAL_BLOCK_SIZ
 #[must_use]
 pub fn ghash_init(key: &GhashKey) -> GhashCtx {
     GhashCtx {
-        key: *key,
+        key: key.clone(),
         acc: PolyvalElem::default(),
         partial: 0,
     }
@@ -191,7 +273,7 @@ pub fn ghash_init(key: &GhashKey) -> GhashCtx {
 #[must_use]
 pub fn polyval_init(key: &PolyvalKey) -> PolyvalCtx {
     PolyvalCtx {
-        key: *key,
+        key: key.clone(),
         acc: PolyvalElem::default(),
         partial: 0,
     }
@@ -279,7 +361,9 @@ pub fn ghash_final(ctx: &mut GhashCtx, out: &mut [u8; GHASH_DIGEST_SIZE]) {
         polyval_mul(&mut ctx.acc, &ctx.key.h);
     }
     polyval_acc_to_ghash(&ctx.acc, out);
-    *ctx = ghash_init(&GhashKey::default());
+    ctx.key.zeroize();
+    memzero_explicit(&mut ctx.acc.bytes);
+    ctx.partial = 0;
 }
 
 /// Linux `polyval_final`. Zeroizes `ctx`.
@@ -288,7 +372,9 @@ pub fn polyval_final(ctx: &mut PolyvalCtx, out: &mut [u8; POLYVAL_DIGEST_SIZE]) 
         polyval_mul(&mut ctx.acc, &ctx.key.h);
     }
     out.copy_from_slice(&ctx.acc.bytes);
-    *ctx = polyval_init(&PolyvalKey::default());
+    ctx.key.zeroize();
+    memzero_explicit(&mut ctx.acc.bytes);
+    ctx.partial = 0;
 }
 
 /// Linux `ghash`.

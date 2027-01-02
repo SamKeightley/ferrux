@@ -4,6 +4,10 @@
 //! Digests are 16 bytes. Blocks are 64 bytes. `md5_final` and `hmac_md5_final`
 //! zeroize the context.
 
+use core::fmt;
+
+use crate::memneq::{memzero_explicit, memzero_explicit_u32};
+
 /// Linux `MD5_DIGEST_SIZE`.
 pub const MD5_DIGEST_SIZE: usize = 16;
 /// Linux `MD5_BLOCK_SIZE`.
@@ -38,17 +42,55 @@ pub struct Md5Ctx {
 }
 
 /// Linux `hmac_md5_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacMd5Key {
     istate: Md5BlockState,
     ostate: Md5BlockState,
 }
 
 /// Linux `hmac_md5_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacMd5Ctx {
     hash_ctx: Md5Ctx,
     ostate: Md5BlockState,
+}
+
+impl fmt::Debug for HmacMd5Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacMd5Key")
+            .field("istate", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for HmacMd5Ctx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacMd5Ctx")
+            .field("hash_ctx", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for Md5Ctx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for HmacMd5Key {
+    fn drop(&mut self) {
+        memzero_explicit_u32(&mut self.istate.h);
+        memzero_explicit_u32(&mut self.ostate.h);
+    }
+}
+
+impl Drop for HmacMd5Ctx {
+    fn drop(&mut self) {
+        self.hash_ctx.zeroize();
+        memzero_explicit_u32(&mut self.ostate.h);
+    }
 }
 
 impl Md5BlockState {
@@ -71,9 +113,9 @@ impl Md5Ctx {
     }
 
     fn zeroize(&mut self) {
-        self.state = Md5BlockState { h: [0; 4] };
+        memzero_explicit_u32(&mut self.state.h);
         self.bytecount = 0;
-        self.buf = [0; MD5_BLOCK_SIZE];
+        memzero_explicit(&mut self.buf);
     }
 }
 
@@ -651,6 +693,7 @@ fn hmac_md5_prepare_states(raw_key: &[u8]) -> (Md5BlockState, Md5BlockState) {
         let mut hashed = [0u8; MD5_DIGEST_SIZE];
         md5(raw_key, &mut hashed);
         derived[..MD5_DIGEST_SIZE].copy_from_slice(&hashed);
+        memzero_explicit(&mut hashed);
     } else {
         derived[..raw_key.len()].copy_from_slice(raw_key);
     }
@@ -664,6 +707,7 @@ fn hmac_md5_prepare_states(raw_key: &[u8]) -> (Md5BlockState, Md5BlockState) {
     }
     let mut ostate = Md5BlockState::iv();
     md5_block(&mut ostate, &derived);
+    memzero_explicit(&mut derived);
     (istate, ostate)
 }
 
@@ -709,7 +753,7 @@ pub fn hmac_md5_final(ctx: &mut HmacMd5Ctx, out: &mut [u8; MD5_DIGEST_SIZE]) {
     md5_block(&mut ctx.ostate, &ctx.hash_ctx.buf);
     store_digest(&ctx.ostate, out);
     ctx.hash_ctx.zeroize();
-    ctx.ostate = Md5BlockState { h: [0; 4] };
+    memzero_explicit_u32(&mut ctx.ostate.h);
 }
 
 /// Linux `hmac_md5`.
