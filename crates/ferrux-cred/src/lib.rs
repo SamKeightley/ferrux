@@ -146,6 +146,7 @@ pub struct Cred<const MAX_GROUPS: usize = 32> {
     groups: [Gid; MAX_GROUPS],
     groups_len: usize,
     pub caps: Caps,
+    no_new_privs: bool,
 }
 
 impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
@@ -170,6 +171,7 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
                 bounding: CapSet::FULL,
                 ambient: CapSet::EMPTY,
             },
+            no_new_privs: false,
         }
     }
 
@@ -194,7 +196,28 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
                 bounding: CapSet::FULL,
                 ambient: CapSet::EMPTY,
             },
+            no_new_privs: false,
         }
+    }
+
+    /// Returns `true` if `PR_SET_NO_NEW_PRIVS` has been latched on this credential.
+    #[must_use]
+    pub const fn no_new_privs(&self) -> bool {
+        self.no_new_privs
+    }
+
+    /// Irreversibly enables `PR_SET_NO_NEW_PRIVS` on this credential.
+    pub fn set_no_new_privs(&mut self) {
+        self.no_new_privs = true;
+    }
+
+    /// Verifies structural invariants across group bounds and capability subsets.
+    #[must_use]
+    pub const fn verify_invariants(&self) -> bool {
+        self.groups_len <= MAX_GROUPS
+            && self.caps.effective.is_subset_of(self.caps.permitted)
+            && self.caps.ambient.is_subset_of(self.caps.permitted)
+            && self.caps.ambient.is_subset_of(self.caps.inheritable)
     }
 
     /// Returns the supplementary groups slice.
@@ -382,28 +405,36 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
     }
 
     /// Applies Linux `execve(2)` credential and capability set transitions.
+    ///
+    /// When `PR_SET_NO_NEW_PRIVS` is set, setuid/setgid transitions are
+    /// suppressed and the resulting `permitted` set cannot exceed the
+    /// pre-exec `permitted` set.
     pub fn execve_transition(
         &mut self,
         file: FileCaps,
         setuid: Option<Uid>,
         setgid: Option<Gid>,
     ) {
+        let pre_exec_permitted = self.caps.permitted;
         let mut id_changed = false;
-        if let Some(u) = setuid
-            && u != self.euid
-        {
-            self.euid = u;
-            self.suid = u;
-            self.fsuid = u;
-            id_changed = true;
-        }
-        if let Some(g) = setgid
-            && g != self.egid
-        {
-            self.egid = g;
-            self.sgid = g;
-            self.fsgid = g;
-            id_changed = true;
+
+        if !self.no_new_privs {
+            if let Some(u) = setuid
+                && u != self.euid
+            {
+                self.euid = u;
+                self.suid = u;
+                self.fsuid = u;
+                id_changed = true;
+            }
+            if let Some(g) = setgid
+                && g != self.egid
+            {
+                self.egid = g;
+                self.sgid = g;
+                self.fsgid = g;
+                id_changed = true;
+            }
         }
 
         let privileged_exec = id_changed || file.is_privileged();
@@ -422,6 +453,10 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
 
         if self.uid.0 == 0 || self.euid.0 == 0 {
             next_permitted = next_permitted.union(self.caps.inheritable.union(self.caps.bounding));
+        }
+
+        if self.no_new_privs {
+            next_permitted = next_permitted.intersection(pre_exec_permitted);
         }
 
         let next_effective = if file.effective || self.euid.0 == 0 {
@@ -453,6 +488,7 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
             h.write_u32(g.0);
         }
         self.caps.write_hash(&mut h);
+        h.write_u32(u32::from(self.no_new_privs));
         h.finish()
     }
 }
