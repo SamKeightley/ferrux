@@ -1,5 +1,6 @@
 use ferrux_hid::{
-    HID_MAX_COLLECTION_DEPTH, HidItemType, HidTag, decode_short_item, parse_report_descriptor,
+    HID_MAX_COLLECTION_DEPTH, HidItemType, HidTag, decode_short_item, iter_short_items,
+    parse_report_descriptor,
 };
 use ferrux_types::Errno;
 
@@ -24,7 +25,7 @@ const KEYBOARD_DESCRIPTOR: &[u8] = &[
     0x05, 0x08, //   Usage Page (LEDs)
     0x81, 0x02, //   Input (Data, Var, Abs) -> 5 bits (LED demo)
     0x91, 0x02, //   Output (Data, Var, Abs) -> 5 LED bits
-    0xC0,       // End Collection
+    0xC0, // End Collection
 ];
 
 /// Standard USB HID boot-protocol 3-button mouse report descriptor.
@@ -48,8 +49,8 @@ const MOUSE_DESCRIPTOR: &[u8] = &[
     0x75, 0x08, //     Report Size (8)
     0x95, 0x02, //     Report Count (2)
     0x81, 0x06, //     Input (Data, Var, Rel) -> 16 bits X/Y
-    0xC0,       //   End Collection
-    0xC0,       // End Collection
+    0xC0, //   End Collection
+    0xC0, // End Collection
 ];
 
 #[test]
@@ -61,7 +62,10 @@ fn parses_valid_keyboard_and_mouse_descriptors() -> Result<(), Errno> {
     assert_eq!(kb.output_count, 1);
     assert_eq!(kb.feature_count, 0);
     assert_eq!(kb.input_bits, 21);
+    assert_eq!(kb.input_byte_len(), 3);
     assert_eq!(kb.output_bits, 5);
+    assert_eq!(kb.output_byte_len(), 1);
+    assert_eq!(kb.feature_byte_len(), 0);
     assert!(!kb.has_report_id);
 
     let mouse = parse_report_descriptor(MOUSE_DESCRIPTOR)?;
@@ -69,12 +73,55 @@ fn parses_valid_keyboard_and_mouse_descriptors() -> Result<(), Errno> {
     assert_eq!(mouse.max_collection_depth, 2);
     assert_eq!(mouse.input_count, 3);
     assert_eq!(mouse.input_bits, 24);
+    assert_eq!(mouse.input_byte_len(), 3);
+    assert_eq!(mouse.last_logical_min, -127);
+    assert_eq!(mouse.last_logical_max, 127);
     assert!(mouse.has_report_id);
 
+    // Streaming iterator yields the exact same item count with no error.
+    let mut iter = iter_short_items(MOUSE_DESCRIPTOR);
+    assert_eq!(iter.by_ref().count(), mouse.item_count);
+    assert!(!iter.had_error());
+
     // Deterministic hash_state differs across distinct descriptors.
-    assert_eq!(kb.hash_state(), parse_report_descriptor(KEYBOARD_DESCRIPTOR)?.hash_state());
-    assert_eq!(mouse.hash_state(), parse_report_descriptor(MOUSE_DESCRIPTOR)?.hash_state());
+    assert_eq!(
+        kb.hash_state(),
+        parse_report_descriptor(KEYBOARD_DESCRIPTOR)?.hash_state()
+    );
+    assert_eq!(
+        mouse.hash_state(),
+        parse_report_descriptor(MOUSE_DESCRIPTOR)?.hash_state()
+    );
     assert_ne!(kb.hash_state(), mouse.hash_state());
+    Ok(())
+}
+
+#[test]
+fn global_push_pop_and_report_flags() -> Result<(), Errno> {
+    let desc: &[u8] = &[
+        0x75, 0x08, // Report Size (8)
+        0x95, 0x02, // Report Count (2)
+        0xA4, // Push
+        0x75, 0x01, // Report Size (1)
+        0x95, 0x04, // Report Count (4)
+        0x81, 0x02, // Input (4 bits)
+        0xB4, // Pop -> restores Size=8, Count=2
+        0x81, 0x06, // Input (16 bits, Data/Var/Rel)
+    ];
+    let summary = parse_report_descriptor(desc)?;
+    assert_eq!(summary.input_bits, 20);
+    assert_eq!(summary.last_report_size, 8);
+    assert_eq!(summary.last_report_count, 2);
+
+    // Pop on empty global stack rejected.
+    assert_eq!(parse_report_descriptor(&[0xB4]), Err(Errno::Einval));
+
+    // Report flags decode Input (Data, Var, Rel = 0x06).
+    let (item, _) = decode_short_item(&[0x81, 0x06])?;
+    let flags = item.report_flags();
+    assert!(!flags.is_constant());
+    assert!(flags.is_variable());
+    assert!(flags.is_relative());
     Ok(())
 }
 
@@ -112,7 +159,10 @@ fn rejects_truncated_long_and_unbalanced_collections() {
     // Truncated 1-byte, 2-byte, and 4-byte short items.
     assert_eq!(decode_short_item(&[0x05]), Err(Errno::Einval));
     assert_eq!(decode_short_item(&[0x06, 0x01]), Err(Errno::Einval));
-    assert_eq!(decode_short_item(&[0x07, 0x01, 0x02, 0x03]), Err(Errno::Einval));
+    assert_eq!(
+        decode_short_item(&[0x07, 0x01, 0x02, 0x03]),
+        Err(Errno::Einval)
+    );
     // Long item prefix rejected.
     assert_eq!(decode_short_item(&[0xFE, 0x00, 0x00]), Err(Errno::Einval));
     // Unmatched EndCollection.
