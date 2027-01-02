@@ -315,3 +315,69 @@ fn capacity_limit_and_deterministic_hash_state() {
     t2.ptrace(Pid(10), Pid(20), PtraceRequest::Attach).unwrap();
     assert_eq!(t1.hash_state(), t2.hash_state());
 }
+
+#[test]
+fn setoptions_exitkill_interrupt_and_invariants() {
+    use ferrux_ptrace::{PTRACE_O_EXITKILL, PTRACE_O_TRACEFORK, SIGKILL};
+
+    let mut table: PtraceTable<8, 32> = PtraceTable::new();
+    let tracer = Pid(50);
+    let tracee_kill = Pid(51);
+    let tracee_free = Pid(52);
+
+    table.register_process(tracer, BASE_ADDR, sample_regs(0x10)).unwrap();
+    table.register_process(tracee_kill, BASE_ADDR, sample_regs(0x20)).unwrap();
+    table.register_process(tracee_free, BASE_ADDR, sample_regs(0x30)).unwrap();
+
+    // Seize tracee_kill without stopping, then PTRACE_INTERRUPT stops it with SeizeStop.
+    assert_eq!(
+        table.ptrace(tracer, tracee_kill, PtraceRequest::Seize),
+        Ok(PtraceResponse::Ok)
+    );
+    assert_eq!(table.state_of(tracee_kill), Ok(TraceeState::Running));
+    assert_eq!(
+        table.ptrace(tracer, tracee_kill, PtraceRequest::Interrupt),
+        Ok(PtraceResponse::Ok)
+    );
+    assert_eq!(
+        table.state_of(tracee_kill),
+        Ok(TraceeState::Stopped {
+            stop: StopReason::SeizeStop
+        })
+    );
+
+    // Unknown option bits rejected with EINVAL.
+    assert_eq!(
+        table.ptrace(tracer, tracee_kill, PtraceRequest::SetOptions(1 << 31)),
+        Err(Errno::Einval)
+    );
+
+    // Set PTRACE_O_EXITKILL | PTRACE_O_TRACEFORK on tracee_kill.
+    let opts = PTRACE_O_EXITKILL | PTRACE_O_TRACEFORK;
+    assert_eq!(
+        table.ptrace(tracer, tracee_kill, PtraceRequest::SetOptions(opts)),
+        Ok(PtraceResponse::Ok)
+    );
+    assert_eq!(table.options_of(tracee_kill), Ok(opts));
+
+    // Attach to tracee_free without EXITKILL; PTRACE_INTERRUPT fails with EIO because not seized.
+    table.ptrace(tracer, tracee_free, PtraceRequest::Attach).unwrap();
+    assert_eq!(
+        table.ptrace(tracer, tracee_free, PtraceRequest::Interrupt),
+        Err(Errno::Eio)
+    );
+    assert_eq!(table.verify_invariants(), Ok(()));
+
+    // Tracer exit kills tracee_kill (-SIGKILL) and detaches/resumes tracee_free.
+    assert_eq!(table.deliver_exit(tracer, 0), Ok(2));
+    assert_eq!(
+        table.state_of(tracee_kill),
+        Ok(TraceeState::Exited {
+            code: -SIGKILL.cast_signed()
+        })
+    );
+    assert_eq!(table.tracer_of(tracee_kill), Ok(None));
+    assert_eq!(table.state_of(tracee_free), Ok(TraceeState::Running));
+    assert_eq!(table.tracer_of(tracee_free), Ok(None));
+    assert_eq!(table.verify_invariants(), Ok(()));
+}
