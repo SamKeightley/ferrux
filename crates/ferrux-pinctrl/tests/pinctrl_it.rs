@@ -1,6 +1,4 @@
-use ferrux_pinctrl::{
-    DriveStrength, FunctionId, OwnerId, PinConfig, PinCtrl, PinId, PullBias,
-};
+use ferrux_pinctrl::{DriveStrength, FunctionId, OwnerId, PinConfig, PinCtrl, PinId, PullBias};
 use ferrux_types::Errno;
 
 #[test]
@@ -37,10 +35,7 @@ fn atomic_group_mux_rejects_conflict_without_partial_mutation() {
     );
 
     // Conflict-free group mux succeeds atomically.
-    assert_eq!(
-        pc.select_group_mux(uart, FunctionId(1), &[p0, p1]),
-        Ok(())
-    );
+    assert_eq!(pc.select_group_mux(uart, FunctionId(1), &[p0, p1]), Ok(()));
     assert_eq!(pc.pin_state(p0).unwrap().function, Some(FunctionId(1)));
     assert_eq!(pc.pin_state(p1).unwrap().owner, Some(uart));
 }
@@ -83,7 +78,8 @@ fn group_release_and_capacity_limits() {
     pc.register_pin(p1).unwrap();
     assert_eq!(pc.register_pin(p2), Err(Errno::Enospc));
 
-    pc.select_group_mux(owner, FunctionId(3), &[p0, p1]).unwrap();
+    pc.select_group_mux(owner, FunctionId(3), &[p0, p1])
+        .unwrap();
     assert_eq!(pc.release_group(other, &[p0, p1]), Err(Errno::Eperm));
     assert_eq!(pc.pin_state(p0).unwrap().owner, Some(owner));
 

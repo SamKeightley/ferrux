@@ -2,14 +2,17 @@
 
 use ferrux_types::Errno;
 use ferrux_wmi::{
-    ACPI_WMI_EVENT, ACPI_WMI_EXPENSIVE, ACPI_WMI_METHOD, ACPI_WMI_STRING, WDG_ENTRY_LEN,
-    WdgEntry, WmiRegistry,
+    ACPI_WMI_EVENT, ACPI_WMI_EXPENSIVE, ACPI_WMI_METHOD, ACPI_WMI_STRING, WDG_ENTRY_LEN, WdgEntry,
+    WmiRegistry,
 };
 
 #[test]
 fn wdg_entry_roundtrip_and_flag_helpers() -> Result<(), Errno> {
     let entry = WdgEntry {
-        guid: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18],
+        guid: [
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
+            0x17, 0x18,
+        ],
         object_id: [0xD0, 0x00],
         instance_count: 2,
         flags: ACPI_WMI_EVENT | ACPI_WMI_EXPENSIVE,

@@ -51,7 +51,10 @@ fn ro_wo_and_w1c_access_policies() {
     assert_eq!(bank.peek_raw(4, AccessWidth::Word), Ok(0xcafe_babe));
 
     // 0x08: W1C interrupt status register
-    assert_eq!(bank.set_policy(8, AccessWidth::Word, RegAccess::W1c), Ok(()));
+    assert_eq!(
+        bank.set_policy(8, AccessWidth::Word, RegAccess::W1c),
+        Ok(())
+    );
     assert_eq!(bank.load_raw(8, &0b1010_1111u32.to_le_bytes()), Ok(()));
     assert_eq!(bank.read_u32(8), Ok(0b1010_1111));
     // Writing 1 bits clears only those bits; 0 bits leave existing bits intact.

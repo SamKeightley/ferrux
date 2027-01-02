@@ -35,10 +35,7 @@ pub enum PiLockOutcome {
     /// Lock was uncontended and is now owned by the caller.
     Acquired,
     /// Lock is held by `owner`; caller is queued and owner's effective priority is `boosted_owner_prio`.
-    Blocked {
-        owner: Pid,
-        boosted_owner_prio: u8,
-    },
+    Blocked { owner: Pid, boosted_owner_prio: u8 },
 }
 
 /// Deterministic `#![no_std]` Priority-Inheritance futex manager (`kernel/futex/pi.c`).
@@ -100,12 +97,7 @@ impl PiFutexTable {
     /// - Returns `Err(Errno::Einval)` for unaligned keys or duplicate waiters.
     /// - Returns `Err(Errno::Ebusy)` if `pid` already owns `key`.
     /// - Boosts the current owner's `boosted_prio` if `prio < owner.boosted_prio`.
-    pub fn lock_pi(
-        &mut self,
-        key: FutexKey,
-        pid: Pid,
-        prio: u8,
-    ) -> Result<PiLockOutcome, Errno> {
+    pub fn lock_pi(&mut self, key: FutexKey, pid: Pid, prio: u8) -> Result<PiLockOutcome, Errno> {
         if !key.is_aligned() {
             return Err(Errno::Einval);
         }
@@ -115,7 +107,11 @@ impl PiFutexTable {
 
         if let Some(lock_idx) = self.find_lock_idx(key) {
             let (owner, current_boosted) = {
-                let lock = self.locks.get(lock_idx).and_then(|s| *s).ok_or(Errno::Esrch)?;
+                let lock = self
+                    .locks
+                    .get(lock_idx)
+                    .and_then(|s| *s)
+                    .ok_or(Errno::Esrch)?;
                 if lock.owner == pid {
                     return Err(Errno::Ebusy);
                 }
@@ -169,11 +165,7 @@ impl PiFutexTable {
     ///
     /// Returns `Ok(Some((new_owner, effective_prio)))` if ownership transferred, or `Ok(None)`
     /// if no waiters remained and the lock is now free.
-    pub fn unlock_pi(
-        &mut self,
-        key: FutexKey,
-        owner: Pid,
-    ) -> Result<Option<(Pid, u8)>, Errno> {
+    pub fn unlock_pi(&mut self, key: FutexKey, owner: Pid) -> Result<Option<(Pid, u8)>, Errno> {
         if !key.is_aligned() {
             return Err(Errno::Einval);
         }

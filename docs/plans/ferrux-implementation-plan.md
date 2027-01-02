@@ -1,6 +1,6 @@
 # ferrux Implementation Plan
 
-**Repository:** `https://github.com/SamKeightley/ferrux`  
+**Repository:** `https://github.com/stkeights/ferrux`  
 **License:** GPL-2.0-only  
 **Toolchain:** Rust Edition 2024, `#![cfg_attr(not(test), no_std)]`, `#![forbid(unsafe_code)]`, zero crates.io dependencies
 

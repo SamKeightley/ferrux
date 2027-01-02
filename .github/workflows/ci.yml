@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-gates:
+    name: Format, Clippy & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --no-fail-fast
+
+  fitness-and-commits:
+    name: Interlinked Fitness & Commit Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Check AGENTS.md budget and production hygiene
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+
+          errors = []
+
+          # 1. AGENTS.md line cap (<= 100 lines)
+          with open("AGENTS.md", encoding="utf-8") as f:
+              agents_lines = sum(1 for _ in f)
+          if agents_lines > 100:
+              errors.append(f"AGENTS.md exceeds 100 lines ({agents_lines})")
+
+          # 2. Zero .unwrap( in non-test production Rust code + advisory maxFileLines (> 1500)
+          over_cap = []
+          for root in ("src", "crates"):
+              for path in sorted(glob.glob(f"{root}/**/*.rs", recursive=True)):
+                  norm = path.replace("\\", "/")
+                  if "/tests/" in norm or norm.endswith("_test.rs") or norm.endswith("_tests.rs"):
+                      continue
+                  lines = open(path, encoding="utf-8", errors="replace").readlines()
+                  if len(lines) > 1500:
+                      over_cap.append((norm, len(lines)))
+                  in_cfg_test = False
+                  for idx, line in enumerate(lines, 1):
+                      if re.match(r"^\s*#\[cfg\(test\)\]", line):
+                          in_cfg_test = True
+                      if not in_cfg_test and ".unwrap(" in line and not line.lstrip().startswith("//"):
+                          errors.append(f"Prod .unwrap( found at {norm}:{idx}")
+
+          if over_cap:
+              print("::warning::Files exceeding 1500-line cap (scheduled for Phase 3 splits):")
+              for p, n in over_cap:
+                  print(f"  {p}: {n} lines")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print(f"Fitness check passed (AGENTS.md={agents_lines}/100, over_cap_advisory={len(over_cap)})")
+          PY
+
+      - name: Check Conventional Commits & zero AI trailers on PR
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          raw = subprocess.check_output(
+              ["git", "--no-pager", "log", f"{base}..{head}", "--format=%H|%P|%s|%b===END==="],
+              text=True,
+              encoding="utf-8",
+              errors="replace",
+          )
+          cc_re = re.compile(r"^(feat|fix|refactor|perf|test|docs|chore|ci|build|style|revert)(\([^)]+\))?!?: .+")
+          ai_re = re.compile(r"(Co-Authored-By:.*(claude|anthropic|openai|gemini|copilot|gpt|codex|cursor|ai|bot)|Generated with\b|Pulled by\b)", re.I)
+
+          errors = []
+          for entry in raw.split("===END===\n"):
+              if not entry.strip():
+                  continue
+              h, p, s, b = entry.split("|", 3)
+              is_merge = len(p.split()) > 1
+              if not is_merge and not cc_re.match(s):
+                  errors.append(f"{h[:8]}: non-Conventional Commit subject: {s}")
+              if len(s) > 72:
+                  errors.append(f"{h[:8]}: subject exceeds 72 chars ({len(s)}): {s}")
+              if s.endswith("."):
+                  errors.append(f"{h[:8]}: subject ends with period: {s}")
+              if ai_re.search(s + "\n" + b):
+                  errors.append(f"{h[:8]}: forbidden AI attribution trailer found")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print("PR commit hygiene check passed.")
+          PY
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}

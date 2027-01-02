@@ -187,7 +187,12 @@ impl KernfsTree {
     }
 
     /// Creates a child directory under `parent`.
-    pub fn create_dir(&mut self, parent: KernfsId, name: &str, mode: u16) -> Result<KernfsId, Errno> {
+    pub fn create_dir(
+        &mut self,
+        parent: KernfsId,
+        name: &str,
+        mode: u16,
+    ) -> Result<KernfsId, Errno> {
         self.insert_node(parent, name, mode, KernfsKind::Dir)
     }
 
@@ -243,11 +248,7 @@ impl KernfsTree {
             return Err(Errno::Ebusy);
         }
         if matches!(node.kind, KernfsKind::Dir) {
-            let has_child = self
-                .nodes
-                .iter()
-                .flatten()
-                .any(|n| n.parent == Some(id));
+            let has_child = self.nodes.iter().flatten().any(|n| n.parent == Some(id));
             if has_child {
                 return Err(Errno::Ebusy);
             }

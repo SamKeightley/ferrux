@@ -404,17 +404,21 @@ impl Rtc {
     #[must_use]
     pub fn hash_state(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
-        hasher.write_u64(self.current_epoch_secs.to_ne_bytes().iter().fold(
-            0u64,
-            |acc, &b| acc.wrapping_shl(8) | u64::from(b),
-        ));
+        hasher.write_u64(
+            self.current_epoch_secs
+                .to_ne_bytes()
+                .iter()
+                .fold(0u64, |acc, &b| acc.wrapping_shl(8) | u64::from(b)),
+        );
         match self.alarm_epoch_secs {
             None => hasher.write_u32(0),
             Some(a) => {
                 hasher.write_u32(1);
-                hasher.write_u64(a.to_ne_bytes().iter().fold(0u64, |acc, &b| {
-                    acc.wrapping_shl(8) | u64::from(b)
-                }));
+                hasher.write_u64(
+                    a.to_ne_bytes()
+                        .iter()
+                        .fold(0u64, |acc, &b| acc.wrapping_shl(8) | u64::from(b)),
+                );
             }
         }
         hasher.write_u32(u32::from(self.alarm_enabled));

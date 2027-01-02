@@ -490,9 +490,7 @@ impl ClkTree {
                     if div == 0 {
                         return Err(Errno::Einval);
                     }
-                    rate_hz = rate_hz
-                        .checked_div(u64::from(div))
-                        .ok_or(Errno::Einval)?;
+                    rate_hz = rate_hz.checked_div(u64::from(div)).ok_or(Errno::Einval)?;
                 }
             }
         }

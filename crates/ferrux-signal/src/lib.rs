@@ -6,10 +6,10 @@ mod dispatch;
 pub mod rt;
 pub mod traits;
 
-pub use altstack::{SigAltStack, MINSIGSTKSZ, SIGSTKSZ, SS_DISABLE, SS_ONSTACK};
+pub use altstack::{MINSIGSTKSZ, SIGSTKSZ, SS_DISABLE, SS_ONSTACK, SigAltStack};
 pub use rt::{
-    DeliveryPlan, PendingRtQueue, RtDeliveryOutcome, SigCode, SigInfo, SigVal, SignalNum,
-    MAX_RT_PENDING_SIGNALS, NUM_RT_SIGNALS, SIGRTMAX, SIGRTMIN,
+    DeliveryPlan, MAX_RT_PENDING_SIGNALS, NUM_RT_SIGNALS, PendingRtQueue, RtDeliveryOutcome,
+    SIGRTMAX, SIGRTMIN, SigCode, SigInfo, SigVal, SignalNum,
 };
 pub use traits::{SignalDeliveryHook, SignalProvider};
 
@@ -696,7 +696,11 @@ impl ProcessSignals {
     }
 
     /// Reads and optionally replaces the disposition for `sig`, enforcing uncatchable invariants.
-    pub fn sigaction(&mut self, sig: Signal, new_act: Option<SigAction>) -> Result<SigAction, Errno> {
+    pub fn sigaction(
+        &mut self,
+        sig: Signal,
+        new_act: Option<SigAction>,
+    ) -> Result<SigAction, Errno> {
         match new_act {
             Some(act) => self.actions.set(sig, act),
             None => Ok(self.actions.get(sig)),
@@ -1009,15 +1013,27 @@ mod tests {
         );
         assert!(handler.is_ok());
         if let Ok(act) = handler {
-            assert_eq!(table.sigaction(pid, Signal::Sigkill, Some(act)), Err(Errno::Einval));
-            assert_eq!(table.sigaction(pid, Signal::Sigstop, Some(act)), Err(Errno::Einval));
+            assert_eq!(
+                table.sigaction(pid, Signal::Sigkill, Some(act)),
+                Err(Errno::Einval)
+            );
+            assert_eq!(
+                table.sigaction(pid, Signal::Sigstop, Some(act)),
+                Err(Errno::Einval)
+            );
         }
 
         let ignore = SigAction::new(SigDisposition::Ignore, SigSet::EMPTY, 0);
         assert!(ignore.is_ok());
         if let Ok(act) = ignore {
-            assert_eq!(table.sigaction(pid, Signal::Sigkill, Some(act)), Err(Errno::Einval));
-            assert_eq!(table.sigaction(pid, Signal::Sigstop, Some(act)), Err(Errno::Einval));
+            assert_eq!(
+                table.sigaction(pid, Signal::Sigkill, Some(act)),
+                Err(Errno::Einval)
+            );
+            assert_eq!(
+                table.sigaction(pid, Signal::Sigstop, Some(act)),
+                Err(Errno::Einval)
+            );
         }
 
         let prev = table.sigprocmask(pid, SigHow::SetMask, Some(SigSet::ALL_STANDARD));

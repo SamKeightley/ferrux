@@ -1,9 +1,9 @@
 use ferrux_seccomp::{
     BPF_ADD, BPF_JEQ, BPF_JGE, BpfInsn, OFFSET_ARGS, OFFSET_NR, SECCOMP_RET_ALLOW,
     SECCOMP_RET_ERRNO, SECCOMP_RET_KILL_PROCESS, SECCOMP_RET_KILL_THREAD, SECCOMP_RET_LOG,
-    SECCOMP_RET_TRACE, SECCOMP_RET_TRAP, SYS_EXIT_X86_64, SYS_READ_X86_64,
-    SYS_RT_SIGRETURN_X86_64, SYS_WRITE_X86_64, SeccompAction, SeccompData, SeccompError,
-    SeccompFilter, SeccompMode, SeccompStack,
+    SECCOMP_RET_TRACE, SECCOMP_RET_TRAP, SYS_EXIT_X86_64, SYS_READ_X86_64, SYS_RT_SIGRETURN_X86_64,
+    SYS_WRITE_X86_64, SeccompAction, SeccompData, SeccompError, SeccompFilter, SeccompMode,
+    SeccompStack,
 };
 
 const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
@@ -114,10 +114,8 @@ fn backward_jump_is_rejected() {
 #[test]
 fn invalid_data_offset_is_rejected() {
     // Offset 64 is outside the 64-byte seccomp_data struct.
-    let res_oob = SeccompFilter::from_slice(&[
-        BpfInsn::ld_abs_w(64),
-        BpfInsn::ret_k(SECCOMP_RET_ALLOW),
-    ]);
+    let res_oob =
+        SeccompFilter::from_slice(&[BpfInsn::ld_abs_w(64), BpfInsn::ret_k(SECCOMP_RET_ALLOW)]);
     assert_eq!(
         res_oob,
         Err(SeccompError::InvalidDataOffset {
@@ -127,10 +125,8 @@ fn invalid_data_offset_is_rejected() {
     );
 
     // Offset 62 with a 4-byte read overflows past byte 64.
-    let res_partial = SeccompFilter::from_slice(&[
-        BpfInsn::ld_abs_w(62),
-        BpfInsn::ret_k(SECCOMP_RET_ALLOW),
-    ]);
+    let res_partial =
+        SeccompFilter::from_slice(&[BpfInsn::ld_abs_w(62), BpfInsn::ret_k(SECCOMP_RET_ALLOW)]);
     assert_eq!(
         res_partial,
         Err(SeccompError::InvalidDataOffset {
@@ -166,7 +162,9 @@ fn filter_stacking_returns_most_restrictive_action() {
     // Adding Allow after KillProcess must never weaken the decision.
     let allow_filter = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_ALLOW)]);
     assert!(allow_filter.is_ok());
-    let Ok(allow_filter) = allow_filter else { return };
+    let Ok(allow_filter) = allow_filter else {
+        return;
+    };
     assert!(stack.push_filter(allow_filter).is_ok());
     assert_eq!(stack.evaluate(&probe), Ok(SeccompAction::KillProcess));
 }
@@ -177,7 +175,9 @@ fn cannot_push_filter_after_strict_mode() {
     assert!(stack.enable_strict().is_ok());
     let allow_filter = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_ALLOW)]);
     assert!(allow_filter.is_ok());
-    let Ok(allow_filter) = allow_filter else { return };
+    let Ok(allow_filter) = allow_filter else {
+        return;
+    };
     assert_eq!(
         stack.push_filter(allow_filter),
         Err(SeccompError::InvalidModeTransition)
@@ -231,7 +231,10 @@ fn total_instruction_budget_and_stack_limit_enforced() {
     for _ in 0..max_big_filters {
         assert!(stack.push_filter(big).is_ok());
     }
-    assert_eq!(stack.total_instructions(), max_big_filters * MAX_FILTER_INSNS);
+    assert_eq!(
+        stack.total_instructions(),
+        max_big_filters * MAX_FILTER_INSNS
+    );
     assert_eq!(
         stack.push_filter(big),
         Err(SeccompError::TotalInstructionLimitExceeded)
@@ -244,7 +247,10 @@ fn total_instruction_budget_and_stack_limit_enforced() {
     for _ in 0..MAX_STACK_FILTERS {
         assert!(tiny_stack.push_filter(tiny).is_ok());
     }
-    assert_eq!(tiny_stack.push_filter(tiny), Err(SeccompError::FilterStackFull));
+    assert_eq!(
+        tiny_stack.push_filter(tiny),
+        Err(SeccompError::FilterStackFull)
+    );
     assert!(tiny_stack.verify_invariants());
 }
 
@@ -279,7 +285,10 @@ fn fail_closed_on_runtime_error_and_unknown_raw_action() {
         stack.evaluate(&probe),
         Err(SeccompError::DivisionByZero { index: 2 })
     );
-    assert_eq!(stack.evaluate_fail_closed(&probe), SeccompAction::KillProcess);
+    assert_eq!(
+        stack.evaluate_fail_closed(&probe),
+        SeccompAction::KillProcess
+    );
 }
 
 #[test]

@@ -206,7 +206,10 @@ impl<const MAX_ENTRIES: usize, const EVENT_CAP: usize> WmiRegistry<MAX_ENTRIES, 
         if self.entry_count >= MAX_ENTRIES {
             return Err(Errno::Enospc);
         }
-        let slot = self.entries.get_mut(self.entry_count).ok_or(Errno::Enospc)?;
+        let slot = self
+            .entries
+            .get_mut(self.entry_count)
+            .ok_or(Errno::Enospc)?;
         *slot = Some(entry);
         self.entry_count = self.entry_count.checked_add(1).ok_or(Errno::Eoverflow)?;
         Ok(())

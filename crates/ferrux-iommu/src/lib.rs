@@ -457,13 +457,7 @@ impl<
             .copied();
 
         let Some(mapping) = lookup else {
-            self.record_fault(
-                dev_id,
-                Some(domain_id),
-                iova,
-                access,
-                FaultReason::Unmapped,
-            );
+            self.record_fault(dev_id, Some(domain_id), iova, access, FaultReason::Unmapped);
             return Err(Errno::Efault);
         };
         if !mapping.perms.allows(access) {

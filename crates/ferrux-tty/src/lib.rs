@@ -227,7 +227,8 @@ impl Termios {
             | iflag::ICRNL
             | iflag::IXON);
         self.c_oflag &= !oflag::OPOST;
-        self.c_lflag &= !(lflag::ECHO | lflag::ECHONL | lflag::ICANON | lflag::ISIG | lflag::IEXTEN);
+        self.c_lflag &=
+            !(lflag::ECHO | lflag::ECHONL | lflag::ICANON | lflag::ISIG | lflag::IEXTEN);
         self.c_cflag |= cflag::CS8;
         if let Some(vmin) = self.c_cc.get_mut(cc::VMIN) {
             *vmin = 1;
@@ -951,9 +952,7 @@ impl TtyTable {
     /// Creates an empty `TtyTable`.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            ttys: Arena::new(),
-        }
+        Self { ttys: Arena::new() }
     }
 
     /// Allocates a new default [`Tty`] and returns its generational handle.

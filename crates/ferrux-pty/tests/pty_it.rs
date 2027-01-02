@@ -1,6 +1,6 @@
 use ferrux_pty::{
-    CharDevice, ConsoleDevice, TtyDevice,
-    LineDiscipline, MAX_PTYS, PTY_BUF_SIZE, PtyMux, Winsize, ioctl, poll,
+    CharDevice, ConsoleDevice, LineDiscipline, MAX_PTYS, PTY_BUF_SIZE, PtyMux, TtyDevice, Winsize,
+    ioctl, poll,
 };
 use ferrux_types::Errno;
 
@@ -51,7 +51,9 @@ fn bidirectional_io_and_crnl_translation() {
 
     // Echoed bytes should have mapped NL -> CR-NL for master.
     let mut master_buf = [0u8; 16];
-    let m = mux.read_master(h, &mut master_buf).expect("master echo read");
+    let m = mux
+        .read_master(h, &mut master_buf)
+        .expect("master echo read");
     assert_eq!(master_buf.get(..m), Some(b"hi\r\n".as_slice()));
 
     // Slave writes to master with ONLCR.

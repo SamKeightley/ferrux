@@ -222,12 +222,7 @@ impl IdMapEntry {
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> bool {
         ranges_overlap(self.inside_id, self.length, other.inside_id, other.length)
-            || ranges_overlap(
-                self.outside_id,
-                self.length,
-                other.outside_id,
-                other.length,
-            )
+            || ranges_overlap(self.outside_id, self.length, other.outside_id, other.length)
     }
 
     /// Translates an inside ID to its corresponding outside ID, if covered by this extent.
@@ -266,7 +261,8 @@ fn ranges_overlap(a_start: u32, a_len: u32, b_start: u32, b_len: u32) -> bool {
     let (Some(a_off), Some(b_off)) = (a_len.checked_sub(1), b_len.checked_sub(1)) else {
         return false;
     };
-    let (Some(a_end), Some(b_end)) = (a_start.checked_add(a_off), b_start.checked_add(b_off)) else {
+    let (Some(a_end), Some(b_end)) = (a_start.checked_add(a_off), b_start.checked_add(b_off))
+    else {
         return true;
     };
     a_start <= b_end && b_start <= a_end
@@ -434,11 +430,7 @@ impl<const N: usize> IdMap<N> {
                 let entry = slot.ok_or(Errno::Einval)?;
                 entry.validate()?;
                 for j in 0..i {
-                    let prev = self
-                        .entries
-                        .get(j)
-                        .and_then(|s| *s)
-                        .ok_or(Errno::Einval)?;
+                    let prev = self.entries.get(j).and_then(|s| *s).ok_or(Errno::Einval)?;
                     if entry.overlaps(&prev) {
                         return Err(Errno::Einval);
                     }

@@ -131,10 +131,7 @@ fn prlimit64_atomic_get_set_and_rollback_on_error() {
         cur: 512,
         max: 1024,
     };
-    assert_eq!(
-        table.setrlimit(pid, Resource::Nproc, initial, true),
-        Ok(())
-    );
+    assert_eq!(table.setrlimit(pid, Resource::Nproc, initial, true), Ok(()));
 
     // Read-only prlimit64 (new_limit = None)
     assert_eq!(
@@ -158,10 +155,7 @@ fn prlimit64_atomic_get_set_and_rollback_on_error() {
     assert_eq!(table.getrlimit(pid, Resource::Nproc), Ok(initial));
 
     // Succeeding atomic get+set returns old value and applies new value
-    let updated = Rlimit {
-        cur: 256,
-        max: 512,
-    };
+    let updated = Rlimit { cur: 256, max: 512 };
     assert_eq!(
         table.prlimit64(pid, Resource::Nproc, Some(updated), false),
         Ok(initial)
@@ -182,10 +176,7 @@ fn fork_inheritance_and_isolation() {
     let child = Pid(11);
 
     assert_eq!(table.insert_process(parent, ProcessRlimits::new()), Ok(()));
-    let custom = Rlimit {
-        cur: 128,
-        max: 256,
-    };
+    let custom = Rlimit { cur: 128, max: 256 };
     assert_eq!(
         table.setrlimit(parent, Resource::Nofile, custom, true),
         Ok(())
@@ -196,10 +187,7 @@ fn fork_inheritance_and_isolation() {
     assert_eq!(table.getrlimit(child, Resource::Nofile), Ok(custom));
 
     // Mutating child does not affect parent
-    let child_new = Rlimit {
-        cur: 64,
-        max: 128,
-    };
+    let child_new = Rlimit { cur: 64, max: 128 };
     assert_eq!(
         table.setrlimit(child, Resource::Nofile, child_new, false),
         Ok(())
@@ -223,12 +211,7 @@ fn hash_state_is_deterministic_across_insertion_orders() {
     assert_eq!(t1.insert_process(Pid(20), ProcessRlimits::new()), Ok(()));
     assert_eq!(t1.insert_process(Pid(5), ProcessRlimits::new()), Ok(()));
     assert_eq!(
-        t1.setrlimit(
-            Pid(5),
-            Resource::Cpu,
-            Rlimit { cur: 10, max: 60 },
-            true
-        ),
+        t1.setrlimit(Pid(5), Resource::Cpu, Rlimit { cur: 10, max: 60 }, true),
         Ok(())
     );
 
@@ -236,12 +219,7 @@ fn hash_state_is_deterministic_across_insertion_orders() {
     assert_eq!(t2.insert_process(Pid(5), ProcessRlimits::new()), Ok(()));
     assert_eq!(t2.insert_process(Pid(20), ProcessRlimits::new()), Ok(()));
     assert_eq!(
-        t2.setrlimit(
-            Pid(5),
-            Resource::Cpu,
-            Rlimit { cur: 10, max: 60 },
-            true
-        ),
+        t2.setrlimit(Pid(5), Resource::Cpu, Rlimit { cur: 10, max: 60 }, true),
         Ok(())
     );
 
@@ -253,12 +231,7 @@ fn hash_state_is_deterministic_across_insertion_orders() {
 
     // Changing a limit changes the hash
     assert_eq!(
-        t2.setrlimit(
-            Pid(5),
-            Resource::Cpu,
-            Rlimit { cur: 20, max: 60 },
-            true
-        ),
+        t2.setrlimit(Pid(5), Resource::Cpu, Rlimit { cur: 20, max: 60 }, true),
         Ok(())
     );
     let mut h3 = DeterministicHasher::new();

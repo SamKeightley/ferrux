@@ -1,6 +1,5 @@
 use ferrux_smbios::{
-    SMBIOS_V2_LEN, SMBIOS_V3_LEN, SmbiosEntry, SmbiosIter, SmbiosV2Entry, SmbiosV3Entry,
-    state_hash,
+    SMBIOS_V2_LEN, SMBIOS_V3_LEN, SmbiosEntry, SmbiosIter, SmbiosV2Entry, SmbiosV3Entry, state_hash,
 };
 use ferrux_types::Errno;
 

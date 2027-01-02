@@ -63,7 +63,13 @@ fn shm_sysv_private_and_bounds() {
         Err(Errno::Einval)
     );
     assert_eq!(
-        shm.create_sysv(42, SHM_MAX_SEG_SIZE.saturating_add(1), p, true, LogicalTick(3)),
+        shm.create_sysv(
+            42,
+            SHM_MAX_SEG_SIZE.saturating_add(1),
+            p,
+            true,
+            LogicalTick(3)
+        ),
         Err(Errno::Einval)
     );
     let named = shm.create_sysv(42, 32, p, true, LogicalTick(4)).unwrap();
@@ -148,9 +154,15 @@ fn mq_priority_order_fifo_tie_break_and_limits() {
 
     let mut dst = [0u8; 32];
     let (n, prio, sender) = mqs.mq_receive(id, &mut dst).unwrap();
-    assert_eq!((dst.get(..n), prio, sender), (Some(&b"hi-1"[..]), 10, Pid(2)));
+    assert_eq!(
+        (dst.get(..n), prio, sender),
+        (Some(&b"hi-1"[..]), 10, Pid(2))
+    );
     let (n, prio, sender) = mqs.mq_receive(id, &mut dst).unwrap();
-    assert_eq!((dst.get(..n), prio, sender), (Some(&b"hi-2"[..]), 10, Pid(4)));
+    assert_eq!(
+        (dst.get(..n), prio, sender),
+        (Some(&b"hi-2"[..]), 10, Pid(4))
+    );
     let (n, prio, sender) = mqs.mq_receive(id, &mut dst).unwrap();
     assert_eq!((dst.get(..n), prio, sender), (Some(&b"med"[..]), 5, Pid(3)));
     let (n, prio, sender) = mqs.mq_receive(id, &mut dst).unwrap();
@@ -185,7 +197,9 @@ fn deterministic_state_hash_matches_identical_replay() {
         s.fifos.write(fifo, b"ring", true).unwrap();
 
         let mq = s.mqs.create(b"/q", 4, 16, true).unwrap();
-        s.mqs.mq_send(mq, Pid(2), b"msg", 7, LogicalTick(12)).unwrap();
+        s.mqs
+            .mq_send(mq, Pid(2), b"msg", 7, LogicalTick(12))
+            .unwrap();
 
         (s.hash_state(), s.verify_invariants())
     }

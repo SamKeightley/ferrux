@@ -6,8 +6,9 @@ use ferrux_types::{Errno, Pid, VirtAddr};
 
 #[test]
 fn seize_interrupt_options_and_invariants() {
-    let opts = PtraceOptions::from_raw(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_EXITKILL)
-        .expect("valid options");
+    let opts =
+        PtraceOptions::from_raw(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_EXITKILL)
+            .expect("valid options");
     assert!(opts.contains(PTRACE_O_TRACESYSGOOD));
     assert!(opts.contains(PTRACE_O_TRACEFORK));
     assert!(opts.contains(PTRACE_O_EXITKILL));

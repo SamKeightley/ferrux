@@ -218,7 +218,11 @@ where
         let flags = provider.poll_fd_readiness(fd);
         let raw = flags.bits();
         if want_r
-            && (raw & (EpollFlags::EPOLLIN.bits() | EpollFlags::EPOLLHUP.bits() | EpollFlags::EPOLLERR.bits())) != 0
+            && (raw
+                & (EpollFlags::EPOLLIN.bits()
+                    | EpollFlags::EPOLLHUP.bits()
+                    | EpollFlags::EPOLLERR.bits()))
+                != 0
         {
             out_r.set(fd)?;
             total_ready = total_ready.saturating_add(1);

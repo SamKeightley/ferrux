@@ -1,6 +1,4 @@
-use ferrux_i2c::{
-    I2C_M_IGNORE_NAK, I2cAddr, I2cBus, I2cDevice, I2cFlags, I2cMsg,
-};
+use ferrux_i2c::{I2C_M_IGNORE_NAK, I2cAddr, I2cBus, I2cDevice, I2cFlags, I2cMsg};
 use ferrux_types::Errno;
 
 #[test]

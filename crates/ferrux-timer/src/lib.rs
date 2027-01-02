@@ -338,11 +338,7 @@ impl TimerWheel {
     }
 
     /// Advances `clock` forward by `delta_ns` using checked arithmetic.
-    pub fn advance_clock(
-        &mut self,
-        clock: ClockId,
-        delta_ns: u64,
-    ) -> Result<LogicalTick, Errno> {
+    pub fn advance_clock(&mut self, clock: ClockId, delta_ns: u64) -> Result<LogicalTick, Errno> {
         let next_ns = self
             .clock_tick(clock)
             .0
@@ -364,8 +360,7 @@ impl TimerWheel {
             let replace = match best {
                 None => true,
                 Some((best_id, best_entry)) => {
-                    (entry.deadline, entry.seq, id)
-                        < (best_entry.deadline, best_entry.seq, best_id)
+                    (entry.deadline, entry.seq, id) < (best_entry.deadline, best_entry.seq, best_id)
                 }
             };
             if replace {

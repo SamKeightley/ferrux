@@ -104,7 +104,13 @@ fn mknod_duplicate_eexist_and_unlink_errors() {
 
     // Invalid names -> EINVAL
     assert_eq!(
-        fs.mknod(b"", DevKind::Char, DevNum::new(10, 1), 0o660, LogicalTick(2)),
+        fs.mknod(
+            b"",
+            DevKind::Char,
+            DevNum::new(10, 1),
+            0o660,
+            LogicalTick(2)
+        ),
         Err(Errno::Einval)
     );
     assert_eq!(
@@ -119,13 +125,25 @@ fn mknod_duplicate_eexist_and_unlink_errors() {
     );
 
     // Create custom block device
-    let id = fs.mknod(b"vda", DevKind::Block, DevNum::new(254, 0), 0o660, LogicalTick(3));
+    let id = fs.mknod(
+        b"vda",
+        DevKind::Block,
+        DevNum::new(254, 0),
+        0o660,
+        LogicalTick(3),
+    );
     assert!(id.is_ok());
     assert_eq!(fs.len(), 10);
 
     // Duplicate custom mknod -> EEXIST
     assert_eq!(
-        fs.mknod(b"vda", DevKind::Block, DevNum::new(254, 0), 0o660, LogicalTick(4)),
+        fs.mknod(
+            b"vda",
+            DevKind::Block,
+            DevNum::new(254, 0),
+            0o660,
+            LogicalTick(4)
+        ),
         Err(Errno::Eexist)
     );
 

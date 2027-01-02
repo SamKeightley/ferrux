@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
 use ferrux_netlink::{
-    NLA_F_NESTED, NLA_HDRLEN, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NLMSG_DONE,
-    NLMSG_ERROR, NLMSG_HDRLEN, NLMSG_MIN_TYPE, NLMSG_NOOP, NlAttrBuilder, NlAttrIter, NlErrorMsg,
-    NlMsgBuilder, NlMsgHdr, NlMsgIter, nla_align, nlmsg_align,
+    NLA_F_NESTED, NLA_HDRLEN, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR,
+    NLMSG_HDRLEN, NLMSG_MIN_TYPE, NLMSG_NOOP, NlAttrBuilder, NlAttrIter, NlErrorMsg, NlMsgBuilder,
+    NlMsgHdr, NlMsgIter, nla_align, nlmsg_align,
 };
 use ferrux_types::Errno;
 
@@ -54,7 +54,10 @@ fn msg_builder_padding_and_control_ack_framing() -> Result<(), Errno> {
     let mut builder = NlMsgBuilder::new(&mut buf);
 
     // 16 + 3 = 19 -> padded to 20 bytes
-    assert_eq!(builder.write_msg(NLMSG_MIN_TYPE, NLM_F_REQUEST | NLM_F_ACK, 7, 99, b"abc")?, 20);
+    assert_eq!(
+        builder.write_msg(NLMSG_MIN_TYPE, NLM_F_REQUEST | NLM_F_ACK, 7, 99, b"abc")?,
+        20
+    );
     // NOOP: 16 bytes
     assert_eq!(builder.write_noop(8, 99)?, 16);
     // ACK: 16 + 20 = 36 bytes

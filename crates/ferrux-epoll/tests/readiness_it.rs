@@ -59,10 +59,7 @@ fn canonical_readiness_builders_cover_all_source_kinds() {
         eventfd_readiness(true, true, false),
         EpollFlags::EPOLLIN | EpollFlags::EPOLLOUT
     );
-    assert_eq!(
-        eventfd_readiness(false, false, true),
-        EpollFlags::EPOLLERR
-    );
+    assert_eq!(eventfd_readiness(false, false, true), EpollFlags::EPOLLERR);
     assert_eq!(
         tty_readiness(true, false, true, false),
         EpollFlags::EPOLLIN | EpollFlags::EPOLLHUP
@@ -82,7 +79,10 @@ fn canonical_readiness_builders_cover_all_source_kinds() {
 fn poll_with_provider_evaluates_mixed_fd_kinds_in_sorted_order() -> Result<(), Errno> {
     let mut ep = EpollInstance::new();
     ep.ctl_add(Fd(6), EpollEvent::new(EpollFlags::EPOLLIN, 60))?;
-    ep.ctl_add(Fd(4), EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLRDHUP, 40))?;
+    ep.ctl_add(
+        Fd(4),
+        EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLRDHUP, 40),
+    )?;
     ep.ctl_add(Fd(3), EpollEvent::new(EpollFlags::EPOLLIN, 30))?;
     ep.ctl_add(Fd(5), EpollEvent::new(EpollFlags::EPOLLOUT, 50))?;
 
@@ -152,7 +152,10 @@ fn would_trigger_and_notify_fd_preserve_edge_and_oneshot_semantics() -> Result<(
     assert_eq!(ep.notify_fd(Fd(7), EpollFlags::EPOLLIN), None);
 
     // Re-arm via ctl_mod; steady edge reports again after reset.
-    ep.ctl_mod(Fd(7), EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLET, 78))?;
+    ep.ctl_mod(
+        Fd(7),
+        EpollEvent::new(EpollFlags::EPOLLIN | EpollFlags::EPOLLET, 78),
+    )?;
     assert_eq!(
         ep.notify_fd(Fd(7), EpollFlags::EPOLLIN),
         Some(EpollEvent::new(EpollFlags::EPOLLIN, 78))
@@ -183,7 +186,10 @@ fn table_notify_fd_broadcasts_without_losing_edges_when_out_is_full() -> Result<
     assert_eq!(n1, 1);
     assert_eq!(
         one.first().copied(),
-        Some(EpollNotification::new(e1, EpollEvent::new(EpollFlags::EPOLLIN, 100)))
+        Some(EpollNotification::new(
+            e1,
+            EpollEvent::new(EpollFlags::EPOLLIN, 100)
+        ))
     );
 
     // Second call must deliver e2's preserved rising edge without re-firing e1.
@@ -191,7 +197,10 @@ fn table_notify_fd_broadcasts_without_losing_edges_when_out_is_full() -> Result<
     assert_eq!(n2, 1);
     assert_eq!(
         one.first().copied(),
-        Some(EpollNotification::new(e2, EpollEvent::new(EpollFlags::EPOLLIN, 200)))
+        Some(EpollNotification::new(
+            e2,
+            EpollEvent::new(EpollFlags::EPOLLIN, 200)
+        ))
     );
 
     // Both edges consumed; third call produces 0 notifications.
@@ -203,7 +212,10 @@ fn table_notify_fd_broadcasts_without_losing_edges_when_out_is_full() -> Result<
     assert_eq!(table.notify_fd(Fd(11), EpollFlags::EPOLLIN, &mut one), 1);
     assert_eq!(
         one.first().copied(),
-        Some(EpollNotification::new(e3, EpollEvent::new(EpollFlags::EPOLLIN, 300)))
+        Some(EpollNotification::new(
+            e3,
+            EpollEvent::new(EpollFlags::EPOLLIN, 300)
+        ))
     );
     table.verify_invariants()
 }

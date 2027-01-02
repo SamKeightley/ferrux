@@ -39,7 +39,10 @@ fn priority_ordering_and_fifo_tie_breaking() -> Result<(), MqError> {
         assert_eq!(buf.get(..len), Some(exp_bytes));
     }
 
-    assert_eq!(mq.mq_receive(d, &mut buf, LogicalTick(21)), Err(MqError::Eagain));
+    assert_eq!(
+        mq.mq_receive(d, &mut buf, LogicalTick(21)),
+        Err(MqError::Eagain)
+    );
     assert!(mq.verify_invariants());
     Ok(())
 }
@@ -89,7 +92,10 @@ fn unlink_while_open_defers_reclamation_and_allows_recreate() -> Result<(), MqEr
     // Closing one of the two descriptors keeps the unlinked queue alive.
     mq.mq_close(d1)?;
     assert_eq!(mq.queue_count(), 2);
-    assert_eq!(mq.mq_receive(d2, &mut buf, LogicalTick(8)), Err(MqError::Eagain));
+    assert_eq!(
+        mq.mq_receive(d2, &mut buf, LogicalTick(8)),
+        Err(MqError::Eagain)
+    );
     assert!(mq.verify_invariants());
 
     // Closing the last descriptor reclaims the unlinked queue immediately.
@@ -201,7 +207,10 @@ fn limit_errors_and_validation() -> Result<(), MqError> {
         Err(MqError::Ebadf)
     );
     let mut buf = [0u8; 8];
-    assert_eq!(mq.mq_receive(q2, &mut buf, LogicalTick(15)), Err(MqError::Ebadf));
+    assert_eq!(
+        mq.mq_receive(q2, &mut buf, LogicalTick(15)),
+        Err(MqError::Ebadf)
+    );
 
     // Zero-length message round-trip after draining one slot.
     let (n, _) = mq.mq_receive(q1_ro, &mut buf, LogicalTick(16))?;

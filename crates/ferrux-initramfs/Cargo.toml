@@ -3,7 +3,7 @@ name = "ferrux-initramfs"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-2.0-only"
-repository = "https://github.com/SamKeightley/ferrux"
+repository = "https://github.com/stkeights/ferrux"
 
 [dependencies]
 ferrux-types = { path = "../ferrux-types" }

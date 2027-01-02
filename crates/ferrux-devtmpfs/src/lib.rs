@@ -88,10 +88,7 @@ impl DevNum {
     pub const fn encode_linux(self) -> u64 {
         let maj = self.major as u64;
         let min = self.minor as u64;
-        (min & 0xff)
-            | ((maj & 0xfff) << 8)
-            | ((min & !0xff) << 12)
-            | ((maj & !0xfff) << 32)
+        (min & 0xff) | ((maj & 0xfff) << 8) | ((min & !0xff) << 12) | ((maj & !0xfff) << 32)
     }
 
     fn hash_into(self, hasher: &mut DeterministicHasher) {
@@ -562,7 +559,13 @@ mod tests {
         assert_eq!(null_st.size, 0);
         assert_eq!(null_st.nlink, 1);
 
-        let _ = fs.mknod(b"vda", DevKind::Block, DevNum::new(254, 0), 0o660, LogicalTick(2))?;
+        let _ = fs.mknod(
+            b"vda",
+            DevKind::Block,
+            DevNum::new(254, 0),
+            0o660,
+            LogicalTick(2),
+        )?;
         let vda_st = fs.vfs_stat(b"vda")?;
         assert_eq!(vda_st.mode, S_IFBLK | 0o660);
         assert_eq!(vda_st.rdev, DevNum::new(254, 0).encode_linux());

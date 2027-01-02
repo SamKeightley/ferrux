@@ -52,8 +52,14 @@ fn affinity_intersection_and_empty_rejection() -> Result<(), Errno> {
     let online = mask_from_slice(&[0, 1, 2, 3])?;
 
     // Invalid mask hierarchy rejected.
-    assert_eq!(Topology::<8>::try_new(possible, present, CpuSet::EMPTY).err(), Some(Errno::Einval));
-    assert_eq!(Topology::<8>::try_new(possible, online, present).err(), Some(Errno::Einval));
+    assert_eq!(
+        Topology::<8>::try_new(possible, present, CpuSet::EMPTY).err(),
+        Some(Errno::Einval)
+    );
+    assert_eq!(
+        Topology::<8>::try_new(possible, online, present).err(),
+        Some(Errno::Einval)
+    );
 
     let mut topo: Topology<8> = Topology::try_new(possible, present, online)?;
     let init_cpu = topo.register_task(Pid(10), CpuSet::ALL)?;
@@ -68,8 +74,14 @@ fn affinity_intersection_and_empty_rejection() -> Result<(), Errno> {
 
     // Disjoint from online CPUs -> EINVAL, leaving previous affinity untouched.
     let offline_only = mask_from_slice(&[4, 5, 6])?;
-    assert_eq!(topo.sched_setaffinity(Pid(10), offline_only), Err(Errno::Einval));
-    assert_eq!(topo.sched_setaffinity(Pid(10), CpuSet::EMPTY), Err(Errno::Einval));
+    assert_eq!(
+        topo.sched_setaffinity(Pid(10), offline_only),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        topo.sched_setaffinity(Pid(10), CpuSet::EMPTY),
+        Err(Errno::Einval)
+    );
     assert_eq!(topo.sched_getaffinity(Pid(10))?, mask_from_slice(&[2, 3])?);
 
     // Unknown PID -> ESRCH.

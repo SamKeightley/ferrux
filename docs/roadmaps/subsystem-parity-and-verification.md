@@ -1,6 +1,6 @@
 # ferrux: Linux Subsystem Parity & Formal Verification Roadmap
 
-**Repository:** [SamKeightley/ferrux](https://github.com/SamKeightley/ferrux)  
+**Repository:** [stkeights/ferrux](https://github.com/stkeights/ferrux)  
 **Upstream Reference:** [torvalds/linux](https://github.com/torvalds/linux)  
 **Source:** Exported from the *ferrux: Linux Subsystem Parity & Formal Verification Roadmap* Google Sheet.
 

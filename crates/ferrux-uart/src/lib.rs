@@ -508,7 +508,10 @@ mod tests {
         let mut uart: Uart16550<1> = Uart16550::new();
         assert!(uart.push_rx(0x42));
         assert!(!uart.push_rx(0x43));
-        assert_eq!(uart.poll_ready(), poll::POLLIN | poll::POLLOUT | poll::POLLERR);
+        assert_eq!(
+            uart.poll_ready(),
+            poll::POLLIN | poll::POLLOUT | poll::POLLERR
+        );
         assert_eq!(uart.read_byte()?, Some(0x42));
         assert_eq!(uart.read_byte()?, None);
         Ok(())

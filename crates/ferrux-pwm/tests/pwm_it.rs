@@ -88,14 +88,20 @@ fn ownership_protection_and_bounds() -> Result<(), Errno> {
     assert_eq!(chip.get_owner(2), Err(Errno::Einval));
 
     // Applying without ownership -> EPERM.
-    assert_eq!(chip.apply_state(0, p1, PwmState::disabled()), Err(Errno::Eperm));
+    assert_eq!(
+        chip.apply_state(0, p1, PwmState::disabled()),
+        Err(Errno::Eperm)
+    );
 
     // Claim and reject double-request with EBUSY.
     chip.request(0, p1)?;
     assert_eq!(chip.get_owner(0)?, Some(p1));
     assert_eq!(chip.request(0, p1), Err(Errno::Ebusy));
     assert_eq!(chip.request(0, p2), Err(Errno::Ebusy));
-    assert_eq!(chip.apply_state(0, p2, PwmState::disabled()), Err(Errno::Eperm));
+    assert_eq!(
+        chip.apply_state(0, p2, PwmState::disabled()),
+        Err(Errno::Eperm)
+    );
     assert_eq!(chip.release(0, p2), Err(Errno::Eperm));
 
     // Enable, then release -> disables output and allows re-request.

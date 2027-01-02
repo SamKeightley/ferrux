@@ -82,7 +82,9 @@ impl fmt::Display for CsprngError {
         match self {
             Self::Unseeded => f.write_str("csprng is not seeded"),
             Self::InvalidFlags(bits) => write!(f, "invalid getrandom flags: {bits:#x}"),
-            Self::CounterExhausted => f.write_str("chacha20 block counter exhausted; reseed required"),
+            Self::CounterExhausted => {
+                f.write_str("chacha20 block counter exhausted; reseed required")
+            }
             Self::EmptyEntropy => f.write_str("entropy input must not be empty"),
         }
     }
@@ -129,7 +131,12 @@ impl GetRandomFlags {
 /// Pure RFC 8439 §2.1 ChaCha20 quarter-round over four 32-bit words.
 #[inline]
 #[must_use]
-pub const fn quarter_round_vals(mut a: u32, mut b: u32, mut c: u32, mut d: u32) -> (u32, u32, u32, u32) {
+pub const fn quarter_round_vals(
+    mut a: u32,
+    mut b: u32,
+    mut c: u32,
+    mut d: u32,
+) -> (u32, u32, u32, u32) {
     a = a.wrapping_add(b);
     d ^= a;
     d = d.rotate_left(16);
@@ -170,11 +177,45 @@ const fn le_u32(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
 /// Transforms a 256-bit `key`, 32-bit `counter`, and 96-bit `nonce` into a
 /// 64-byte pseudorandom block using 20 rounds (10 column + 10 diagonal double-rounds).
 #[must_use]
-pub fn chacha20_block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
+pub fn chacha20_block(
+    key: &[u8; KEY_LEN],
+    counter: u32,
+    nonce: &[u8; NONCE_LEN],
+) -> [u8; BLOCK_LEN] {
     let [c0, c1, c2, c3] = CHACHA20_CONSTANTS;
     let [
-        k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15,
-        k16, k17, k18, k19, k20, k21, k22, k23, k24, k25, k26, k27, k28, k29, k30, k31,
+        k0,
+        k1,
+        k2,
+        k3,
+        k4,
+        k5,
+        k6,
+        k7,
+        k8,
+        k9,
+        k10,
+        k11,
+        k12,
+        k13,
+        k14,
+        k15,
+        k16,
+        k17,
+        k18,
+        k19,
+        k20,
+        k21,
+        k22,
+        k23,
+        k24,
+        k25,
+        k26,
+        k27,
+        k28,
+        k29,
+        k30,
+        k31,
     ] = *key;
     let [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11] = *nonce;
 
@@ -517,7 +558,9 @@ impl ChaCha20Csprng {
         for (dst, src) in fold_nonce.iter_mut().zip(self.pool.iter().skip(KEY_LEN)) {
             *dst = *src;
         }
-        let counter_word = match self.pool.get(KEY_LEN.saturating_add(NONCE_LEN)..KEY_LEN.saturating_add(NONCE_LEN).saturating_add(4)) {
+        let counter_word = match self.pool.get(
+            KEY_LEN.saturating_add(NONCE_LEN)..KEY_LEN.saturating_add(NONCE_LEN).saturating_add(4),
+        ) {
             Some([a, b, c, d]) => u32::from_le_bytes([*a, *b, *c, *d]),
             _ => 0,
         };
@@ -550,7 +593,10 @@ impl ChaCha20Csprng {
         if self.counter == DERIVE_BLOCK_COUNTER {
             return Err(CsprngError::CounterExhausted);
         }
-        let next_counter = self.counter.checked_add(1).ok_or(CsprngError::CounterExhausted)?;
+        let next_counter = self
+            .counter
+            .checked_add(1)
+            .ok_or(CsprngError::CounterExhausted)?;
         self.block_buf = chacha20_block(&self.key, self.counter, &self.nonce);
         self.counter = next_counter;
         self.block_offset = 0;
@@ -578,22 +624,18 @@ mod tests {
     #[test]
     fn rfc8439_block_vector() {
         let key: [u8; KEY_LEN] = [
-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-            0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b,
+            0x1c, 0x1d, 0x1e, 0x1f,
         ];
         let nonce: [u8; NONCE_LEN] = [
             0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00,
         ];
         let expected: [u8; BLOCK_LEN] = [
-            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15,
-            0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4,
-            0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03,
-            0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e,
-            0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09,
-            0x14, 0xc2, 0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2,
-            0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9,
+            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20,
+            0x71, 0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a,
+            0xc3, 0xd4, 0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2,
+            0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9,
             0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e,
         ];
         assert_eq!(chacha20_block(&key, 1, &nonce), expected);
@@ -623,8 +665,14 @@ mod tests {
         let mut buf = [0u8; 8];
         assert_eq!(rng.fill_bytes(&mut buf), Err(CsprngError::Unseeded));
         assert_eq!(rng.getrandom(&mut buf, 0), Err(CsprngError::Unseeded));
-        assert_eq!(rng.getrandom(&mut buf, GRND_NONBLOCK), Err(CsprngError::Unseeded));
-        assert_eq!(rng.getrandom(&mut buf, GRND_RANDOM), Err(CsprngError::Unseeded));
+        assert_eq!(
+            rng.getrandom(&mut buf, GRND_NONBLOCK),
+            Err(CsprngError::Unseeded)
+        );
+        assert_eq!(
+            rng.getrandom(&mut buf, GRND_RANDOM),
+            Err(CsprngError::Unseeded)
+        );
         assert_eq!(
             rng.getrandom(&mut buf, GRND_NONBLOCK | GRND_RANDOM),
             Err(CsprngError::Unseeded)

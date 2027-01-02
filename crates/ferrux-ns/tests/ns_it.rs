@@ -26,10 +26,7 @@ fn root_initialization_covers_all_eight_kinds() {
         table.map_uid_to_outside(root_user, Uid(1000)),
         Ok(Uid(1000))
     );
-    assert_eq!(
-        table.map_gid_to_inside(root_user, Gid(2000)),
-        Ok(Gid(2000))
-    );
+    assert_eq!(table.map_gid_to_inside(root_user, Gid(2000)), Ok(Gid(2000)));
 }
 
 #[test]
@@ -228,12 +225,20 @@ fn idmap_forward_reverse_and_edge_cases() {
 #[test]
 fn user_ns_uid_and_gid_maps_in_table() {
     let (mut table, root) = NamespaceTable::<24>::with_default_depth().expect("init table");
-    let child = table.clone_set(&root, CLONE_NEWUSER).expect("clone user ns");
+    let child = table
+        .clone_set(&root, CLONE_NEWUSER)
+        .expect("clone user ns");
     let user_ns = child.get(NsKind::User);
 
     // Unmapped before writing.
-    assert_eq!(table.map_uid_to_outside(user_ns, Uid(0)), Err(Errno::Enoent));
-    assert_eq!(table.map_gid_to_inside(user_ns, Gid(1000)), Err(Errno::Enoent));
+    assert_eq!(
+        table.map_uid_to_outside(user_ns, Uid(0)),
+        Err(Errno::Enoent)
+    );
+    assert_eq!(
+        table.map_gid_to_inside(user_ns, Gid(1000)),
+        Err(Errno::Enoent)
+    );
 
     // Non-user namespace rejected for map operations.
     assert_eq!(
@@ -257,10 +262,7 @@ fn user_ns_uid_and_gid_maps_in_table() {
         )
         .expect("write gid map");
 
-    assert_eq!(
-        table.map_uid_to_outside(user_ns, Uid(0)),
-        Ok(Uid(100_000))
-    );
+    assert_eq!(table.map_uid_to_outside(user_ns, Uid(0)), Ok(Uid(100_000)));
     assert_eq!(
         table.map_uid_to_outside(user_ns, Uid(1000)),
         Ok(Uid(101_000))
@@ -269,14 +271,8 @@ fn user_ns_uid_and_gid_maps_in_table() {
         table.map_uid_to_inside(user_ns, Uid(101_000)),
         Ok(Uid(1000))
     );
-    assert_eq!(
-        table.map_gid_to_outside(user_ns, Gid(42)),
-        Ok(Gid(200_042))
-    );
-    assert_eq!(
-        table.map_gid_to_inside(user_ns, Gid(200_042)),
-        Ok(Gid(42))
-    );
+    assert_eq!(table.map_gid_to_outside(user_ns, Gid(42)), Ok(Gid(200_042)));
+    assert_eq!(table.map_gid_to_inside(user_ns, Gid(200_042)), Ok(Gid(42)));
     assert_eq!(
         table.map_uid_to_inside(user_ns, Uid(99_999)),
         Err(Errno::Enoent)

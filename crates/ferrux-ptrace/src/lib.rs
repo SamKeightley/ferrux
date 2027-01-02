@@ -374,28 +374,44 @@ impl<const MAX_PROCS: usize, const MEM_BYTES: usize> PtraceTable<MAX_PROCS, MEM_
     /// Queries the current lifecycle state of `pid`.
     pub fn state_of(&self, pid: Pid) -> Result<TraceeState, Errno> {
         let idx = self.find_slot_index(pid).ok_or(Errno::Esrch)?;
-        let slot = self.slots.get(idx).and_then(Option::as_ref).ok_or(Errno::Esrch)?;
+        let slot = self
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .ok_or(Errno::Esrch)?;
         Ok(slot.state)
     }
 
     /// Queries the tracer currently attached to `pid`, if any.
     pub fn tracer_of(&self, pid: Pid) -> Result<Option<Pid>, Errno> {
         let idx = self.find_slot_index(pid).ok_or(Errno::Esrch)?;
-        let slot = self.slots.get(idx).and_then(Option::as_ref).ok_or(Errno::Esrch)?;
+        let slot = self
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .ok_or(Errno::Esrch)?;
         Ok(slot.tracer)
     }
 
     /// Queries the pending injected signal queued for `pid` (0 if none).
     pub fn pending_signal_of(&self, pid: Pid) -> Result<u32, Errno> {
         let idx = self.find_slot_index(pid).ok_or(Errno::Esrch)?;
-        let slot = self.slots.get(idx).and_then(Option::as_ref).ok_or(Errno::Esrch)?;
+        let slot = self
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .ok_or(Errno::Esrch)?;
         Ok(slot.pending_signal)
     }
 
     /// Transitions a traced process into `TraceeState::Stopped`.
     pub fn stop_tracee(&mut self, pid: Pid, reason: StopReason) -> Result<(), Errno> {
         let idx = self.find_slot_index(pid).ok_or(Errno::Esrch)?;
-        let slot = self.slots.get_mut(idx).and_then(Option::as_mut).ok_or(Errno::Esrch)?;
+        let slot = self
+            .slots
+            .get_mut(idx)
+            .and_then(Option::as_mut)
+            .ok_or(Errno::Esrch)?;
         if slot.tracer.is_none() {
             return Err(Errno::Eperm);
         }
@@ -417,7 +433,11 @@ impl<const MAX_PROCS: usize, const MEM_BYTES: usize> PtraceTable<MAX_PROCS, MEM_
     pub fn deliver_exit(&mut self, pid: Pid, exit_code: i32) -> Result<usize, Errno> {
         let idx = self.find_slot_index(pid).ok_or(Errno::Esrch)?;
         {
-            let target = self.slots.get_mut(idx).and_then(Option::as_mut).ok_or(Errno::Esrch)?;
+            let target = self
+                .slots
+                .get_mut(idx)
+                .and_then(Option::as_mut)
+                .ok_or(Errno::Esrch)?;
             if target.tracer.is_some() {
                 target.event_msg = u64::from(exit_code.cast_unsigned());
             }

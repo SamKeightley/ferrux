@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
-use ferrux_sysfs::{
-    KERNFS_S_IFDIR, KERNFS_S_IFLNK, KERNFS_S_IFREG, KernfsTree,
-};
+use ferrux_sysfs::{KERNFS_S_IFDIR, KERNFS_S_IFLNK, KERNFS_S_IFREG, KernfsTree};
 use ferrux_types::{DeterministicHasher, Errno};
 
 #[test]

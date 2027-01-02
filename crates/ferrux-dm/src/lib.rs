@@ -237,18 +237,16 @@ impl<const MAX_TARGETS: usize> DmTable<MAX_TARGETS> {
                         dev_count,
                         chunk_sectors,
                     } => {
-                        let dev_count_u64 = u64::try_from(dev_count).map_err(|_| Errno::Eoverflow)?;
+                        let dev_count_u64 =
+                            u64::try_from(dev_count).map_err(|_| Errno::Eoverflow)?;
                         let stripe_idx = rel.checked_div(chunk_sectors).ok_or(Errno::Einval)?;
                         let offset_in_chunk =
                             rel.checked_rem(chunk_sectors).ok_or(Errno::Einval)?;
                         let leg_u64 = stripe_idx.checked_rem(dev_count_u64).ok_or(Errno::Einval)?;
                         let leg_idx = usize::try_from(leg_u64).map_err(|_| Errno::Eoverflow)?;
-                        let stripe_row = stripe_idx.checked_div(dev_count_u64).ok_or(Errno::Einval)?;
-                        let leg = devs
-                            .get(leg_idx)
-                            .copied()
-                            .flatten()
-                            .ok_or(Errno::Eio)?;
+                        let stripe_row =
+                            stripe_idx.checked_div(dev_count_u64).ok_or(Errno::Einval)?;
+                        let leg = devs.get(leg_idx).copied().flatten().ok_or(Errno::Eio)?;
                         let row_sector = stripe_row
                             .checked_mul(chunk_sectors)
                             .ok_or(Errno::Eoverflow)?;

@@ -400,7 +400,10 @@ fn rejects_bad_magic_truncation_hex_and_bad_modes() {
             ..EntrySpec::default()
         },
     );
-    assert_eq!(CpioArchive::parse(&crc_magic), Err(InitramfsError::BadMagic));
+    assert_eq!(
+        CpioArchive::parse(&crc_magic),
+        Err(InitramfsError::BadMagic)
+    );
 
     assert_eq!(
         CpioArchive::parse(b"070701"),
@@ -411,7 +414,10 @@ fn rejects_bad_magic_truncation_hex_and_bad_modes() {
     if let Some(byte) = bad_hex.get_mut(10) {
         *byte = b'z';
     }
-    assert_eq!(CpioArchive::parse(&bad_hex), Err(InitramfsError::InvalidHex));
+    assert_eq!(
+        CpioArchive::parse(&bad_hex),
+        Err(InitramfsError::InvalidHex)
+    );
 
     let valid = build_sample_archive(b"abcdef", 1, 0o644);
     if let Some(trunc) = valid.get(..valid.len().saturating_sub(2)) {

@@ -274,7 +274,10 @@ impl<const CAP: usize> EvdevQueue<CAP> {
         if self.len == 0 {
             return Err(Errno::Eagain);
         }
-        let max_records = out.len().checked_div(INPUT_EVENT_SIZE).ok_or(Errno::Einval)?;
+        let max_records = out
+            .len()
+            .checked_div(INPUT_EVENT_SIZE)
+            .ok_or(Errno::Einval)?;
         let count = if max_records < self.len {
             max_records
         } else {

@@ -266,7 +266,10 @@ impl<'a> Iterator for SmbiosIter<'a> {
         };
 
         let strings = tail.get(..str_end).unwrap_or(&[]);
-        let consumed = match len_usize.checked_add(str_end).and_then(|v| v.checked_add(2)) {
+        let consumed = match len_usize
+            .checked_add(str_end)
+            .and_then(|v| v.checked_add(2))
+        {
             Some(c) => c,
             None => {
                 self.done = true;

@@ -11,9 +11,9 @@ pub mod process;
 pub use process::{
     ArgString, CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_FILES, CLONE_FS, CLONE_PARENT,
     CLONE_SETTLS, CLONE_SIGHAND, CLONE_THREAD, CLONE_VM, CloneFlags, DEFAULT_PIE_LOAD_BIAS,
-    DEFAULT_USER_STACK_SIZE, DEFAULT_USER_STACK_TOP, ExecImageState, FdDescriptor, MAX_EXEC_ARGS,
-    MAX_EXEC_ARG_BYTES, MAX_EXEC_ENVS, MAX_FD_DESCRIPTORS, MAX_VMA_DESCRIPTORS, ProcessState,
-    ProcessStateTable, VmaDescriptor,
+    DEFAULT_USER_STACK_SIZE, DEFAULT_USER_STACK_TOP, ExecImageState, FdDescriptor,
+    MAX_EXEC_ARG_BYTES, MAX_EXEC_ARGS, MAX_EXEC_ENVS, MAX_FD_DESCRIPTORS, MAX_VMA_DESCRIPTORS,
+    ProcessState, ProcessStateTable, VmaDescriptor,
 };
 
 use ferrux_mm::{DEFAULT_BRK_BASE, MemoryManager, MprotectPolicy};
@@ -361,10 +361,7 @@ impl DeterministicKernel {
     }
 
     /// Parses and validates a little-endian ELF64 image for `expected_arch` via `ferrux-elf`.
-    pub fn parse_elf64_for_arch(
-        bytes: &[u8],
-        expected_arch: ElfArch,
-    ) -> Result<Elf64Image, Errno> {
+    pub fn parse_elf64_for_arch(bytes: &[u8], expected_arch: ElfArch) -> Result<Elf64Image, Errno> {
         ferrux_elf::parse_elf64_for_arch(bytes, expected_arch)
     }
 
@@ -422,7 +419,10 @@ impl DeterministicKernel {
             }
         };
 
-        let child_pid = match self.sched.spawn_task(parent_uid, parent_gid, space_id, fd_table) {
+        let child_pid = match self
+            .sched
+            .spawn_task(parent_uid, parent_gid, space_id, fd_table)
+        {
             Ok((pid, _task_id)) => pid,
             Err(e) => {
                 let _ = self.vfs.destroy_fd_table(fd_table);
@@ -1151,9 +1151,7 @@ mod tests {
             }))?;
             assert_eq!(
                 clk_out.syscall_result,
-                Some(Ok(SyscallResp::Time(Timespec::from_nanos(
-                    clk_out.clock.0
-                ))))
+                Some(Ok(SyscallResp::Time(Timespec::from_nanos(clk_out.clock.0))))
             );
 
             let yield_out = k.step(KernelEvent::Syscall(SyscallReq::SchedYield))?;
@@ -1345,10 +1343,7 @@ mod tests {
                 data: b"no",
             }))?;
             assert_eq!(bad_w.syscall_result, Some(Err(Errno::Ebadf)));
-            let bad_r = k.step(KernelEvent::Syscall(SyscallReq::Read {
-                fd: wfd,
-                len: 8,
-            }))?;
+            let bad_r = k.step(KernelEvent::Syscall(SyscallReq::Read { fd: wfd, len: 8 }))?;
             assert_eq!(bad_r.syscall_result, Some(Err(Errno::Ebadf)));
 
             // Round-trip through VFS FD table -> PipeArena.
@@ -1358,10 +1353,7 @@ mod tests {
             }))?;
             assert_eq!(w_out.syscall_result, Some(Ok(SyscallResp::Count(11))));
 
-            let r_out = k.step(KernelEvent::Syscall(SyscallReq::Read {
-                fd: rfd,
-                len: 32,
-            }))?;
+            let r_out = k.step(KernelEvent::Syscall(SyscallReq::Read { fd: rfd, len: 32 }))?;
             match r_out.syscall_result {
                 Some(Ok(SyscallResp::ReadData { bytes, len })) => {
                     assert_eq!(len, 11);
@@ -1372,10 +1364,7 @@ mod tests {
 
             // Closing write end produces EOF (0 bytes) on subsequent reads.
             let _ = k.step(KernelEvent::Syscall(SyscallReq::Close { fd: wfd }))?;
-            let eof_out = k.step(KernelEvent::Syscall(SyscallReq::Read {
-                fd: rfd,
-                len: 16,
-            }))?;
+            let eof_out = k.step(KernelEvent::Syscall(SyscallReq::Read { fd: rfd, len: 16 }))?;
             assert!(matches!(
                 eof_out.syscall_result,
                 Some(Ok(SyscallResp::ReadData { len: 0, .. }))

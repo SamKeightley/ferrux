@@ -1,7 +1,6 @@
 use ferrux_tty::{
-    CharDevice, ConsoleDevice, TtyDevice, poll,
-    IoctlArg, IoctlResult, MAX_TTYS, RingBuf, TTY_BUF_SIZE, Termios, Tty, TtySignal, TtyTable,
-    WinSize, cc, iflag, ioctl, lflag, oflag,
+    CharDevice, ConsoleDevice, IoctlArg, IoctlResult, MAX_TTYS, RingBuf, TTY_BUF_SIZE, Termios,
+    Tty, TtyDevice, TtySignal, TtyTable, WinSize, cc, iflag, ioctl, lflag, oflag, poll,
 };
 use ferrux_types::{DeterministicHasher, Errno};
 

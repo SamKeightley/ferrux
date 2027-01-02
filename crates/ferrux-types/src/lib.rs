@@ -457,7 +457,10 @@ mod kani_proofs {
                     Ok(id) => {
                         kani::assert(before < arena.capacity(), "insert succeeded past capacity");
                         kani::assert(arena.len() == before + 1, "insert must increment len by 1");
-                        kani::assert(arena.get(id) == Some(&val), "inserted value must be retrievable");
+                        kani::assert(
+                            arena.get(id) == Some(&val),
+                            "inserted value must be retrievable",
+                        );
                         handles[step] = Some(id);
                     }
                     Err(err) => {
@@ -482,9 +485,18 @@ mod kani_proofs {
                 }
             }
 
-            kani::assert(arena.len() <= arena.capacity(), "len must never exceed capacity");
-            kani::assert(arena.is_empty() == (arena.len() == 0), "is_empty must match len == 0");
-            kani::assert(arena.iter().count() == arena.len(), "iter count must match len");
+            kani::assert(
+                arena.len() <= arena.capacity(),
+                "len must never exceed capacity",
+            );
+            kani::assert(
+                arena.is_empty() == (arena.len() == 0),
+                "is_empty must match len == 0",
+            );
+            kani::assert(
+                arena.iter().count() == arena.len(),
+                "iter count must match len",
+            );
             step += 1;
         }
     }
@@ -504,9 +516,15 @@ mod kani_proofs {
             }
         };
         kani::assert(arena.get(h1) == Some(&v1), "live handle must resolve to v1");
-        kani::assert(arena.remove(h1) == Some(v1), "removing live handle must return v1");
+        kani::assert(
+            arena.remove(h1) == Some(v1),
+            "removing live handle must return v1",
+        );
         kani::assert(arena.get(h1).is_none(), "stale handle get must return None");
-        kani::assert(arena.get_mut(h1).is_none(), "stale handle get_mut must return None");
+        kani::assert(
+            arena.get_mut(h1).is_none(),
+            "stale handle get_mut must return None",
+        );
         kani::assert(arena.remove(h1).is_none(), "double remove must return None");
 
         let h2 = match arena.insert(v2) {
@@ -516,12 +534,27 @@ mod kani_proofs {
                 return;
             }
         };
-        kani::assert(h1.index() == h2.index(), "lowest vacant slot must be reused");
-        kani::assert(h1.generation() != h2.generation(), "reused slot generation must differ");
+        kani::assert(
+            h1.index() == h2.index(),
+            "lowest vacant slot must be reused",
+        );
+        kani::assert(
+            h1.generation() != h2.generation(),
+            "reused slot generation must differ",
+        );
         kani::assert(h2.generation() >= 1, "generation must remain non-zero");
-        kani::assert(arena.get(h1).is_none(), "stale ABA handle get must be rejected");
-        kani::assert(arena.get_mut(h1).is_none(), "stale ABA handle get_mut must be rejected");
-        kani::assert(arena.remove(h1).is_none(), "stale ABA handle remove must be rejected");
+        kani::assert(
+            arena.get(h1).is_none(),
+            "stale ABA handle get must be rejected",
+        );
+        kani::assert(
+            arena.get_mut(h1).is_none(),
+            "stale ABA handle get_mut must be rejected",
+        );
+        kani::assert(
+            arena.remove(h1).is_none(),
+            "stale ABA handle remove must be rejected",
+        );
         kani::assert(arena.get(h2) == Some(&v2), "new handle must resolve to v2");
         kani::assert(arena.len() == 1, "slot conservation after ABA reuse");
     }
@@ -541,9 +574,15 @@ mod kani_proofs {
                 return;
             }
         };
-        kani::assert(h1.generation() == u32::MAX, "initial handle captures u32::MAX generation");
+        kani::assert(
+            h1.generation() == u32::MAX,
+            "initial handle captures u32::MAX generation",
+        );
         kani::assert(arena.remove(h1) == Some(v1), "remove must return v1");
-        kani::assert(arena.slots[0].generation == 1, "wrapped generation must skip 0 to 1");
+        kani::assert(
+            arena.slots[0].generation == 1,
+            "wrapped generation must skip 0 to 1",
+        );
 
         let h2 = match arena.insert(v2) {
             Ok(id) => id,
@@ -554,7 +593,10 @@ mod kani_proofs {
         };
         kani::assert(h2.generation() == 1, "new handle uses wrapped generation 1");
         kani::assert(arena.get(h1).is_none(), "pre-wrap handle must be rejected");
-        kani::assert(arena.get(h2) == Some(&v2), "post-wrap handle must resolve to v2");
+        kani::assert(
+            arena.get(h2) == Some(&v2),
+            "post-wrap handle must resolve to v2",
+        );
     }
 
     #[kani::proof]
@@ -572,7 +614,10 @@ mod kani_proofs {
         let got_mut = arena.get_mut(forged).is_some();
         let removed = arena.remove(forged).is_some();
 
-        kani::assert(!got && !got_mut && !removed, "empty arena must reject all handles");
+        kani::assert(
+            !got && !got_mut && !removed,
+            "empty arena must reject all handles",
+        );
         kani::assert(arena.is_empty(), "empty arena must remain empty");
     }
 }

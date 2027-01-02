@@ -275,11 +275,7 @@ impl<const N: usize, const CONSUMERS: usize> RegulatorRegistry<N, CONSUMERS> {
     }
 
     /// Sets the regulator output voltage in microvolts, enforcing `min_uv..=max_uv`.
-    pub fn set_voltage(
-        &mut self,
-        id: RegulatorId<CONSUMERS>,
-        target_uv: u32,
-    ) -> Result<(), Errno> {
+    pub fn set_voltage(&mut self, id: RegulatorId<CONSUMERS>, target_uv: u32) -> Result<(), Errno> {
         let reg = self.arena.get_mut(id).ok_or(Errno::Enoent)?;
         if target_uv < reg.min_uv || target_uv > reg.max_uv {
             return Err(Errno::Einval);

@@ -212,7 +212,9 @@ impl ZoneEvalResult {
     /// Returns the IDs of all currently active/triggered trip points in this zone.
     #[must_use]
     pub fn triggered_ids(&self) -> &[u32] {
-        self.triggered_trips.get(..self.triggered_count).unwrap_or(&[])
+        self.triggered_trips
+            .get(..self.triggered_count)
+            .unwrap_or(&[])
     }
 
     /// Returns the recommended (and applied) cooling actions for bound devices.
@@ -359,11 +361,7 @@ impl ThermalSubsystem {
     }
 
     /// Registers a new thermal zone with an initial temperature in millicelsius.
-    pub fn add_zone(
-        &mut self,
-        name: &[u8],
-        initial_temp_mc: MilliCelsius,
-    ) -> Result<u32, Errno> {
+    pub fn add_zone(&mut self, name: &[u8], initial_temp_mc: MilliCelsius) -> Result<u32, Errno> {
         let validated = ThermalName::new(name)?;
         for z in self.zones.iter().filter_map(Option::as_ref) {
             if z.name == validated {
@@ -402,11 +400,7 @@ impl ThermalSubsystem {
     }
 
     /// Registers a cooling device with maximum operating state `max_state`.
-    pub fn register_cooling_device(
-        &mut self,
-        name: &[u8],
-        max_state: u32,
-    ) -> Result<u32, Errno> {
+    pub fn register_cooling_device(&mut self, name: &[u8], max_state: u32) -> Result<u32, Errno> {
         let validated = ThermalName::new(name)?;
         for c in self.cdevs.iter().filter_map(Option::as_ref) {
             if c.name == validated {
@@ -434,11 +428,7 @@ impl ThermalSubsystem {
     }
 
     /// Sets a cooling device's state, clamping it to `0..=max_state`.
-    pub fn set_cooling_state(
-        &mut self,
-        cdev_id: u32,
-        requested_state: u32,
-    ) -> Result<u32, Errno> {
+    pub fn set_cooling_state(&mut self, cdev_id: u32, requested_state: u32) -> Result<u32, Errno> {
         for cdev in self.cdevs.iter_mut().filter_map(Option::as_mut) {
             if cdev.id == cdev_id {
                 return Ok(cdev.set_clamped(requested_state));

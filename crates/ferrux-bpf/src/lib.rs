@@ -102,9 +102,17 @@ pub enum BpfError {
     /// Memory load/store uses a base register that is not a valid stack pointer.
     InvalidMemoryAccess { pc: usize, reg: u8 },
     /// Memory load/store accesses bytes outside the 512-byte stack.
-    StackOutOfBounds { pc: usize, offset: isize, width: usize },
+    StackOutOfBounds {
+        pc: usize,
+        offset: isize,
+        width: usize,
+    },
     /// Stack load reads bytes that were not previously initialized on all reaching paths.
-    UninitializedStackRead { pc: usize, offset: usize, width: usize },
+    UninitializedStackRead {
+        pc: usize,
+        offset: usize,
+        width: usize,
+    },
     /// Program can fall through the final instruction without executing `EXIT`.
     MissingExit,
     /// VM exhausted its instruction execution fuel budget.
@@ -381,7 +389,16 @@ impl BpfInsn {
         let regs = (self.dst & 0x0f) | ((self.src & 0x0f) << 4);
         let off = self.off.to_le_bytes();
         let imm = self.imm.to_le_bytes();
-        [self.opcode, regs, off[0], off[1], imm[0], imm[1], imm[2], imm[3]]
+        [
+            self.opcode,
+            regs,
+            off[0],
+            off[1],
+            imm[0],
+            imm[1],
+            imm[2],
+            imm[3],
+        ]
     }
 
     /// Decodes a raw 8-byte little-endian instruction and validates its register fields and opcode.
@@ -688,12 +705,7 @@ impl VerifierState {
 }
 
 /// Computes a checked stack offset from a base pointer offset and signed instruction offset.
-fn checked_stack_offset(
-    pc: usize,
-    base: usize,
-    off: i16,
-    width: usize,
-) -> Result<usize, BpfError> {
+fn checked_stack_offset(pc: usize, base: usize, off: i16, width: usize) -> Result<usize, BpfError> {
     let base_isize = isize::try_from(base).map_err(|_| BpfError::StackOutOfBounds {
         pc,
         offset: isize::MAX,
@@ -716,11 +728,13 @@ fn checked_stack_offset(
         offset: target,
         width,
     })?;
-    let end = target.checked_add(width_isize).ok_or(BpfError::StackOutOfBounds {
-        pc,
-        offset: target,
-        width,
-    })?;
+    let end = target
+        .checked_add(width_isize)
+        .ok_or(BpfError::StackOutOfBounds {
+            pc,
+            offset: target,
+            width,
+        })?;
     if target < 0 || end > max_isize {
         return Err(BpfError::StackOutOfBounds {
             pc,
@@ -790,23 +804,37 @@ fn eval_abstract_alu(
         return Err(BpfError::DivByZero { pc });
     }
     match (op, dst_state, src_state) {
-        (AluOp::Mov, _, RegState::KnownScalar(v)) => {
-            Ok(RegState::KnownScalar(if is_64 { v } else { u64::from(v as u32) }))
-        }
+        (AluOp::Mov, _, RegState::KnownScalar(v)) => Ok(RegState::KnownScalar(if is_64 {
+            v
+        } else {
+            u64::from(v as u32)
+        })),
         (AluOp::Mov, _, RegState::StackPtr(off)) if is_64 => Ok(RegState::StackPtr(off)),
         (AluOp::Mov, _, RegState::UnknownScalar) => Ok(RegState::UnknownScalar),
         (AluOp::Mov, _, RegState::StackPtr(_)) => Ok(RegState::UnknownScalar),
         (AluOp::Xor, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
             let res = a ^ b;
-            Ok(RegState::KnownScalar(if is_64 { res } else { u64::from(res as u32) }))
+            Ok(RegState::KnownScalar(if is_64 {
+                res
+            } else {
+                u64::from(res as u32)
+            }))
         }
         (AluOp::Add, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
             let res = a.wrapping_add(b);
-            Ok(RegState::KnownScalar(if is_64 { res } else { u64::from(res as u32) }))
+            Ok(RegState::KnownScalar(if is_64 {
+                res
+            } else {
+                u64::from(res as u32)
+            }))
         }
         (AluOp::Sub, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
             let res = a.wrapping_sub(b);
-            Ok(RegState::KnownScalar(if is_64 { res } else { u64::from(res as u32) }))
+            Ok(RegState::KnownScalar(if is_64 {
+                res
+            } else {
+                u64::from(res as u32)
+            }))
         }
         _ => Ok(RegState::UnknownScalar),
     }
@@ -1003,19 +1031,29 @@ pub fn verify_program(insns: &[BpfInsn]) -> Result<VerifiedProgram<'_>, BpfError
 }
 
 /// Executes a single `ALU`/`ALU64` operation deterministically.
-fn exec_alu(pc: usize, is_64: bool, op: AluOp, dst_val: u64, src_val: u64) -> Result<u64, BpfError> {
+fn exec_alu(
+    pc: usize,
+    is_64: bool,
+    op: AluOp,
+    dst_val: u64,
+    src_val: u64,
+) -> Result<u64, BpfError> {
     if is_64 {
         let res = match op {
             AluOp::Add => dst_val.wrapping_add(src_val),
             AluOp::Sub => dst_val.wrapping_sub(src_val),
             AluOp::Mul => dst_val.wrapping_mul(src_val),
-            AluOp::Div => dst_val.checked_div(src_val).ok_or(BpfError::DivByZero { pc })?,
+            AluOp::Div => dst_val
+                .checked_div(src_val)
+                .ok_or(BpfError::DivByZero { pc })?,
             AluOp::Or => dst_val | src_val,
             AluOp::And => dst_val & src_val,
             AluOp::Lsh => dst_val.wrapping_shl((src_val & 63) as u32),
             AluOp::Rsh => dst_val.wrapping_shr((src_val & 63) as u32),
             AluOp::Neg => dst_val.wrapping_neg(),
-            AluOp::Mod => dst_val.checked_rem(src_val).ok_or(BpfError::DivByZero { pc })?,
+            AluOp::Mod => dst_val
+                .checked_rem(src_val)
+                .ok_or(BpfError::DivByZero { pc })?,
             AluOp::Xor => dst_val ^ src_val,
             AluOp::Mov => src_val,
             AluOp::Arsh => ((dst_val as i64).wrapping_shr((src_val & 63) as u32)) as u64,
@@ -1317,14 +1355,11 @@ impl BpfVm {
                 offset: isize::try_from(idx).unwrap_or(isize::MAX),
                 width,
             })?;
-            let slot = self
-                .stack
-                .get_mut(idx)
-                .ok_or(BpfError::StackOutOfBounds {
-                    pc,
-                    offset: isize::try_from(idx).unwrap_or(isize::MAX),
-                    width,
-                })?;
+            let slot = self.stack.get_mut(idx).ok_or(BpfError::StackOutOfBounds {
+                pc,
+                offset: isize::try_from(idx).unwrap_or(isize::MAX),
+                width,
+            })?;
             *slot = src;
             i = i.saturating_add(1);
         }

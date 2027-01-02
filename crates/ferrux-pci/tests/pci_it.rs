@@ -43,14 +43,7 @@ fn header_type0_roundtrip_and_type_rejection() {
         latency_timer: 0x00,
         header_type: 0x80, // Type 0 + multifunction bit
         bist: 0x00,
-        bars: [
-            0xFEBF_0000,
-            0x0000_C001,
-            0x8000_000C,
-            0x0000_0004,
-            0,
-            0,
-        ],
+        bars: [0xFEBF_0000, 0x0000_C001, 0x8000_000C, 0x0000_0004, 0, 0],
         cardbus_cis_ptr: 0,
         subsystem_vendor_id: 0x1AF4,
         subsystem_id: 0x1100,
@@ -73,9 +66,13 @@ fn header_type0_roundtrip_and_type_rejection() {
     }
 
     // Bounded slice decode accepts exact 64-byte header and rejects 63 bytes.
-    assert_eq!(cfg.get(..PCI_HEADER_SIZE).map(PciHeaderType0::decode_slice), Some(Ok(hdr)));
     assert_eq!(
-        cfg.get(..PCI_HEADER_SIZE.saturating_sub(1)).map(PciHeaderType0::decode_slice),
+        cfg.get(..PCI_HEADER_SIZE).map(PciHeaderType0::decode_slice),
+        Some(Ok(hdr))
+    );
+    assert_eq!(
+        cfg.get(..PCI_HEADER_SIZE.saturating_sub(1))
+            .map(PciHeaderType0::decode_slice),
         Some(Err(Errno::Einval))
     );
 
@@ -197,7 +194,10 @@ fn bar_sizing_and_alignment_validation() {
         prefetchable: false,
     };
     assert!(!misaligned.is_aligned(0x1_0000));
-    assert_eq!(validate_bar_alignment(misaligned, 0x1_0000), Err(Errno::Einval));
+    assert_eq!(
+        validate_bar_alignment(misaligned, 0x1_0000),
+        Err(Errno::Einval)
+    );
 
     // Non-power-of-two size rejected.
     assert_eq!(
@@ -262,8 +262,11 @@ fn capability_walk_cycle_and_truncation() {
     // 0x40 -> Vendor (0x09), next 0x50
     // 0x50 -> MSI-X (0x11), next 0x60
     // 0x60 -> PM (0x01), next 0x00
-    for &(off, id, next) in &[(0x40usize, 0x09u8, 0x50u8), (0x50, 0x11, 0x60), (0x60, 0x01, 0x00)]
-    {
+    for &(off, id, next) in &[
+        (0x40usize, 0x09u8, 0x50u8),
+        (0x50, 0x11, 0x60),
+        (0x60, 0x01, 0x00),
+    ] {
         if let Some(a) = cfg.get_mut(off) {
             *a = id;
         }
@@ -359,5 +362,9 @@ fn ext_capability_walk_and_cycle_detection() {
     assert!(cyclic_iter.cycle_detected());
 
     // Short slice yields empty iterator cleanly.
-    assert_eq!(ecam.get(..0x100).map(|s| iter_ext_capabilities(s, 8).count()), Some(0));
+    assert_eq!(
+        ecam.get(..0x100)
+            .map(|s| iter_ext_capabilities(s, 8).count()),
+        Some(0)
+    );
 }

@@ -172,7 +172,10 @@ impl WaitvTable {
                 continue;
             };
             live = live.saturating_add(1);
-            if g.seq == 0 || g.seq >= self.next_seq || g.key_count == 0 || g.key_count > FUTEX_WAITV_MAX
+            if g.seq == 0
+                || g.seq >= self.next_seq
+                || g.key_count == 0
+                || g.key_count > FUTEX_WAITV_MAX
             {
                 return Err(Errno::Einval);
             }

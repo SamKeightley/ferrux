@@ -732,12 +732,7 @@ impl CgroupTree {
     ///
     /// Atomically verifies `pids.max` and `memory.max` along the entire path from
     /// `target` up to root before mutating any state.
-    pub fn attach_proc(
-        &mut self,
-        target: CgroupId,
-        pid: Pid,
-        rss_bytes: u64,
-    ) -> Result<(), Errno> {
+    pub fn attach_proc(&mut self, target: CgroupId, pid: Pid, rss_bytes: u64) -> Result<(), Errno> {
         if self.nodes.get(target).is_none() {
             return Err(Errno::Enoent);
         }
@@ -986,10 +981,7 @@ impl CgroupTree {
             if let Some(node) = self.nodes.get_mut(*cid) {
                 let res = node.cpu.charge(now_us, delta_us);
                 match (outcome, res) {
-                    (
-                        CpuChargeOutcome::Allowed { .. },
-                        CpuChargeOutcome::Throttled { .. },
-                    ) => {
+                    (CpuChargeOutcome::Allowed { .. }, CpuChargeOutcome::Throttled { .. }) => {
                         outcome = res;
                     }
                     (
@@ -1312,7 +1304,11 @@ impl CgroupTree {
                 return Err(Errno::Erange);
             }
             steps = steps.saturating_add(1);
-            a = self.nodes.get(a).and_then(|n| n.parent).ok_or(Errno::Enoent)?;
+            a = self
+                .nodes
+                .get(a)
+                .and_then(|n| n.parent)
+                .ok_or(Errno::Enoent)?;
             depth_a = depth_a.saturating_sub(1);
         }
         steps = 0;
@@ -1321,7 +1317,11 @@ impl CgroupTree {
                 return Err(Errno::Erange);
             }
             steps = steps.saturating_add(1);
-            b = self.nodes.get(b).and_then(|n| n.parent).ok_or(Errno::Enoent)?;
+            b = self
+                .nodes
+                .get(b)
+                .and_then(|n| n.parent)
+                .ok_or(Errno::Enoent)?;
             depth_b = depth_b.saturating_sub(1);
         }
         steps = 0;
@@ -1330,8 +1330,16 @@ impl CgroupTree {
                 return Err(Errno::Erange);
             }
             steps = steps.saturating_add(1);
-            a = self.nodes.get(a).and_then(|n| n.parent).ok_or(Errno::Enoent)?;
-            b = self.nodes.get(b).and_then(|n| n.parent).ok_or(Errno::Enoent)?;
+            a = self
+                .nodes
+                .get(a)
+                .and_then(|n| n.parent)
+                .ok_or(Errno::Enoent)?;
+            b = self
+                .nodes
+                .get(b)
+                .and_then(|n| n.parent)
+                .ok_or(Errno::Enoent)?;
         }
         Ok(a)
     }

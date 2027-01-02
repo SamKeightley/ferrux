@@ -1,7 +1,7 @@
 use ferrux_abi::{OpenFlags, ProtFlags, SyscallReq, SyscallResp};
 use ferrux_elf::{
-    AT_BASE, AT_ENTRY, AT_NULL, AT_PAGESZ, AT_PHNUM, ELF_MAGIC, ELFCLASS64, ELFDATA2LSB,
-    EM_X86_64, ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD,
+    AT_BASE, AT_ENTRY, AT_NULL, AT_PAGESZ, AT_PHNUM, ELF_MAGIC, ELFCLASS64, ELFDATA2LSB, EM_X86_64,
+    ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD,
 };
 use ferrux_kernel::{
     CLONE_PARENT, CLONE_SETTLS, CloneFlags, DEFAULT_PIE_LOAD_BIAS, DEFAULT_USER_STACK_TOP,
@@ -31,7 +31,13 @@ fn write_bytes(buf: &mut [u8], off: usize, src: &[u8]) {
     }
 }
 
-fn build_elf64_image(e_type: u16, entry: u64, seg_vaddr: u64, seg_flags: u32, with_interp: bool) -> Vec<u8> {
+fn build_elf64_image(
+    e_type: u16,
+    entry: u64,
+    seg_vaddr: u64,
+    seg_flags: u32,
+    with_interp: bool,
+) -> Vec<u8> {
     let phnum: u16 = if with_interp { 2 } else { 1 };
     let e_phoff: usize = 64;
     let e_phentsize: usize = 56;
@@ -56,7 +62,11 @@ fn build_elf64_image(e_type: u16, entry: u64, seg_vaddr: u64, seg_flags: u32, wi
     let off = e_phoff;
     write_bytes(&mut buf, off, &PT_LOAD.to_le_bytes());
     write_bytes(&mut buf, off.saturating_add(4), &seg_flags.to_le_bytes());
-    write_bytes(&mut buf, off.saturating_add(8), &(code_offset as u64).to_le_bytes());
+    write_bytes(
+        &mut buf,
+        off.saturating_add(8),
+        &(code_offset as u64).to_le_bytes(),
+    );
     write_bytes(&mut buf, off.saturating_add(16), &seg_vaddr.to_le_bytes());
     write_bytes(&mut buf, off.saturating_add(24), &seg_vaddr.to_le_bytes());
     write_bytes(&mut buf, off.saturating_add(32), &16u64.to_le_bytes());
@@ -69,7 +79,11 @@ fn build_elf64_image(e_type: u16, entry: u64, seg_vaddr: u64, seg_flags: u32, wi
         let interp_len = u64::try_from(interp_bytes.len()).unwrap_or(0);
         write_bytes(&mut buf, off2, &PT_INTERP.to_le_bytes());
         write_bytes(&mut buf, off2.saturating_add(4), &PF_R.to_le_bytes());
-        write_bytes(&mut buf, off2.saturating_add(8), &(interp_offset as u64).to_le_bytes());
+        write_bytes(
+            &mut buf,
+            off2.saturating_add(8),
+            &(interp_offset as u64).to_le_bytes(),
+        );
         write_bytes(&mut buf, off2.saturating_add(32), &interp_len.to_le_bytes());
         write_bytes(&mut buf, off2.saturating_add(40), &interp_len.to_le_bytes());
         write_bytes(&mut buf, off2.saturating_add(48), &1u64.to_le_bytes());
@@ -122,7 +136,9 @@ fn fork_clones_metadata_fds_signals_and_vmas_without_pending_signals() {
         mask.insert(Signal::Sigusr1);
         let _ = k.signals.sigprocmask(parent, SigHow::Block, Some(mask))?;
         let ignore_usr2 = SigAction::new(SigDisposition::Ignore, SigSet::EMPTY, 0)?;
-        let _ = k.signals.sigaction(parent, Signal::Sigusr2, Some(ignore_usr2))?;
+        let _ = k
+            .signals
+            .sigaction(parent, Signal::Sigusr2, Some(ignore_usr2))?;
         assert!(k.sys_kill(parent, Signal::Sigusr1)?);
 
         // Fork child.
@@ -139,8 +155,16 @@ fn fork_clones_metadata_fds_signals_and_vmas_without_pending_signals() {
         // Child inherits FD descriptors including O_CLOEXEC and pipe ends.
         assert!(child_state.get_fd(reg_fd).is_some());
         assert!(child_state.get_fd(cloexec_fd).is_some_and(|d| d.cloexec));
-        assert!(child_state.get_fd(pipe_r).is_some_and(|d| d.is_pipe && d.pipe_readable));
-        assert!(child_state.get_fd(pipe_w).is_some_and(|d| d.is_pipe && d.pipe_writable));
+        assert!(
+            child_state
+                .get_fd(pipe_r)
+                .is_some_and(|d| d.is_pipe && d.pipe_readable)
+        );
+        assert!(
+            child_state
+                .get_fd(pipe_w)
+                .is_some_and(|d| d.is_pipe && d.pipe_writable)
+        );
 
         // Child inherits VMA descriptors with updated RX protection.
         let has_rx_vma = child_state
@@ -153,7 +177,10 @@ fn fork_clones_metadata_fds_signals_and_vmas_without_pending_signals() {
         // Signal mask & disposition inherited; pending signals NOT inherited.
         let child_sig = k.signals.get(child).ok_or(Errno::Esrch)?;
         assert_eq!(child_sig.blocked, mask);
-        assert_eq!(child_sig.actions.get(Signal::Sigusr2).disposition, SigDisposition::Ignore);
+        assert_eq!(
+            child_sig.actions.get(Signal::Sigusr2).disposition,
+            SigDisposition::Ignore
+        );
         assert!(child_sig.pending.is_empty());
 
         k.verify_all_invariants()
@@ -171,7 +198,10 @@ fn clone_validates_flags_stack_alignment_and_parent_tls() {
 
         // Unaligned or zero child_stack must fail with EINVAL without spawning a task.
         let tasks_before = k.sched.task_count();
-        assert_eq!(k.sys_clone(CloneFlags::FORK, Some(VirtAddr(0)), None), Err(Errno::Einval));
+        assert_eq!(
+            k.sys_clone(CloneFlags::FORK, Some(VirtAddr(0)), None),
+            Err(Errno::Einval)
+        );
         assert_eq!(
             k.sys_clone(CloneFlags::FORK, Some(VirtAddr(0x1005)), None),
             Err(Errno::Einval)
@@ -244,15 +274,24 @@ fn execve_loads_static_et_exec_and_et_dyn_and_closes_cloexec() {
         // Signal mask preserved; catchable handler reset to default.
         let sig = k.signals.get(pid).ok_or(Errno::Esrch)?;
         assert_eq!(sig.blocked, mask);
-        assert_eq!(sig.actions.get(Signal::Sigusr2).disposition, SigDisposition::Default);
+        assert_eq!(
+            sig.actions.get(Signal::Sigusr2).disposition,
+            SigDisposition::Default
+        );
 
         // Exec again with a position-independent ET_DYN binary.
         let elf_pie = build_elf64_image(ET_DYN, 0x1000, 0x1000, PF_R | PF_X, false);
         let pie_state = k.sys_execve(b"/bin/pie", &elf_pie, &[b"/bin/pie"], &[])?;
         assert_eq!(pie_state.elf_type, ET_DYN);
         assert_eq!(pie_state.load_bias, DEFAULT_PIE_LOAD_BIAS);
-        assert_eq!(pie_state.entry, VirtAddr(DEFAULT_PIE_LOAD_BIAS.saturating_add(0x1000)));
-        assert_eq!(pie_state.auxv.get(AT_ENTRY), Some(DEFAULT_PIE_LOAD_BIAS.saturating_add(0x1000)));
+        assert_eq!(
+            pie_state.entry,
+            VirtAddr(DEFAULT_PIE_LOAD_BIAS.saturating_add(0x1000))
+        );
+        assert_eq!(
+            pie_state.auxv.get(AT_ENTRY),
+            Some(DEFAULT_PIE_LOAD_BIAS.saturating_add(0x1000))
+        );
 
         k.verify_all_invariants()
     });
@@ -270,17 +309,27 @@ fn execve_rejects_malformed_wx_and_pt_interp_without_mutating_caller() {
         let digest_before = k.state_digest();
 
         // Malformed magic.
-        assert_eq!(k.sys_execve(b"/bin/bad", b"not-an-elf", &[], &[]), Err(Errno::Enoexec));
+        assert_eq!(
+            k.sys_execve(b"/bin/bad", b"not-an-elf", &[], &[]),
+            Err(Errno::Enoexec)
+        );
         assert_eq!(k.state_digest(), digest_before);
 
         // W^X segment violation.
-        let wx_elf = build_elf64_image(ET_EXEC, 0x0040_1000, 0x0040_1000, PF_R | PF_W | PF_X, false);
-        assert_eq!(k.sys_execve(b"/bin/wx", &wx_elf, &[], &[]), Err(Errno::Enoexec));
+        let wx_elf =
+            build_elf64_image(ET_EXEC, 0x0040_1000, 0x0040_1000, PF_R | PF_W | PF_X, false);
+        assert_eq!(
+            k.sys_execve(b"/bin/wx", &wx_elf, &[], &[]),
+            Err(Errno::Enoexec)
+        );
         assert_eq!(k.state_digest(), digest_before);
 
         // PT_INTERP dynamic executable rejected explicitly.
         let dyn_elf = build_elf64_image(ET_DYN, 0x1000, 0x1000, PF_R | PF_X, true);
-        assert_eq!(k.sys_execve(b"/bin/dyn", &dyn_elf, &[], &[]), Err(Errno::Enoexec));
+        assert_eq!(
+            k.sys_execve(b"/bin/dyn", &dyn_elf, &[], &[]),
+            Err(Errno::Enoexec)
+        );
         assert_eq!(k.state_digest(), digest_before);
 
         assert_eq!(

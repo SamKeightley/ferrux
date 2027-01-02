@@ -134,7 +134,10 @@ fn run_arena_workload(arena: &mut PipeArena<8>) -> Vec<u64> {
         assert!(created.is_ok());
         if let Ok(id) = created {
             let mut payload = [0u8; 64];
-            let _ = fill_stream(&mut payload, u64::try_from(slot).unwrap_or(0).wrapping_add(5000));
+            let _ = fill_stream(
+                &mut payload,
+                u64::try_from(slot).unwrap_or(0).wrapping_add(5000),
+            );
             assert_eq!(arena.write(id, &payload), Ok(64));
             fresh.push(id);
         }
@@ -169,10 +172,7 @@ fn repeated_ring_wrap_around_cycles_preserve_fifo_integrity() {
     let mut total_read: u64 = 0;
 
     for cycle in 0..64usize {
-        let w_len = write_sizes
-            .get(cycle & 7)
-            .copied()
-            .unwrap_or(37);
+        let w_len = write_sizes.get(cycle & 7).copied().unwrap_or(37);
         let r_len = read_sizes
             .get((cycle.wrapping_mul(3)) & 7)
             .copied()
@@ -304,7 +304,9 @@ fn interleaved_partial_writes_and_reads_match_stream_model() {
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         let do_write = ((state >> 32) & 1) == 0;
-        let req = usize::try_from(((state >> 33) & 0x12F).saturating_add(1)).unwrap_or(1).min(320);
+        let req = usize::try_from(((state >> 33) & 0x12F).saturating_add(1))
+            .unwrap_or(1)
+            .min(320);
 
         if do_write {
             let expected_avail = PIPE_BUF_SIZE.saturating_sub(expected_len);
@@ -565,9 +567,12 @@ fn arena_exhaustion_enomem_and_slot_reuse_determinism() {
     for &old in [removed_2, removed_5].iter().flatten() {
         assert!(arena.get(old).is_none());
         assert_eq!(arena.write(old, b"stale"), Err(Errno::Ebadf));
-        assert!(recycled
-            .iter()
-            .any(|new_id| new_id.index() == old.index() && new_id.generation() != old.generation()));
+        assert!(
+            recycled
+                .iter()
+                .any(|new_id| new_id.index() == old.index()
+                    && new_id.generation() != old.generation())
+        );
     }
     assert_eq!(arena.verify_invariants(), Ok(()));
 }

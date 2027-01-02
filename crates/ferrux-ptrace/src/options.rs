@@ -71,7 +71,11 @@ impl<const MAX_PROCS: usize, const MEM_BYTES: usize> PtraceTable<MAX_PROCS, MEM_
     /// Returns `true` if `pid` was attached via `PTRACE_SEIZE`.
     pub fn is_seized(&self, pid: Pid) -> Result<bool, Errno> {
         let idx = self.find_slot_index(pid).ok_or(Errno::Esrch)?;
-        let slot = self.slots.get(idx).and_then(Option::as_ref).ok_or(Errno::Esrch)?;
+        let slot = self
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .ok_or(Errno::Esrch)?;
         Ok(slot.seized)
     }
 
@@ -80,7 +84,11 @@ impl<const MAX_PROCS: usize, const MEM_BYTES: usize> PtraceTable<MAX_PROCS, MEM_
     pub fn interrupt(&mut self, tracer: Pid, target: Pid) -> Result<(), Errno> {
         let _ = self.find_slot_index(tracer).ok_or(Errno::Esrch)?;
         let idx = self.find_slot_index(target).ok_or(Errno::Esrch)?;
-        let slot = self.slots.get_mut(idx).and_then(Option::as_mut).ok_or(Errno::Esrch)?;
+        let slot = self
+            .slots
+            .get_mut(idx)
+            .and_then(Option::as_mut)
+            .ok_or(Errno::Esrch)?;
         if slot.tracer != Some(tracer) {
             return Err(Errno::Eperm);
         }
@@ -99,7 +107,11 @@ impl<const MAX_PROCS: usize, const MEM_BYTES: usize> PtraceTable<MAX_PROCS, MEM_
     /// Atomically reads and clears the pending injected signal for `pid`.
     pub fn take_pending_signal(&mut self, pid: Pid) -> Result<u32, Errno> {
         let idx = self.find_slot_index(pid).ok_or(Errno::Esrch)?;
-        let slot = self.slots.get_mut(idx).and_then(Option::as_mut).ok_or(Errno::Esrch)?;
+        let slot = self
+            .slots
+            .get_mut(idx)
+            .and_then(Option::as_mut)
+            .ok_or(Errno::Esrch)?;
         let sig = slot.pending_signal;
         slot.pending_signal = 0;
         Ok(sig)

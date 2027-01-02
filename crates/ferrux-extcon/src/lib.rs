@@ -211,9 +211,7 @@ impl<const MAX_PROPS: usize, const MAX_EVENTS: usize> ExtconRegistry<MAX_PROPS, 
     /// Returns whether `cable` is currently attached.
     #[must_use]
     pub fn is_connected(&self, cable: ExtconCable) -> bool {
-        self.states
-            .get(cable.index())
-            .is_some_and(|s| s.connected)
+        self.states.get(cable.index()).is_some_and(|s| s.connected)
     }
 
     /// Number of queued transition events currently retained in the ring.
@@ -334,7 +332,11 @@ impl<const MAX_PROPS: usize, const MAX_EVENTS: usize> ExtconRegistry<MAX_PROPS, 
     pub fn get_property(&self, cable: ExtconCable, key: &[u8]) -> Option<ExtconPropValue> {
         let state = self.states.get(cable.index())?;
         let idx = state.find_prop(key)?;
-        state.props.get(idx).and_then(Option::as_ref).map(|p| p.value)
+        state
+            .props
+            .get(idx)
+            .and_then(Option::as_ref)
+            .map(|p| p.value)
     }
 
     /// Computes a deterministic 64-bit FNV-1a digest over all cable states,

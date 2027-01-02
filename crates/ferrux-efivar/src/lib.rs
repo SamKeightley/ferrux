@@ -243,11 +243,7 @@ impl<const N: usize, const MAX_BYTES: usize> EfivarStore<N, MAX_BYTES> {
     }
 
     /// Reads a variable's attributes and payload bytes.
-    pub fn get(
-        &self,
-        vendor_guid: [u8; 16],
-        name: &str,
-    ) -> Result<(VarAttrs, &[u8]), EfivarError> {
+    pub fn get(&self, vendor_guid: [u8; 16], name: &str) -> Result<(VarAttrs, &[u8]), EfivarError> {
         let name_bytes = validate_name(name)?;
         let idx = self
             .find_slot_index(&vendor_guid, name_bytes)

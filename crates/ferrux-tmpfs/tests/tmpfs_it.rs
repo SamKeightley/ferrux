@@ -18,7 +18,9 @@ fn nested_paths_mkdir_create_stat_and_dot_segments() {
 
     fs.set_tick(LogicalTick(25));
     let hosts_ino = fs.create("/etc/net/hosts", 0o644).expect("create hosts");
-    let st = fs.stat("/etc/net/../net/./hosts").expect("stat via dot segments");
+    let st = fs
+        .stat("/etc/net/../net/./hosts")
+        .expect("stat via dot segments");
     assert_eq!(st.ino, hosts_ino);
     assert_eq!(st.kind, FileKind::Regular);
     assert_eq!(st.mode, 0o644);
@@ -26,7 +28,10 @@ fn nested_paths_mkdir_create_stat_and_dot_segments() {
     assert_eq!(st.size, 0);
     assert_eq!(st.mtime, LogicalTick(25));
 
-    assert_eq!(fs.mkdir("/etc/net/hosts/sub", 0o755), Err(TmpfsError::Enotdir));
+    assert_eq!(
+        fs.mkdir("/etc/net/hosts/sub", 0o755),
+        Err(TmpfsError::Enotdir)
+    );
     assert_eq!(fs.create("/missing/file", 0o644), Err(TmpfsError::Enoent));
     assert_eq!(fs.mkdir("/etc", 0o755), Err(TmpfsError::Eexist));
 }
@@ -118,18 +123,29 @@ fn symlink_resolution_absolute_relative_readlink_and_eloop() {
     let mut fs: Tmpfs = Tmpfs::new().expect("new tmpfs");
     fs.mkdir("/sub", 0o755).expect("mkdir /sub");
     fs.create("/sub/target", 0o644).expect("create target");
-    fs.write("/sub/target", 0, b"payload").expect("write target");
+    fs.write("/sub/target", 0, b"payload")
+        .expect("write target");
 
     fs.symlink("/sub/target", "/abs_link").expect("abs symlink");
     fs.symlink("target", "/sub/rel_link").expect("rel symlink");
-    fs.symlink("/abs_link", "/chain_link").expect("chain symlink");
+    fs.symlink("/abs_link", "/chain_link")
+        .expect("chain symlink");
 
-    assert_eq!(fs.readlink("/abs_link").expect("readlink abs"), "/sub/target");
-    assert_eq!(fs.readlink("/sub/rel_link").expect("readlink rel"), "target");
+    assert_eq!(
+        fs.readlink("/abs_link").expect("readlink abs"),
+        "/sub/target"
+    );
+    assert_eq!(
+        fs.readlink("/sub/rel_link").expect("readlink rel"),
+        "target"
+    );
     assert_eq!(fs.readlink("/sub/target"), Err(TmpfsError::Einval));
 
     // lstat sees Symlink; stat follows to Regular.
-    assert_eq!(fs.lstat("/abs_link").expect("lstat").kind, FileKind::Symlink);
+    assert_eq!(
+        fs.lstat("/abs_link").expect("lstat").kind,
+        FileKind::Symlink
+    );
     assert_eq!(fs.stat("/abs_link").expect("stat").kind, FileKind::Regular);
 
     let mut buf = [0u8; 7];
@@ -142,7 +158,10 @@ fn symlink_resolution_absolute_relative_readlink_and_eloop() {
     fs.symlink("/loop_a", "/loop_b").expect("symlink b->a");
     fs.symlink("/loop_b", "/loop_a").expect("symlink a->b");
     assert_eq!(fs.stat("/loop_a"), Err(TmpfsError::Eloop));
-    assert_eq!(fs.lstat("/loop_a").expect("lstat loop").kind, FileKind::Symlink);
+    assert_eq!(
+        fs.lstat("/loop_a").expect("lstat loop").kind,
+        FileKind::Symlink
+    );
 }
 
 #[test]
@@ -208,9 +227,13 @@ fn rmdir_enotempty_and_atomic_overwrite_rename() {
 
     // Overwriting an empty directory with another empty directory succeeds.
     fs.mkdir("/empty_dst", 0o755).expect("mkdir empty_dst");
-    fs.rename("/d1", "/empty_dst").expect("dir overwrite rename");
+    fs.rename("/d1", "/empty_dst")
+        .expect("dir overwrite rename");
     assert_eq!(fs.stat("/d1"), Err(TmpfsError::Enoent));
-    assert_eq!(fs.stat("/empty_dst").expect("stat empty_dst").kind, FileKind::Directory);
+    assert_eq!(
+        fs.stat("/empty_dst").expect("stat empty_dst").kind,
+        FileKind::Directory
+    );
 
     // Cleaning up allows rmdir.
     fs.unlink("/d2/new").expect("unlink");

@@ -37,8 +37,14 @@ fn write_read_list_and_erase() {
 #[test]
 fn ring_eviction_removes_oldest_first() {
     let mut store: Pstore<3, 32> = Pstore::new();
-    assert_eq!(store.write(RecordKind::Console, 10, b"one"), Ok(RecordId(1)));
-    assert_eq!(store.write(RecordKind::Console, 20, b"two"), Ok(RecordId(2)));
+    assert_eq!(
+        store.write(RecordKind::Console, 10, b"one"),
+        Ok(RecordId(1))
+    );
+    assert_eq!(
+        store.write(RecordKind::Console, 20, b"two"),
+        Ok(RecordId(2))
+    );
     assert_eq!(
         store.write(RecordKind::Console, 30, b"three"),
         Ok(RecordId(3))

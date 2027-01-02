@@ -4,13 +4,11 @@ use ferrux_efivar::{
 };
 
 const EFI_GLOBAL_GUID: [u8; 16] = [
-    0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11, 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b,
-    0x8c,
+    0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11, 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c,
 ];
 
 const VENDOR_GUID: [u8; 16] = [
-    0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0,
-    0x01,
+    0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0x01,
 ];
 
 #[test]
@@ -20,16 +18,28 @@ fn crud_and_list_keys() {
         return;
     };
 
-    assert_eq!(store.get(EFI_GLOBAL_GUID, "BootOrder"), Err(EfivarError::Enoent));
-    assert_eq!(store.set(EFI_GLOBAL_GUID, "BootOrder", rt_nv, &[1, 0, 2, 0]), Ok(()));
+    assert_eq!(
+        store.get(EFI_GLOBAL_GUID, "BootOrder"),
+        Err(EfivarError::Enoent)
+    );
+    assert_eq!(
+        store.set(EFI_GLOBAL_GUID, "BootOrder", rt_nv, &[1, 0, 2, 0]),
+        Ok(())
+    );
     assert_eq!(store.set(VENDOR_GUID, "Custom", rt_nv, b"hello"), Ok(()));
 
-    assert_eq!(store.get(EFI_GLOBAL_GUID, "BootOrder"), Ok((rt_nv, &[1, 0, 2, 0][..])));
+    assert_eq!(
+        store.get(EFI_GLOBAL_GUID, "BootOrder"),
+        Ok((rt_nv, &[1, 0, 2, 0][..]))
+    );
     assert_eq!(store.total_bytes(), 9);
 
     // Replace existing payload.
     assert_eq!(store.set(VENDOR_GUID, "Custom", rt_nv, b"world!"), Ok(()));
-    assert_eq!(store.get(VENDOR_GUID, "Custom"), Ok((rt_nv, &b"world!"[..])));
+    assert_eq!(
+        store.get(VENDOR_GUID, "Custom"),
+        Ok((rt_nv, &b"world!"[..]))
+    );
     assert_eq!(store.total_bytes(), 10);
 
     // List keys in canonical slot order.
@@ -44,8 +54,14 @@ fn crud_and_list_keys() {
 
     // Explicit delete.
     assert_eq!(store.delete(EFI_GLOBAL_GUID, "BootOrder"), Ok(()));
-    assert_eq!(store.get(EFI_GLOBAL_GUID, "BootOrder"), Err(EfivarError::Enoent));
-    assert_eq!(store.delete(EFI_GLOBAL_GUID, "BootOrder"), Err(EfivarError::Enoent));
+    assert_eq!(
+        store.get(EFI_GLOBAL_GUID, "BootOrder"),
+        Err(EfivarError::Enoent)
+    );
+    assert_eq!(
+        store.delete(EFI_GLOBAL_GUID, "BootOrder"),
+        Err(EfivarError::Enoent)
+    );
     assert_eq!(store.total_bytes(), 6);
 }
 
@@ -86,14 +102,23 @@ fn runtime_access_enforcement_and_capacity_limits() {
 
     // Unknown attribute bit and empty name rejected.
     assert_eq!(VarAttrs::from_raw(0x8000_0000), Err(EfivarError::Einval));
-    assert_eq!(store.set(VENDOR_GUID, "", rt, b"x"), Err(EfivarError::Einval));
+    assert_eq!(
+        store.set(VENDOR_GUID, "", rt, b"x"),
+        Err(EfivarError::Einval)
+    );
 
     // Create boot-only and runtime variables.
-    assert_eq!(store.set(VENDOR_GUID, "BootSecret", boot_only, b"123456"), Ok(()));
+    assert_eq!(
+        store.set(VENDOR_GUID, "BootSecret", boot_only, b"123456"),
+        Ok(())
+    );
     assert_eq!(store.set(VENDOR_GUID, "RtVar", rt, b"abcd"), Ok(()));
 
     // Slot capacity enforced.
-    assert_eq!(store.set(VENDOR_GUID, "Third", rt, b"x"), Err(EfivarError::Enospc));
+    assert_eq!(
+        store.set(VENDOR_GUID, "Third", rt, b"x"),
+        Err(EfivarError::Enospc)
+    );
 
     // Byte quota enforced on replace (10 used, replacing 4 with 11 => 17 > 16).
     assert_eq!(
@@ -104,12 +129,18 @@ fn runtime_access_enforcement_and_capacity_limits() {
 
     // After ExitBootServices, boot-only variable access returns EACCES.
     store.set_boot_services_exited(true);
-    assert_eq!(store.get(VENDOR_GUID, "BootSecret"), Err(EfivarError::Eacces));
+    assert_eq!(
+        store.get(VENDOR_GUID, "BootSecret"),
+        Err(EfivarError::Eacces)
+    );
     assert_eq!(
         store.set(VENDOR_GUID, "BootSecret", boot_only, b"new"),
         Err(EfivarError::Eacces)
     );
-    assert_eq!(store.delete(VENDOR_GUID, "BootSecret"), Err(EfivarError::Eacces));
+    assert_eq!(
+        store.delete(VENDOR_GUID, "BootSecret"),
+        Err(EfivarError::Eacces)
+    );
     assert_eq!(store.get(VENDOR_GUID, "RtVar"), Ok((rt, &b"abcd"[..])));
 }
 

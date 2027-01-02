@@ -271,10 +271,7 @@ impl ProcessRlimits {
         new_limit: Rlimit,
         has_cap_sys_resource: bool,
     ) -> Result<(), Errno> {
-        let slot = self
-            .limits
-            .get_mut(resource.index())
-            .ok_or(Errno::Einval)?;
+        let slot = self.limits.get_mut(resource.index()).ok_or(Errno::Einval)?;
         let validated = slot.validate_update(new_limit, has_cap_sys_resource)?;
         *slot = validated;
         Ok(())
@@ -289,10 +286,7 @@ impl ProcessRlimits {
         new_limit: Option<Rlimit>,
         has_cap_sys_resource: bool,
     ) -> Result<Rlimit, Errno> {
-        let slot = self
-            .limits
-            .get_mut(resource.index())
-            .ok_or(Errno::Einval)?;
+        let slot = self.limits.get_mut(resource.index()).ok_or(Errno::Einval)?;
         let old = *slot;
         if let Some(requested) = new_limit {
             let validated = old.validate_update(requested, has_cap_sys_resource)?;
@@ -433,9 +427,7 @@ impl<const MAX_PROCS: usize> RlimitTable<MAX_PROCS> {
             .get_mut(idx)
             .and_then(Option::as_mut)
             .ok_or(Errno::Esrch)?;
-        entry
-            .limits
-            .set(resource, new_limit, has_cap_sys_resource)
+        entry.limits.set(resource, new_limit, has_cap_sys_resource)
     }
 
     /// Linux `prlimit64` atomic get+set for `target_pid`.

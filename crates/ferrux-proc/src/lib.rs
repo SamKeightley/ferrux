@@ -141,23 +141,15 @@ impl<const N: usize> ProcTable<N> {
     /// Looks up a process by [`Pid`].
     #[must_use]
     pub fn get(&self, pid: Pid) -> Option<&ProcMeta> {
-        self.procs.iter().find_map(|(_, meta)| {
-            if meta.pid == pid {
-                Some(meta)
-            } else {
-                None
-            }
-        })
+        self.procs
+            .iter()
+            .find_map(|(_, meta)| if meta.pid == pid { Some(meta) } else { None })
     }
 
     fn find_id(&self, pid: Pid) -> Option<GenId<ProcMeta>> {
-        self.procs.iter().find_map(|(id, meta)| {
-            if meta.pid == pid {
-                Some(id)
-            } else {
-                None
-            }
-        })
+        self.procs
+            .iter()
+            .find_map(|(id, meta)| if meta.pid == pid { Some(id) } else { None })
     }
 
     /// Registers a root process (such as PID 1) with `ppid = Pid(0)`,
@@ -380,9 +372,15 @@ mod tests {
     #[test]
     fn cwd_validation_and_duplicate_pid_rejection() -> Result<(), Errno> {
         let mut table: ProcTable = ProcTable::new();
-        assert_eq!(table.register_root(Pid(0), Uid(0), Gid(0)), Err(Errno::Einval));
+        assert_eq!(
+            table.register_root(Pid(0), Uid(0), Gid(0)),
+            Err(Errno::Einval)
+        );
         let _ = table.register_root(Pid(1), Uid(1000), Gid(1000))?;
-        assert_eq!(table.register_root(Pid(1), Uid(0), Gid(0)), Err(Errno::Eexist));
+        assert_eq!(
+            table.register_root(Pid(1), Uid(0), Gid(0)),
+            Err(Errno::Eexist)
+        );
         assert_eq!(table.spawn_child(Pid(1), Pid(1)), Err(Errno::Eexist));
         assert_eq!(table.spawn_child(Pid(42), Pid(2)), Err(Errno::Esrch));
 

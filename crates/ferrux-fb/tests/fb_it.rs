@@ -14,7 +14,9 @@ fn format_encode_decode_roundtrip() {
         PixelFormat::Bgrx8888,
     ] {
         let encoded = fmt.encode(color);
-        let decoded = fmt.decode(encoded.get(..fmt.bytes_per_pixel()).unwrap()).unwrap();
+        let decoded = fmt
+            .decode(encoded.get(..fmt.bytes_per_pixel()).unwrap())
+            .unwrap();
         assert_eq!(decoded, color);
     }
 
@@ -33,21 +35,30 @@ fn format_encode_decode_roundtrip() {
             .unwrap(),
         white
     );
-    assert_eq!(
-        PixelFormat::Rgb565.decode(&[0xFF]),
-        Err(Errno::Einval)
-    );
+    assert_eq!(PixelFormat::Rgb565.decode(&[0xFF]), Err(Errno::Einval));
 }
 
 #[test]
 fn stride_validation_and_overflow_rejection() {
     // Zero width or height -> EINVAL.
-    assert_eq!(FbInfo::new(0, 10, 40, PixelFormat::Xrgb8888), Err(Errno::Einval));
-    assert_eq!(FbInfo::new(10, 0, 40, PixelFormat::Xrgb8888), Err(Errno::Einval));
+    assert_eq!(
+        FbInfo::new(0, 10, 40, PixelFormat::Xrgb8888),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        FbInfo::new(10, 0, 40, PixelFormat::Xrgb8888),
+        Err(Errno::Einval)
+    );
 
     // Stride smaller than width * bpp -> EINVAL.
-    assert_eq!(FbInfo::new(10, 10, 39, PixelFormat::Xrgb8888), Err(Errno::Einval));
-    assert_eq!(FbInfo::new(10, 10, 29, PixelFormat::Rgb888), Err(Errno::Einval));
+    assert_eq!(
+        FbInfo::new(10, 10, 39, PixelFormat::Xrgb8888),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        FbInfo::new(10, 10, 29, PixelFormat::Rgb888),
+        Err(Errno::Einval)
+    );
 
     // Total size overflow -> EOVERFLOW.
     assert_eq!(
@@ -59,9 +70,15 @@ fn stride_validation_and_overflow_rejection() {
     let info = FbInfo::new(4, 4, 20, PixelFormat::Xrgb8888).unwrap();
     assert_eq!(info.total_bytes(), Ok(80));
     let mut short = [0u8; 79];
-    assert_eq!(put_pixel(&info, &mut short, 0, 0, Rgb::new(1, 2, 3)), Err(Errno::Einval));
+    assert_eq!(
+        put_pixel(&info, &mut short, 0, 0, Rgb::new(1, 2, 3)),
+        Err(Errno::Einval)
+    );
     assert_eq!(get_pixel(&info, &short, 0, 0), Err(Errno::Einval));
-    assert_eq!(clear(&info, &mut short, Rgb::new(0, 0, 0)), Err(Errno::Einval));
+    assert_eq!(
+        clear(&info, &mut short, Rgb::new(0, 0, 0)),
+        Err(Errno::Einval)
+    );
     assert_eq!(hash_state(&info, &short), Err(Errno::Einval));
 }
 
@@ -79,7 +96,10 @@ fn put_get_clipped_fill_rect_and_hash_state() {
     assert_eq!(hash_state(&info, &buf1), hash_state(&info, &buf2));
 
     // Out-of-bounds put/get -> EINVAL.
-    assert_eq!(put_pixel(&info, &mut buf1, 4, 0, Rgb::new(255, 0, 0)), Err(Errno::Einval));
+    assert_eq!(
+        put_pixel(&info, &mut buf1, 4, 0, Rgb::new(255, 0, 0)),
+        Err(Errno::Einval)
+    );
     assert_eq!(get_pixel(&info, &buf1, 0, 3), Err(Errno::Einval));
 
     // Clipped fill_rect starting at (2, 1) with size (10, 10) clips to 2x2 = 4 pixels.

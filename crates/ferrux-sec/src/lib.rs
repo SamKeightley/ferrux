@@ -497,7 +497,7 @@ impl SeccompData {
             16..=60 => {
                 let rel = offset.wrapping_sub(16);
                 let arg_idx = (rel / 8) as usize;
-                let high = (rel % 8) != 0;
+                let high = !rel.is_multiple_of(8);
                 let arg = self.args.get(arg_idx).copied().ok_or(Errno::Einval)?;
                 if high {
                     Ok((arg >> 32) as u32)
@@ -998,14 +998,40 @@ impl<const MAX_FILTERS: usize, const MAX_INSNS: usize> SeccompState<MAX_FILTERS,
 /// Minimal Linux Security Module (LSM) hook invocation descriptor.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum LsmHook {
-    TaskAlloc { pid: Pid },
-    TaskExec { pid: Pid, uid: Uid, no_new_privs: bool },
-    FileOpen { pid: Pid, inode: u64, write: bool, exec: bool },
-    SocketCreate { pid: Pid, family: u32, sock_type: u32 },
-    CapCheck { pid: Pid, cap: Cap },
-    Syscall { pid: Pid, nr: u32 },
-    PtraceAccess { tracer: Pid, target: Pid },
-    BpfLoad { pid: Pid },
+    TaskAlloc {
+        pid: Pid,
+    },
+    TaskExec {
+        pid: Pid,
+        uid: Uid,
+        no_new_privs: bool,
+    },
+    FileOpen {
+        pid: Pid,
+        inode: u64,
+        write: bool,
+        exec: bool,
+    },
+    SocketCreate {
+        pid: Pid,
+        family: u32,
+        sock_type: u32,
+    },
+    CapCheck {
+        pid: Pid,
+        cap: Cap,
+    },
+    Syscall {
+        pid: Pid,
+        nr: u32,
+    },
+    PtraceAccess {
+        tracer: Pid,
+        target: Pid,
+    },
+    BpfLoad {
+        pid: Pid,
+    },
 }
 
 /// Authorization decision returned by an [`LsmPolicy`].

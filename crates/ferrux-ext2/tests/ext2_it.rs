@@ -140,7 +140,14 @@ fn build_synthetic_1k_image() -> Result<Vec<u8>, Ext2Error> {
     write_dir_entry(dir_block, 24, 0, 16, EXT2_FT_REG_FILE, b"gone")?;
     write_dir_entry(dir_block, 40, 11, 20, EXT2_FT_REG_FILE, b"hello.txt")?;
     let last_rec_len = block_size.saturating_sub(60) as u16;
-    write_dir_entry(dir_block, 60, 12, last_rec_len, EXT2_FT_REG_FILE, b"sparse.bin")?;
+    write_dir_entry(
+        dir_block,
+        60,
+        12,
+        last_rec_len,
+        EXT2_FT_REG_FILE,
+        b"sparse.bin",
+    )?;
 
     // Inode 11 (`hello.txt`) -> index 10
     let hello_off = inode_table_base.saturating_add(10usize.saturating_mul(256));
@@ -173,7 +180,11 @@ fn build_synthetic_1k_image() -> Result<Vec<u8>, Ext2Error> {
     put_u16(hello, 122, 2)?; // gid_hi
 
     // Populate data & pointer blocks for `hello.txt`
-    put_bytes(&mut img, 10usize.saturating_mul(block_size), b"hello ferrux")?;
+    put_bytes(
+        &mut img,
+        10usize.saturating_mul(block_size),
+        b"hello ferrux",
+    )?;
     put_bytes(&mut img, 21usize.saturating_mul(block_size), b"direct-11")?;
     put_u32(&mut img, 22usize.saturating_mul(block_size), 23)?; // ind[0] -> 23
     put_bytes(&mut img, 23usize.saturating_mul(block_size), b"indirect-0")?;
@@ -314,10 +325,7 @@ fn inode_parsing_and_block_resolution_all_levels() -> Result<(), Ext2Error> {
     // Singly indirect (ppb = 256)
     let ind_start = EXT2_NDIR_BLOCKS as u32;
     assert_eq!(fs.resolve_block(&hello, ind_start)?, Some(23));
-    assert_eq!(
-        fs.resolve_block(&hello, ind_start.saturating_add(1))?,
-        None
-    );
+    assert_eq!(fs.resolve_block(&hello, ind_start.saturating_add(1))?, None);
 
     // Doubly indirect
     let dind_start = ind_start.saturating_add(256);
@@ -362,10 +370,7 @@ fn directory_iteration_lookup_and_file_read() -> Result<(), Ext2Error> {
     assert_eq!(entries.len(), 4);
     assert_eq!(entries.first().and_then(|e| e.name_str()), Some("."));
     assert_eq!(entries.get(1).and_then(|e| e.name_str()), Some(".."));
-    assert_eq!(
-        entries.get(2).and_then(|e| e.name_str()),
-        Some("hello.txt")
-    );
+    assert_eq!(entries.get(2).and_then(|e| e.name_str()), Some("hello.txt"));
     assert_eq!(entries.get(2).map(|e| e.inode), Some(11));
     assert_eq!(
         entries.get(2).map(|e| e.file_type),

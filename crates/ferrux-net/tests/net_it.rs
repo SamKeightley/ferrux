@@ -16,7 +16,10 @@ fn socket_state_shutdown_transitions_are_monotonic() -> Result<(), Errno> {
     let mut arena = SocketArena::new();
     let (a, b) = arena.socketpair(SocketType::Stream)?;
 
-    assert_eq!(arena.get(a).map(Socket::state), Some(SocketState::Connected));
+    assert_eq!(
+        arena.get(a).map(Socket::state),
+        Some(SocketState::Connected)
+    );
     assert!(SocketState::Connected.allows_read());
     assert!(SocketState::Connected.allows_write());
     assert!(!SocketState::Connected.is_closed());

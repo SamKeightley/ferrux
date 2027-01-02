@@ -134,8 +134,9 @@ impl SocketState {
             (Self::Connected, ShutdownHow::Write) => Self::ShutdownWrite,
             (Self::ShutdownRead, ShutdownHow::Read) => Self::ShutdownRead,
             (Self::ShutdownWrite, ShutdownHow::Write) => Self::ShutdownWrite,
-            (Self::ShutdownRead, ShutdownHow::Write)
-            | (Self::ShutdownWrite, ShutdownHow::Read) => Self::ShutdownBoth,
+            (Self::ShutdownRead, ShutdownHow::Write) | (Self::ShutdownWrite, ShutdownHow::Read) => {
+                Self::ShutdownBoth
+            }
         }
     }
 }

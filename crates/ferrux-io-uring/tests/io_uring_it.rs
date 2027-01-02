@@ -1,6 +1,4 @@
-use ferrux_io_uring::{
-    CQE_SIZE, IoUring, IoUringCqe, IoUringOpcode, IoUringSqe, SQE_SIZE,
-};
+use ferrux_io_uring::{CQE_SIZE, IoUring, IoUringCqe, IoUringOpcode, IoUringSqe, SQE_SIZE};
 use ferrux_types::{DeterministicHasher, Errno};
 
 #[test]
@@ -129,9 +127,18 @@ fn batch_submit_complete_and_ring_wraparound() {
         let mut out = [IoUringCqe::default(); 4];
         let drained = ring.drain_cqes(&mut out);
         assert_eq!(drained, 3);
-        assert_eq!(out.first().map(|c| c.user_data), Some(base.saturating_add(1)));
-        assert_eq!(out.get(1).map(|c| c.user_data), Some(base.saturating_add(2)));
-        assert_eq!(out.get(2).map(|c| c.user_data), Some(base.saturating_add(3)));
+        assert_eq!(
+            out.first().map(|c| c.user_data),
+            Some(base.saturating_add(1))
+        );
+        assert_eq!(
+            out.get(1).map(|c| c.user_data),
+            Some(base.saturating_add(2))
+        );
+        assert_eq!(
+            out.get(2).map(|c| c.user_data),
+            Some(base.saturating_add(3))
+        );
     }
 
     assert_eq!(ring.sq_head(), 9);

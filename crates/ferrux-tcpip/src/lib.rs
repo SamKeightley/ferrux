@@ -430,7 +430,12 @@ impl<const N: usize> ArpCache<N> {
 
     /// Inserts or updates `(ip, mac)` stamped with `now`.
     /// When full, evicts the entry with the smallest `updated_at` (lowest index breaks ties).
-    pub fn insert(&mut self, ip: Ipv4Addr, mac: MacAddr, now: LogicalTick) -> Result<(), TcpIpError> {
+    pub fn insert(
+        &mut self,
+        ip: Ipv4Addr,
+        mac: MacAddr,
+        now: LogicalTick,
+    ) -> Result<(), TcpIpError> {
         if N == 0 {
             return Err(TcpIpError::BufferFull);
         }
@@ -806,10 +811,14 @@ impl UdpHeader {
             return Err(TcpIpError::InvalidLength);
         }
         let segment = buf.get(..len_usize).ok_or(TcpIpError::Truncated)?;
-        if checksum != 0 && pseudo_header_checksum(src_ip, dst_ip, IP_PROTO_UDP, length, segment) != 0 {
+        if checksum != 0
+            && pseudo_header_checksum(src_ip, dst_ip, IP_PROTO_UDP, length, segment) != 0
+        {
             return Err(TcpIpError::InvalidChecksum);
         }
-        let payload = buf.get(UDP_HDR_LEN..len_usize).ok_or(TcpIpError::Truncated)?;
+        let payload = buf
+            .get(UDP_HDR_LEN..len_usize)
+            .ok_or(TcpIpError::Truncated)?;
         Ok((
             Self {
                 src_port,
@@ -1150,8 +1159,7 @@ impl<const RX_CAP: usize> TcpEndpoint<RX_CAP> {
 
     /// Advances `TimeWait` to `Closed` once `wait_ticks` have elapsed.
     pub fn poll_time_wait(&mut self, now: LogicalTick, wait_ticks: u64) -> bool {
-        if self.state == TcpState::TimeWait
-            && now.0.saturating_sub(self.last_tick.0) >= wait_ticks
+        if self.state == TcpState::TimeWait && now.0.saturating_sub(self.last_tick.0) >= wait_ticks
         {
             self.state = TcpState::Closed;
             true
@@ -1340,9 +1348,11 @@ impl<const RX_CAP: usize> TcpEndpoint<RX_CAP> {
             self.rcv_nxt = self.rcv_nxt.wrapping_add(plen);
             need_ack = true;
         }
-        if seg.has_flag(TCP_FIN) && seg.seq.wrapping_add(
-            u32::try_from(payload.len()).map_err(|_| TcpIpError::InvalidLength)?
-        ) == self.rcv_nxt
+        if seg.has_flag(TCP_FIN)
+            && seg
+                .seq
+                .wrapping_add(u32::try_from(payload.len()).map_err(|_| TcpIpError::InvalidLength)?)
+                == self.rcv_nxt
         {
             self.rcv_nxt = self.rcv_nxt.wrapping_add(1);
             self.state = TcpState::CloseWait;
@@ -1529,7 +1539,9 @@ impl<const ARP_CAP: usize, const RX_CAP: usize> TcpIpStack<ARP_CAP, RX_CAP> {
                 target_ip: arp.sender_ip,
             };
             let eth_len = reply_eth.encode(tx_buf)?;
-            let arp_out = tx_buf.get_mut(eth_len..).ok_or(TcpIpError::BufferTooSmall)?;
+            let arp_out = tx_buf
+                .get_mut(eth_len..)
+                .ok_or(TcpIpError::BufferTooSmall)?;
             let arp_len = reply_arp.encode(arp_out)?;
             self.stats.tx_frames = self.stats.tx_frames.saturating_add(1);
             return Ok(Some(eth_len.saturating_add(arp_len)));
@@ -1572,16 +1584,11 @@ impl<const ARP_CAP: usize, const RX_CAP: usize> TcpIpStack<ARP_CAP, RX_CAP> {
                     ethertype: ETH_TYPE_IPV4,
                 };
                 let ip_id = self.alloc_ip_id();
-                let reply_ip = Ipv4Header::new(
-                    self.ip,
-                    ip_hdr.src,
-                    IP_PROTO_ICMP,
-                    reply_len,
-                    ip_id,
-                    64,
-                )?;
+                let reply_ip =
+                    Ipv4Header::new(self.ip, ip_hdr.src, IP_PROTO_ICMP, reply_len, ip_id, 64)?;
                 let off0 = reply_eth.encode(tx_buf)?;
-                let off1 = reply_ip.encode(tx_buf.get_mut(off0..).ok_or(TcpIpError::BufferTooSmall)?)?;
+                let off1 =
+                    reply_ip.encode(tx_buf.get_mut(off0..).ok_or(TcpIpError::BufferTooSmall)?)?;
                 let l4_out = tx_buf
                     .get_mut(off0.saturating_add(off1)..)
                     .ok_or(TcpIpError::BufferTooSmall)?;
@@ -1687,7 +1694,10 @@ mod kani_proofs {
             );
             let mut out = [0u8; ETH_HDR_LEN];
             let enc_res = hdr.encode(&mut out);
-            kani::assert(enc_res == Ok(ETH_HDR_LEN), "encode must write ETH_HDR_LEN bytes");
+            kani::assert(
+                enc_res == Ok(ETH_HDR_LEN),
+                "encode must write ETH_HDR_LEN bytes",
+            );
             let reparsed = EthHeader::parse(&out);
             kani::assert(
                 reparsed == Ok((hdr, [].as_slice())),
@@ -1744,8 +1754,7 @@ mod kani_proofs {
 
         let mut i = 0usize;
         while i < 4 {
-            let (Some(&ip_b), Some(&op), Some(&tick)) =
-                (ips.get(i), ops.get(i), ticks.get(i))
+            let (Some(&ip_b), Some(&op), Some(&tick)) = (ips.get(i), ops.get(i), ticks.get(i))
             else {
                 break;
             };
@@ -1761,7 +1770,10 @@ mod kani_proofs {
                     let _ = cache.prune_older_than(LogicalTick(tick));
                 }
             }
-            kani::assert(cache.len() <= cache.capacity(), "cache len must not exceed capacity");
+            kani::assert(
+                cache.len() <= cache.capacity(),
+                "cache len must not exceed capacity",
+            );
             kani::assert(
                 cache.verify_invariants().is_ok(),
                 "cache invariants must hold after every operation",

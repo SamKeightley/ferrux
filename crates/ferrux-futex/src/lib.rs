@@ -123,11 +123,7 @@ impl FutexTable {
     /// Returns the number of waiters currently blocked on `key`.
     #[must_use]
     pub fn waiter_count(&self, key: FutexKey) -> usize {
-        self.slots
-            .iter()
-            .flatten()
-            .filter(|w| w.key == key)
-            .count()
+        self.slots.iter().flatten().filter(|w| w.key == key).count()
     }
 
     /// Implements `FUTEX_WAIT`: atomically compares `current_val` against `expected_val`
@@ -394,7 +390,10 @@ mod tests {
 
         let mut k2_order = [Pid(0); 4];
         assert_eq!(ft.wake(k2, 4, &mut k2_order), Ok(3));
-        assert_eq!(k2_order.get(..3), Some([Pid(100), Pid(2), Pid(3)].as_slice()));
+        assert_eq!(
+            k2_order.get(..3),
+            Some([Pid(100), Pid(2), Pid(3)].as_slice())
+        );
 
         let mut k1_order = [Pid(0); 2];
         assert_eq!(ft.wake(k1, 2, &mut k1_order), Ok(1));

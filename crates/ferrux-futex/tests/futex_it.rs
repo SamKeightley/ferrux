@@ -26,8 +26,14 @@ fn key_alignment_and_namespace_isolation() -> Result<(), Errno> {
         assert_eq!(ft.wake(priv_bad, 1, &mut out), Err(Errno::Einval));
         assert_eq!(ft.wake(shared_bad, 1, &mut out), Err(Errno::Einval));
         let valid = FutexKey::shared(7, 0x200);
-        assert_eq!(ft.requeue(priv_bad, valid, 1, 1, &mut out), Err(Errno::Einval));
-        assert_eq!(ft.requeue(valid, shared_bad, 1, 1, &mut out), Err(Errno::Einval));
+        assert_eq!(
+            ft.requeue(priv_bad, valid, 1, 1, &mut out),
+            Err(Errno::Einval)
+        );
+        assert_eq!(
+            ft.requeue(valid, shared_bad, 1, 1, &mut out),
+            Err(Errno::Einval)
+        );
     }
 
     let priv_a = FutexKey::private(Pid(1), VirtAddr(0x1000));

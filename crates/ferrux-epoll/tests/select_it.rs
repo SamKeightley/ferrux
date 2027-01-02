@@ -70,9 +70,14 @@ fn do_select_filters_sets_and_rejects_bad_bounds_and_fds() -> Result<(), Errno> 
     w.set(Fd(4))?;
     e.set(Fd(5))?;
 
-    let ready = do_select(8, Some(&mut r), Some(&mut w), Some(&mut e), &provider, |fd| {
-        fd.0 <= 6
-    })?;
+    let ready = do_select(
+        8,
+        Some(&mut r),
+        Some(&mut w),
+        Some(&mut e),
+        &provider,
+        |fd| fd.0 <= 6,
+    )?;
     assert_eq!(ready, 4);
     assert!(r.is_set(Fd(3)));
     assert!(!r.is_set(Fd(4)));

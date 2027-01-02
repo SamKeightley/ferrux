@@ -605,7 +605,9 @@ mod tests {
         assert_eq!(tbl.capacity(), SEM_MAX_SETS);
         assert!(tbl.is_empty());
 
-        let id = tbl.semget(0x1234, 3, IPC_CREAT | 0o640, LogicalTick(1)).unwrap();
+        let id = tbl
+            .semget(0x1234, 3, IPC_CREAT | 0o640, LogicalTick(1))
+            .unwrap();
         let set = tbl.get(id).expect("live sem set");
         assert_eq!(set.key(), 0x1234);
         assert_eq!(set.mode(), 0o640);

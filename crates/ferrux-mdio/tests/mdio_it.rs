@@ -12,7 +12,10 @@ fn address_bounds_and_missing_phy_rejection() {
     let mut bus = MdioBus::new();
 
     // Out-of-range 5-bit PHY and register addresses -> EINVAL.
-    assert_eq!(bus.register_phy(32, PhyState::new(0, 0)), Err(Errno::Einval));
+    assert_eq!(
+        bus.register_phy(32, PhyState::new(0, 0)),
+        Err(Errno::Einval)
+    );
     assert_eq!(bus.read(32, MII_BMCR), Err(Errno::Einval));
     assert_eq!(bus.read(0, 32), Err(Errno::Einval));
     assert_eq!(bus.write(32, MII_BMCR, 0), Err(Errno::Einval));

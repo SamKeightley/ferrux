@@ -262,7 +262,9 @@ impl FileType {
 /// Bounds-checked slice extraction helper.
 #[inline]
 fn subslice(buf: &[u8], offset: usize, len: usize) -> Result<&[u8], Ext2Error> {
-    let end = offset.checked_add(len).ok_or(Ext2Error::ArithmeticOverflow)?;
+    let end = offset
+        .checked_add(len)
+        .ok_or(Ext2Error::ArithmeticOverflow)?;
     buf.get(offset..end).ok_or(Ext2Error::BufferTooShort)
 }
 
@@ -334,27 +336,35 @@ impl Superblock {
         }
 
         let rev_level = read_u32_le(raw, 76)?;
-        let (first_ino, inode_size, block_group_nr, feature_compat, feature_incompat, feature_ro_compat, uuid, volume_name) =
-            if rev_level >= EXT2_DYNAMIC_REV {
-                let uuid_slice = subslice(raw, 104, 16)?;
-                let mut uuid = [0u8; 16];
-                uuid.copy_from_slice(uuid_slice);
-                let vol_slice = subslice(raw, 120, 16)?;
-                let mut volume_name = [0u8; 16];
-                volume_name.copy_from_slice(vol_slice);
-                (
-                    read_u32_le(raw, 84)?,
-                    read_u16_le(raw, 88)?,
-                    read_u16_le(raw, 90)?,
-                    read_u32_le(raw, 92)?,
-                    read_u32_le(raw, 96)?,
-                    read_u32_le(raw, 100)?,
-                    uuid,
-                    volume_name,
-                )
-            } else {
-                (11, EXT2_INODE_SIZE_REV0, 0, 0, 0, 0, [0u8; 16], [0u8; 16])
-            };
+        let (
+            first_ino,
+            inode_size,
+            block_group_nr,
+            feature_compat,
+            feature_incompat,
+            feature_ro_compat,
+            uuid,
+            volume_name,
+        ) = if rev_level >= EXT2_DYNAMIC_REV {
+            let uuid_slice = subslice(raw, 104, 16)?;
+            let mut uuid = [0u8; 16];
+            uuid.copy_from_slice(uuid_slice);
+            let vol_slice = subslice(raw, 120, 16)?;
+            let mut volume_name = [0u8; 16];
+            volume_name.copy_from_slice(vol_slice);
+            (
+                read_u32_le(raw, 84)?,
+                read_u16_le(raw, 88)?,
+                read_u16_le(raw, 90)?,
+                read_u32_le(raw, 92)?,
+                read_u32_le(raw, 96)?,
+                read_u32_le(raw, 100)?,
+                uuid,
+                volume_name,
+            )
+        } else {
+            (11, EXT2_INODE_SIZE_REV0, 0, 0, 0, 0, [0u8; 16], [0u8; 16])
+        };
 
         let sb = Self {
             inodes_count: read_u32_le(raw, 0)?,
@@ -820,9 +830,7 @@ pub fn resolve_block(
         return validate_optional_block(sb, target);
     }
 
-    let rel2 = rel1
-        .checked_sub(ppb)
-        .ok_or(Ext2Error::ArithmeticOverflow)?;
+    let rel2 = rel1.checked_sub(ppb).ok_or(Ext2Error::ArithmeticOverflow)?;
     let ppb_sq = ppb.checked_mul(ppb);
 
     // Doubly indirect block
@@ -1224,7 +1232,8 @@ impl<'a> Ext2Fs<'a> {
             .checked_add(bsize.checked_sub(1).ok_or(Ext2Error::ArithmeticOverflow)?)
             .and_then(|v| v.checked_div(bsize))
             .ok_or(Ext2Error::ArithmeticOverflow)?;
-        let num_blocks = u32::try_from(num_blocks_u64).map_err(|_| Ext2Error::ArithmeticOverflow)?;
+        let num_blocks =
+            u32::try_from(num_blocks_u64).map_err(|_| Ext2Error::ArithmeticOverflow)?;
 
         for lb in 0..num_blocks {
             for entry_res in self.dir_entries(dir_inode, lb)? {
@@ -1266,7 +1275,8 @@ impl<'a> Ext2Fs<'a> {
             let lb_u64 = cursor
                 .checked_div(bsize)
                 .ok_or(Ext2Error::ArithmeticOverflow)?;
-            let lb = u32::try_from(lb_u64).map_err(|_| Ext2Error::LogicalBlockOutOfRange(u32::MAX))?;
+            let lb =
+                u32::try_from(lb_u64).map_err(|_| Ext2Error::LogicalBlockOutOfRange(u32::MAX))?;
             let in_block_u64 = cursor
                 .checked_rem(bsize)
                 .ok_or(Ext2Error::ArithmeticOverflow)?;
@@ -1350,7 +1360,10 @@ mod kani_proofs {
             };
             match item {
                 Ok(entry) => {
-                    kani::assert(entry.inode != 0, "yielded dir entry must have non-zero inode");
+                    kani::assert(
+                        entry.inode != 0,
+                        "yielded dir entry must have non-zero inode",
+                    );
                     kani::assert(
                         usize::from(entry.rec_len) >= EXT2_DIR_ENTRY_HEADER_SIZE,
                         "rec_len must be at least header size",
@@ -1411,7 +1424,10 @@ mod kani_proofs {
         let block_num: u32 = kani::any();
 
         if sb.validate().is_ok() {
-            kani::assert(sb.magic == EXT2_SUPER_MAGIC, "magic must be EXT2_SUPER_MAGIC");
+            kani::assert(
+                sb.magic == EXT2_SUPER_MAGIC,
+                "magic must be EXT2_SUPER_MAGIC",
+            );
             kani::assert(
                 sb.log_block_size <= EXT2_MAX_LOG_BLOCK_SIZE,
                 "log_block_size must be <= EXT2_MAX_LOG_BLOCK_SIZE",
@@ -1579,7 +1595,10 @@ mod kani_invariant_tests {
         if let Some(slot) = raw.get_mut(0..2) {
             slot.copy_from_slice(&(S_IFDIR | 0o755).to_le_bytes());
         }
-        assert_eq!(Inode::parse(&raw, 100), Err(Ext2Error::InvalidInodeSize(100)));
+        assert_eq!(
+            Inode::parse(&raw, 100),
+            Err(Ext2Error::InvalidInodeSize(100))
+        );
         if let Some(short) = raw.get(..64) {
             assert_eq!(Inode::parse(short, 128), Err(Ext2Error::BufferTooShort));
         }

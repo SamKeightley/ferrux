@@ -35,7 +35,9 @@ fn monotonic_trip_validation_and_hysteresis_release() {
     assert_eq!(sub.bind_cooling_device(z, t_passive, fan, 2, 10), Ok(())); // upper clamped to 4
 
     // Below active trip -> nothing triggered, fan at 0
-    let e = sub.evaluate_zone(z, 59_000).unwrap_or_else(|_| unreachable!());
+    let e = sub
+        .evaluate_zone(z, 59_000)
+        .unwrap_or_else(|_| unreachable!());
     assert_eq!(e.triggered_ids(), &[]);
     assert_eq!(
         e.cooling_actions(),
@@ -46,22 +48,30 @@ fn monotonic_trip_validation_and_hysteresis_release() {
     );
 
     // Hits active trip (60_000) -> fan state 2
-    let e = sub.evaluate_zone(z, 60_000).unwrap_or_else(|_| unreachable!());
+    let e = sub
+        .evaluate_zone(z, 60_000)
+        .unwrap_or_else(|_| unreachable!());
     assert_eq!(e.triggered_ids(), &[t_active]);
     assert_eq!(sub.cooling_state(fan), Ok(2));
 
     // Drops to 55_000 (at release boundary 60_000 - 5_000): hysteresis keeps trip active
-    let e = sub.evaluate_zone(z, 55_000).unwrap_or_else(|_| unreachable!());
+    let e = sub
+        .evaluate_zone(z, 55_000)
+        .unwrap_or_else(|_| unreachable!());
     assert_eq!(e.triggered_ids(), &[t_active]);
     assert_eq!(sub.cooling_state(fan), Ok(2));
 
     // Drops to 54_999 (< release boundary): trip releases, fan returns to 0
-    let e = sub.evaluate_zone(z, 54_999).unwrap_or_else(|_| unreachable!());
+    let e = sub
+        .evaluate_zone(z, 54_999)
+        .unwrap_or_else(|_| unreachable!());
     assert_eq!(e.triggered_ids(), &[]);
     assert_eq!(sub.cooling_state(fan), Ok(0));
 
     // Crosses both trips -> highest bound upper_state (clamped to 4)
-    let e = sub.evaluate_zone(z, 76_000).unwrap_or_else(|_| unreachable!());
+    let e = sub
+        .evaluate_zone(z, 76_000)
+        .unwrap_or_else(|_| unreachable!());
     assert_eq!(e.triggered_ids(), &[t_active, t_passive]);
     assert_eq!(sub.cooling_state(fan), Ok(4));
     assert!(!e.critical_shutdown);
@@ -83,13 +93,17 @@ fn cooling_state_clamping_and_critical_shutdown_latch() {
     assert_eq!(sub.set_cooling_state(cdev, 0), Ok(0));
 
     // Reach critical temperature -> critical shutdown latches
-    let e = sub.evaluate_zone(z, 96_000).unwrap_or_else(|_| unreachable!());
+    let e = sub
+        .evaluate_zone(z, 96_000)
+        .unwrap_or_else(|_| unreachable!());
     assert!(e.critical_shutdown);
     assert!(e.triggered_ids().contains(&t_crit));
     assert_eq!(sub.is_critical_latched(z), Ok(true));
 
     // Cool far below release threshold -> critical latch remains set
-    let e = sub.evaluate_zone(z, 25_000).unwrap_or_else(|_| unreachable!());
+    let e = sub
+        .evaluate_zone(z, 25_000)
+        .unwrap_or_else(|_| unreachable!());
     assert!(e.triggered_ids().is_empty());
     assert!(e.critical_shutdown);
     assert_eq!(sub.is_critical_latched(z), Ok(true));

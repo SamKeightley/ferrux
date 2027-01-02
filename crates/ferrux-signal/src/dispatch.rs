@@ -6,8 +6,8 @@ use crate::altstack::SigAltStack;
 use crate::rt::{DeliveryPlan, RtDeliveryOutcome, SigInfo, SigVal, SignalNum};
 use crate::traits::{SignalDeliveryHook, SignalProvider};
 use crate::{
-    DefaultAction, ProcessSignals, SigAction, SigDisposition, SigHow, SigSet, SignalTable,
-    SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTART,
+    DefaultAction, ProcessSignals, SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTART, SigAction,
+    SigDisposition, SigHow, SigSet, SignalTable,
 };
 
 impl ProcessSignals {
@@ -242,7 +242,6 @@ impl ProcessSignals {
             }
         }
     }
-
 }
 
 impl SignalTable {
@@ -335,11 +334,15 @@ impl SignalTable {
         }
         Ok(outcome)
     }
-
 }
 
 impl SignalProvider for SignalTable {
-    fn send_signal(&mut self, target: Pid, sig: SignalNum, mut info: SigInfo) -> Result<bool, Errno> {
+    fn send_signal(
+        &mut self,
+        target: Pid,
+        sig: SignalNum,
+        mut info: SigInfo,
+    ) -> Result<bool, Errno> {
         let id = self.find_id(target).ok_or(Errno::Esrch)?;
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
@@ -386,4 +389,3 @@ impl SignalProvider for SignalTable {
         SignalTable::sigreturn(self, pid, saved_mask)
     }
 }
-

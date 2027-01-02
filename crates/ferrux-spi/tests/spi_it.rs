@@ -62,7 +62,11 @@ fn full_duplex_loopback_and_register_device() {
         max_speed_hz: 2_000_000,
     };
     assert_eq!(
-        ctrl.attach_device(1, reg_cfg, SpiDeviceKind::RegisterFile([0u8; SPI_REG_COUNT])),
+        ctrl.attach_device(
+            1,
+            reg_cfg,
+            SpiDeviceKind::RegisterFile([0u8; SPI_REG_COUNT])
+        ),
         Ok(())
     );
 

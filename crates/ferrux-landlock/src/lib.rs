@@ -178,7 +178,11 @@ struct Ruleset<const RULES: usize> {
 }
 
 impl<const RULES: usize> Ruleset<RULES> {
-    fn add_rule(&mut self, parent_inode: u64, allowed_access: AccessFs) -> Result<(), LandlockError> {
+    fn add_rule(
+        &mut self,
+        parent_inode: u64,
+        allowed_access: AccessFs,
+    ) -> Result<(), LandlockError> {
         if allowed_access.is_empty() || !self.handled_access_fs.contains(allowed_access) {
             return Err(LandlockError::Einval);
         }
@@ -352,7 +356,10 @@ impl<const RS: usize, const RULES: usize, const DEPTH: usize> LandlockTable<RS, 
     }
 
     /// Creates a new Landlock ruleset handling the specified filesystem access bits.
-    pub fn create_ruleset(&mut self, handled_access_fs: AccessFs) -> Result<RulesetId, LandlockError> {
+    pub fn create_ruleset(
+        &mut self,
+        handled_access_fs: AccessFs,
+    ) -> Result<RulesetId, LandlockError> {
         if handled_access_fs.is_empty() {
             return Err(LandlockError::Einval);
         }
@@ -456,7 +463,11 @@ impl<const RS: usize, const RULES: usize, const DEPTH: usize> LandlockTable<RS, 
     /// Checks whether all active stacked domains allow `requested` access along `inode_chain`.
     ///
     /// Bits not in a domain's `handled_access_fs` pass through unrestricted for that domain.
-    pub fn check_access(&self, inode_chain: &[u64], requested: AccessFs) -> Result<(), LandlockError> {
+    pub fn check_access(
+        &self,
+        inode_chain: &[u64],
+        requested: AccessFs,
+    ) -> Result<(), LandlockError> {
         for layer in self.domains.iter().flatten() {
             if !layer.allows(inode_chain, requested) {
                 return Err(LandlockError::Eacces);

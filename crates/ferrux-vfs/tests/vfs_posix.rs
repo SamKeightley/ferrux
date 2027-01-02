@@ -235,7 +235,10 @@ fn fcntl_getfl_and_setfl_preserve_access_mode_and_share_status() -> Result<(), E
     // F_SETFL updates only O_APPEND, ignoring access mode and creation/truncation bits.
     let raw_enable =
         OpenFlags::O_RDONLY | OpenFlags::O_CREAT | OpenFlags::O_TRUNC | OpenFlags::O_APPEND;
-    assert_eq!(vfs.sys_fcntl(table, fd_rw, FcntlCmd::SetFl(raw_enable)), Ok(0));
+    assert_eq!(
+        vfs.sys_fcntl(table, fd_rw, FcntlCmd::SetFl(raw_enable)),
+        Ok(0)
+    );
     assert_eq!(
         vfs.sys_fcntl(table, fd_rw, FcntlCmd::GetFl),
         Ok(OpenFlags::O_RDWR | OpenFlags::O_APPEND)
@@ -295,7 +298,10 @@ fn fcntl_dupfd_skips_occupied_slots_and_checks_bounds() -> Result<(), Errno> {
     );
 
     // Unopened FD fails with EBADF across all fcntl commands.
-    assert_eq!(vfs.sys_fcntl(table, Fd(6), FcntlCmd::GetFl), Err(Errno::Ebadf));
+    assert_eq!(
+        vfs.sys_fcntl(table, Fd(6), FcntlCmd::GetFl),
+        Err(Errno::Ebadf)
+    );
     assert_eq!(
         vfs.sys_fcntl(table, Fd(6), FcntlCmd::SetFl(0)),
         Err(Errno::Ebadf)
@@ -349,7 +355,10 @@ fn o_append_toggle_via_fcntl_switches_between_append_and_positional() -> Result<
     let mut effects = EffectBatch::new();
 
     let fd = vfs.sys_openat(table, b"/tmp/toggle.txt", rdwr_create())?;
-    assert_eq!(vfs.sys_write(table, fd, b"0123456789", &mut effects), Ok(10));
+    assert_eq!(
+        vfs.sys_write(table, fd, b"0123456789", &mut effects),
+        Ok(10)
+    );
 
     // Enable O_APPEND and seek to 0 -> write appends to end.
     assert_eq!(
@@ -385,11 +394,17 @@ fn o_append_at_max_file_bytes_and_on_rdonly_fd() -> Result<(), Errno> {
         Ok(0)
     );
     let full = [0x5Au8; MAX_FILE_BYTES];
-    assert_eq!(vfs.sys_write(table, fd, &full, &mut effects), Ok(MAX_FILE_BYTES));
+    assert_eq!(
+        vfs.sys_write(table, fd, &full, &mut effects),
+        Ok(MAX_FILE_BYTES)
+    );
 
     // Even after seeking back to 0, O_APPEND targets EOF (MAX_FILE_BYTES) -> ENOSPC.
     assert_eq!(vfs.sys_lseek(table, fd, 0, Whence::SeekSet), Ok(0));
-    assert_eq!(vfs.sys_write(table, fd, b"!", &mut effects), Err(Errno::Enospc));
+    assert_eq!(
+        vfs.sys_write(table, fd, b"!", &mut effects),
+        Err(Errno::Enospc)
+    );
     assert_eq!(vfs.sys_write(table, fd, b"", &mut effects), Ok(0));
 
     let ro = vfs.sys_openat(table, b"/tmp/cap.bin", rdonly())?;
@@ -397,7 +412,10 @@ fn o_append_at_max_file_bytes_and_on_rdonly_fd() -> Result<(), Errno> {
         vfs.sys_fcntl(table, ro, FcntlCmd::SetFl(OpenFlags::O_APPEND)),
         Ok(0)
     );
-    assert_eq!(vfs.sys_write(table, ro, b"x", &mut effects), Err(Errno::Ebadf));
+    assert_eq!(
+        vfs.sys_write(table, ro, b"x", &mut effects),
+        Err(Errno::Ebadf)
+    );
 
     assert_eq!(vfs.verify_invariants(), Ok(()));
     Ok(())
@@ -418,9 +436,18 @@ fn lseek_modes_bounds_and_unmodified_offset_on_error() -> Result<(), Errno> {
     assert_eq!(vfs.sys_lseek(table, fd, -2, Whence::SeekEnd), Ok(5));
 
     // Failing seeks must not mutate the current offset.
-    assert_eq!(vfs.sys_lseek(table, fd, -1, Whence::SeekSet), Err(Errno::Einval));
-    assert_eq!(vfs.sys_lseek(table, fd, -6, Whence::SeekCur), Err(Errno::Einval));
-    assert_eq!(vfs.sys_lseek(table, fd, -8, Whence::SeekEnd), Err(Errno::Einval));
+    assert_eq!(
+        vfs.sys_lseek(table, fd, -1, Whence::SeekSet),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        vfs.sys_lseek(table, fd, -6, Whence::SeekCur),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        vfs.sys_lseek(table, fd, -8, Whence::SeekEnd),
+        Err(Errno::Einval)
+    );
     assert_eq!(
         vfs.sys_lseek(table, fd, i64::MAX, Whence::SeekCur),
         Err(Errno::Eoverflow)
@@ -461,10 +488,7 @@ fn lseek_past_eof_creates_zero_filled_hole_on_write() -> Result<(), Errno> {
     assert_eq!(vfs.sys_lseek(table, fd, 0, Whence::SeekSet), Ok(0));
     let (buf, n) = vfs.sys_read(table, fd, 16)?;
     assert_eq!(n, 12);
-    assert_eq!(
-        buf.get(..12),
-        Some(b"hi\0\0\0\0\0\0\0\0ok".as_slice())
-    );
+    assert_eq!(buf.get(..12), Some(b"hi\0\0\0\0\0\0\0\0ok".as_slice()));
 
     assert_eq!(vfs.verify_invariants(), Ok(()));
     Ok(())
@@ -477,19 +501,32 @@ fn lseek_on_devices_directory_and_bad_fd() -> Result<(), Errno> {
 
     // Console descriptors are non-seekable character streams (ESPIPE).
     for fd in [Fd(0), Fd(1), Fd(2)] {
-        assert_eq!(vfs.sys_lseek(table, fd, 0, Whence::SeekSet), Err(Errno::Espipe));
+        assert_eq!(
+            vfs.sys_lseek(table, fd, 0, Whence::SeekSet),
+            Err(Errno::Espipe)
+        );
     }
 
     // Directory, /dev/null, and /dev/zero report length 0.
-    for path in [b"/".as_slice(), b"/dev/null".as_slice(), b"/dev/zero".as_slice()] {
+    for path in [
+        b"/".as_slice(),
+        b"/dev/null".as_slice(),
+        b"/dev/zero".as_slice(),
+    ] {
         let fd = vfs.sys_openat(table, path, rdonly())?;
         assert_eq!(vfs.sys_lseek(table, fd, 0, Whence::SeekEnd), Ok(0));
         assert_eq!(vfs.sys_lseek(table, fd, 4, Whence::SeekSet), Ok(4));
-        assert_eq!(vfs.sys_lseek(table, fd, -1, Whence::SeekSet), Err(Errno::Einval));
+        assert_eq!(
+            vfs.sys_lseek(table, fd, -1, Whence::SeekSet),
+            Err(Errno::Einval)
+        );
         assert_eq!(vfs.sys_close(table, fd), Ok(()));
     }
 
-    assert_eq!(vfs.sys_lseek(table, Fd(15), 0, Whence::SeekSet), Err(Errno::Ebadf));
+    assert_eq!(
+        vfs.sys_lseek(table, Fd(15), 0, Whence::SeekSet),
+        Err(Errno::Ebadf)
+    );
     assert_eq!(vfs.verify_invariants(), Ok(()));
     Ok(())
 }
@@ -576,7 +613,10 @@ fn fstat_tracks_regular_file_growth_and_truncation() -> Result<(), Errno> {
     assert_eq!(vfs.sys_fstat(table, fd)?.blocks, 0);
 
     let payload = [0x11u8; MAX_FILE_BYTES];
-    assert_eq!(vfs.sys_write(table, fd, &payload, &mut effects), Ok(MAX_FILE_BYTES));
+    assert_eq!(
+        vfs.sys_write(table, fd, &payload, &mut effects),
+        Ok(MAX_FILE_BYTES)
+    );
     assert_eq!(
         vfs.sys_fstat(table, fd)?.size,
         u64::try_from(MAX_FILE_BYTES).map_err(|_| Errno::Eoverflow)?
@@ -673,7 +713,10 @@ fn o_trunc_rolls_back_on_emfile() -> Result<(), Errno> {
     let mut effects = EffectBatch::new();
 
     let fd = vfs.sys_openat(table, b"/tmp/keep-emfile.txt", rdwr_create())?;
-    assert_eq!(vfs.sys_write(table, fd, b"keep-intact", &mut effects), Ok(11));
+    assert_eq!(
+        vfs.sys_write(table, fd, b"keep-intact", &mut effects),
+        Ok(11)
+    );
 
     while vfs.sys_openat(table, b"/dev/null", rdonly()).is_ok() {}
 
@@ -746,7 +789,10 @@ fn o_trunc_respects_rdonly_and_directory_errors() -> Result<(), Errno> {
     let mut effects = EffectBatch::new();
 
     let fd = vfs.sys_openat(table, b"/tmp/no-trunc.txt", rdwr_create())?;
-    assert_eq!(vfs.sys_write(table, fd, b"still-here", &mut effects), Ok(10));
+    assert_eq!(
+        vfs.sys_write(table, fd, b"still-here", &mut effects),
+        Ok(10)
+    );
 
     // O_TRUNC without write access must not truncate the file.
     let ro_fd = vfs.sys_openat(table, b"/tmp/no-trunc.txt", rdonly_trunc())?;
@@ -755,7 +801,10 @@ fn o_trunc_respects_rdonly_and_directory_errors() -> Result<(), Errno> {
     assert_eq!(buf.get(..10), Some(b"still-here".as_slice()));
 
     // O_TRUNC | O_WRONLY on a directory returns EISDIR.
-    assert_eq!(vfs.sys_openat(table, b"/", wronly_trunc()), Err(Errno::Eisdir));
+    assert_eq!(
+        vfs.sys_openat(table, b"/", wronly_trunc()),
+        Err(Errno::Eisdir)
+    );
     assert_eq!(vfs.sys_openat(table, b"/", wronly()), Err(Errno::Eisdir));
 
     assert_eq!(vfs.verify_invariants(), Ok(()));

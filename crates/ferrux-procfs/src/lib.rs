@@ -20,7 +20,9 @@
 
 use core::fmt::{self, Write};
 use core::str;
-use ferrux_types::{DeterministicHasher, Errno, GenId, Gid, LogicalTick, Pid, ProtFlags, Uid, VirtAddr};
+use ferrux_types::{
+    DeterministicHasher, Errno, GenId, Gid, LogicalTick, Pid, ProtFlags, Uid, VirtAddr,
+};
 use ferrux_vfs::{
     FileStat, Inode as VfsInode, MAX_FILE_BYTES as VFS_MAX_FILE_BYTES,
     MAX_PATH_LEN as VFS_MAX_PATH_LEN, S_IFREG, VfsState,
@@ -764,8 +766,7 @@ impl Procfs {
     /// Computes the exact rendered byte length of `file`.
     pub fn render_len(&self, file: ProcFile) -> Result<usize, Errno> {
         let mut counter = CountingWriter { len: 0 };
-        self.render_to(file, &mut counter)
-            .map_err(|_| Errno::Eio)?;
+        self.render_to(file, &mut counter).map_err(|_| Errno::Eio)?;
         Ok(counter.len)
     }
 
@@ -837,7 +838,11 @@ impl Procfs {
 
     /// Materializes a single `/proc/<path>` virtual file snapshot into `vfs`.
     /// Fails with `Errno::Enospc` if the rendered content exceeds `ferrux_vfs::MAX_FILE_BYTES`.
-    pub fn export_to_vfs(&self, vfs: &mut VfsState, file: ProcFile) -> Result<GenId<VfsInode>, Errno> {
+    pub fn export_to_vfs(
+        &self,
+        vfs: &mut VfsState,
+        file: ProcFile,
+    ) -> Result<GenId<VfsInode>, Errno> {
         let prefix = b"/proc/";
         let rel = file.path().as_bytes();
         let path_total = prefix.len().checked_add(rel.len()).ok_or(Errno::Einval)?;
@@ -1123,7 +1128,10 @@ mod kani_proofs {
         let uptime: u64 = kani::any();
         let idle: u64 = kani::any();
         let snap = UptimeSnapshot::from_ticks(LogicalTick(uptime), LogicalTick(idle));
-        kani::assert(snap.uptime_centisecs < 100, "uptime centisecs must be < 100");
+        kani::assert(
+            snap.uptime_centisecs < 100,
+            "uptime centisecs must be < 100",
+        );
         kani::assert(snap.idle_centisecs < 100, "idle centisecs must be < 100");
         kani::assert(
             snap.uptime_secs == uptime / NANOS_PER_SEC,

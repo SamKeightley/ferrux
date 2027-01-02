@@ -334,12 +334,7 @@ impl<const MAX_MARKS: usize, const MAX_QUEUE: usize, const MAX_PENDING: usize>
     ///
     /// Returns `Ok(Some(seq))` when queued, `Ok(None)` when filtered out or when the
     /// bounded queue overflows (setting the deduplicated `FAN_Q_OVERFLOW` flag).
-    pub fn notify(
-        &mut self,
-        inode: u64,
-        event_mask: u64,
-        pid: Pid,
-    ) -> Result<Option<u64>, Errno> {
+    pub fn notify(&mut self, inode: u64, event_mask: u64, pid: Pid) -> Result<Option<u64>, Errno> {
         let Some(mark_idx) = self.find_mark_slot(inode) else {
             return Ok(None);
         };
@@ -489,10 +484,7 @@ impl<const MAX_MARKS: usize, const MAX_QUEUE: usize, const MAX_PENDING: usize>
                 hasher.write_u64(ev.mask);
                 hasher.write_u32(ev.pid.0);
             }
-            idx = idx
-                .saturating_add(1)
-                .checked_rem(MAX_QUEUE)
-                .unwrap_or(0);
+            idx = idx.saturating_add(1).checked_rem(MAX_QUEUE).unwrap_or(0);
             seen = seen.saturating_add(1);
         }
 

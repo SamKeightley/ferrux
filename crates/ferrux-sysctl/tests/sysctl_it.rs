@@ -127,14 +127,20 @@ fn list_prefix_returns_sorted_keys_and_capacity_is_enforced() {
 
     let net_count = table.list_prefix(b"net.", &mut out);
     assert_eq!(net_count, 1);
-    assert_eq!(out.first().copied(), Some(b"net.ipv4.ip_forward".as_slice()));
+    assert_eq!(
+        out.first().copied(),
+        Some(b"net.ipv4.ip_forward".as_slice())
+    );
 
     // Bounded caller buffer truncates cleanly.
     let mut small: [&[u8]; 2] = [&[]; 2];
     assert_eq!(table.list_prefix(b"kernel.", &mut small), 2);
     assert_eq!(
         small,
-        [b"kernel.domainname".as_slice(), b"kernel.hostname".as_slice()]
+        [
+            b"kernel.domainname".as_slice(),
+            b"kernel.hostname".as_slice()
+        ]
     );
 
     // Small custom registry verifies ENOSPC, EEXIST, and string max_len ERANGE.

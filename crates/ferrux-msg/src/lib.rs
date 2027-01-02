@@ -194,9 +194,12 @@ impl MsgEntry {
     fn hash_into(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u32(u32::from(self.active));
         if self.active {
-            hasher.write_u64(self.mtype.to_ne_bytes().iter().fold(0u64, |acc, &b| {
-                acc.wrapping_shl(8) | u64::from(b)
-            }));
+            hasher.write_u64(
+                self.mtype
+                    .to_ne_bytes()
+                    .iter()
+                    .fold(0u64, |acc, &b| acc.wrapping_shl(8) | u64::from(b)),
+            );
             hasher.write_u64(self.seq);
             hasher.write_u64(u64::try_from(self.len).unwrap_or(0));
             hasher.write_bytes(self.payload());
@@ -435,12 +438,18 @@ impl MsgQueue {
     }
 
     fn hash_into(&self, hasher: &mut DeterministicHasher) {
-        hasher.write_u32(self.id.to_ne_bytes().iter().fold(0u32, |acc, &b| {
-            acc.wrapping_shl(8) | u32::from(b)
-        }));
-        hasher.write_u32(self.key.to_ne_bytes().iter().fold(0u32, |acc, &b| {
-            acc.wrapping_shl(8) | u32::from(b)
-        }));
+        hasher.write_u32(
+            self.id
+                .to_ne_bytes()
+                .iter()
+                .fold(0u32, |acc, &b| acc.wrapping_shl(8) | u32::from(b)),
+        );
+        hasher.write_u32(
+            self.key
+                .to_ne_bytes()
+                .iter()
+                .fold(0u32, |acc, &b| acc.wrapping_shl(8) | u32::from(b)),
+        );
         hasher.write_u32(u32::from(self.mode));
         hasher.write_u64(self.msg_stime.0);
         hasher.write_u64(self.msg_rtime.0);
@@ -657,8 +666,7 @@ impl MsgTable {
                 for (j, slot_j) in self.slots.iter().enumerate() {
                     if i != j
                         && let Some(q_j) = slot_j
-                        && (q_i.id == q_j.id
-                            || (q_i.key != IPC_PRIVATE && q_i.key == q_j.key))
+                        && (q_i.id == q_j.id || (q_i.key != IPC_PRIVATE && q_i.key == q_j.key))
                     {
                         return false;
                     }
@@ -704,16 +712,21 @@ impl MsgTable {
 
     /// Feeds the canonical state of the table into `hasher`.
     pub fn hash_state_into(&self, hasher: &mut DeterministicHasher) {
-        hasher.write_u32(self.next_id.to_ne_bytes().iter().fold(0u32, |acc, &b| {
-            acc.wrapping_shl(8) | u32::from(b)
-        }));
+        hasher.write_u32(
+            self.next_id
+                .to_ne_bytes()
+                .iter()
+                .fold(0u32, |acc, &b| acc.wrapping_shl(8) | u32::from(b)),
+        );
         hasher.write_u64(u64::try_from(self.default_qbytes).unwrap_or(0));
         hasher.write_u64(u64::try_from(self.removed_head).unwrap_or(0));
         hasher.write_u64(u64::try_from(self.removed_count).unwrap_or(0));
         for &id in self.removed_ids.iter().take(self.removed_count) {
-            hasher.write_u32(id.to_ne_bytes().iter().fold(0u32, |acc, &b| {
-                acc.wrapping_shl(8) | u32::from(b)
-            }));
+            hasher.write_u32(
+                id.to_ne_bytes()
+                    .iter()
+                    .fold(0u32, |acc, &b| acc.wrapping_shl(8) | u32::from(b)),
+            );
         }
         for slot in &self.slots {
             match slot {

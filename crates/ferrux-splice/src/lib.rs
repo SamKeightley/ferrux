@@ -114,7 +114,10 @@ impl BufferRef {
         if rel_end > self.len {
             return Err(Errno::Einval);
         }
-        let new_offset = self.offset.checked_add(rel_offset).ok_or(Errno::Eoverflow)?;
+        let new_offset = self
+            .offset
+            .checked_add(rel_offset)
+            .ok_or(Errno::Eoverflow)?;
         Ok(Self {
             page_id: self.page_id,
             offset: new_offset,

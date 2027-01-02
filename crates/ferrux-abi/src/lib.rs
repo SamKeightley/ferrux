@@ -768,7 +768,10 @@ mod kani_proofs {
             2 => kani::assert(res == Ok(Whence::SeekEnd), "2 must decode to SeekEnd"),
             3 => kani::assert(res == Ok(Whence::SeekData), "3 must decode to SeekData"),
             4 => kani::assert(res == Ok(Whence::SeekHole), "4 must decode to SeekHole"),
-            _ => kani::assert(res == Err(Errno::Einval), "out-of-range whence must return Einval"),
+            _ => kani::assert(
+                res == Err(Errno::Einval),
+                "out-of-range whence must return Einval",
+            ),
         }
     }
 
@@ -779,7 +782,10 @@ mod kani_proofs {
         match raw {
             0 => kani::assert(res == Ok(ClockId::Realtime), "0 must decode to Realtime"),
             1 => kani::assert(res == Ok(ClockId::Monotonic), "1 must decode to Monotonic"),
-            4 => kani::assert(res == Ok(ClockId::MonotonicRaw), "4 must decode to MonotonicRaw"),
+            4 => kani::assert(
+                res == Ok(ClockId::MonotonicRaw),
+                "4 must decode to MonotonicRaw",
+            ),
             5 => kani::assert(
                 res == Ok(ClockId::RealtimeCoarse),
                 "5 must decode to RealtimeCoarse",
@@ -789,7 +795,10 @@ mod kani_proofs {
                 "6 must decode to MonotonicCoarse",
             ),
             7 => kani::assert(res == Ok(ClockId::Boottime), "7 must decode to Boottime"),
-            _ => kani::assert(res == Err(Errno::Einval), "invalid clockid must return Einval"),
+            _ => kani::assert(
+                res == Err(Errno::Einval),
+                "invalid clockid must return Einval",
+            ),
         }
     }
 
@@ -824,7 +833,10 @@ mod kani_proofs {
         );
 
         if !is_known {
-            kani::assert(res == Err(Errno::Enosys), "unknown syscall nr must return Enosys");
+            kani::assert(
+                res == Err(Errno::Enosys),
+                "unknown syscall nr must return Enosys",
+            );
             return;
         }
 
@@ -844,7 +856,9 @@ mod kani_proofs {
                     kani::assert(u64::from(fd.0) == args[0], "SYS_LSEEK fd must fit u32");
                     kani::assert(args[2] <= 4, "SYS_LSEEK whence must be bounded");
                     kani::assert(
-                        u32::try_from(args[2]).ok().and_then(|w| Whence::decode(w).ok())
+                        u32::try_from(args[2])
+                            .ok()
+                            .and_then(|w| Whence::decode(w).ok())
                             == Some(whence),
                         "SYS_LSEEK whence must match Whence::decode",
                     );
@@ -854,7 +868,9 @@ mod kani_proofs {
                 }
                 SyscallReq::ClockGetTime { clock } => {
                     kani::assert(
-                        u32::try_from(args[0]).ok().and_then(|c| ClockId::decode(c).ok())
+                        u32::try_from(args[0])
+                            .ok()
+                            .and_then(|c| ClockId::decode(c).ok())
                             == Some(clock),
                         "SYS_CLOCK_GETTIME clock must match ClockId::decode",
                     );
@@ -1155,7 +1171,14 @@ mod tests {
         assert_eq!(
             decode_syscall_p1(
                 nr::SYS_GETRANDOM,
-                [0xb000, 32, u64::from(GetRandomFlags::GRND_NONBLOCK), 0, 0, 0],
+                [
+                    0xb000,
+                    32,
+                    u64::from(GetRandomFlags::GRND_NONBLOCK),
+                    0,
+                    0,
+                    0
+                ],
             ),
             Ok(SyscallPhase1Req::Getrandom {
                 buf_ptr: VirtAddr(0xb000),
@@ -1201,8 +1224,14 @@ mod tests {
         );
         assert_eq!(decode_syscall_p1(9999, [0; 6]), Err(Errno::Enosys));
         // Phase 0 decoder remains stable and rejects unknown/Phase-1 numbers with Enosys.
-        assert_eq!(decode_syscall(nr::SYS_GETPID, [0; 6]), Ok(SyscallReq::GetPid));
-        assert_eq!(decode_syscall(nr::SYS_GETRANDOM, [0; 6]), Err(Errno::Enosys));
+        assert_eq!(
+            decode_syscall(nr::SYS_GETPID, [0; 6]),
+            Ok(SyscallReq::GetPid)
+        );
+        assert_eq!(
+            decode_syscall(nr::SYS_GETRANDOM, [0; 6]),
+            Err(Errno::Enosys)
+        );
     }
 
     #[test]
@@ -1286,12 +1315,24 @@ mod tests {
     #[test]
     fn hardware_effect_set_fs_and_gs_base_batch() {
         let mut batch = EffectBatch::new();
-        assert_eq!(batch.push(HardwareEffect::SetFsBase { addr: 0x1000 }), Ok(()));
-        assert_eq!(batch.push(HardwareEffect::SetGsBase { addr: 0x2000 }), Ok(()));
+        assert_eq!(
+            batch.push(HardwareEffect::SetFsBase { addr: 0x1000 }),
+            Ok(())
+        );
+        assert_eq!(
+            batch.push(HardwareEffect::SetGsBase { addr: 0x2000 }),
+            Ok(())
+        );
         assert_eq!(batch.len(), 2);
         let mut iter = batch.iter();
-        assert_eq!(iter.next(), Some(&HardwareEffect::SetFsBase { addr: 0x1000 }));
-        assert_eq!(iter.next(), Some(&HardwareEffect::SetGsBase { addr: 0x2000 }));
+        assert_eq!(
+            iter.next(),
+            Some(&HardwareEffect::SetFsBase { addr: 0x1000 })
+        );
+        assert_eq!(
+            iter.next(),
+            Some(&HardwareEffect::SetGsBase { addr: 0x2000 })
+        );
         assert_eq!(iter.next(), None);
     }
 }

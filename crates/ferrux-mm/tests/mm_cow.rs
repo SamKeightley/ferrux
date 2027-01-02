@@ -178,14 +178,26 @@ fn mprotect_transitions_on_shared_cow_pages() {
 
     // EnforceWx must reject RWX on shared VMA atomically.
     assert_eq!(
-        mm.sys_mprotect(child, ro_addr, PAGE_SIZE, PROT_RWX, MprotectPolicy::EnforceWx),
+        mm.sys_mprotect(
+            child,
+            ro_addr,
+            PAGE_SIZE,
+            PROT_RWX,
+            MprotectPolicy::EnforceWx
+        ),
         Err(Errno::Eacces)
     );
     assert_eq!(mm.page_effective_prot(child, ro_addr), Ok(PROT_R));
 
     // Upgrading shared read-only VMA to RW must mark it CoW so parent stays isolated.
     assert_eq!(
-        mm.sys_mprotect(child, ro_addr, PAGE_SIZE, PROT_RW, MprotectPolicy::EnforceWx),
+        mm.sys_mprotect(
+            child,
+            ro_addr,
+            PAGE_SIZE,
+            PROT_RW,
+            MprotectPolicy::EnforceWx
+        ),
         Ok(())
     );
     assert_eq!(mm.is_page_cow(child, ro_addr), Ok(true));
@@ -220,9 +232,7 @@ fn cow_fault_enomem_is_atomic_when_frame_pool_full() {
         return;
     };
     let max_vma_bytes = PAGE_SIZE.saturating_mul(u64::try_from(MAX_PAGES_PER_VMA).unwrap_or(0));
-    let full_vmas = TOTAL_SAFE_PAGES
-        .checked_div(MAX_PAGES_PER_VMA)
-        .unwrap_or(0);
+    let full_vmas = TOTAL_SAFE_PAGES.checked_div(MAX_PAGES_PER_VMA).unwrap_or(0);
     let mut first_addr = None;
     for _ in 0..full_vmas {
         let Ok(a) = mm.sys_mmap_anon(parent, VirtAddr(DEFAULT_MMAP_BASE), max_vma_bytes, PROT_RW)

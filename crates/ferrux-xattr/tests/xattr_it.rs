@@ -32,7 +32,10 @@ fn namespace_validation_accepts_known_and_rejects_invalid() {
         Err(XattrError::InvalidArgument)
     );
     // Empty suffix after namespace prefix
-    assert_eq!(validate_name("user.", 255), Err(XattrError::InvalidArgument));
+    assert_eq!(
+        validate_name("user.", 255),
+        Err(XattrError::InvalidArgument)
+    );
     assert_eq!(
         validate_name("security.", 255),
         Err(XattrError::InvalidArgument)

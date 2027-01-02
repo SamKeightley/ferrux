@@ -257,8 +257,7 @@ impl<const CAP: usize> Memfd<CAP> {
         if !self.flags.allow_sealing || (self.seals & F_SEAL_SEAL) != 0 {
             return Err(Errno::Eperm);
         }
-        let adding_write_seal =
-            (seals & F_SEAL_WRITE) != 0 && (self.seals & F_SEAL_WRITE) == 0;
+        let adding_write_seal = (seals & F_SEAL_WRITE) != 0 && (self.seals & F_SEAL_WRITE) == 0;
         if adding_write_seal && self.writable_mappings > 0 {
             return Err(Errno::Ebusy);
         }
@@ -456,7 +455,10 @@ impl<const MAX_FDS: usize, const CAP: usize> MemfdTable<MAX_FDS, CAP> {
 
     /// Adds seals (`F_ADD_SEALS`) to `id`.
     pub fn f_add_seals(&mut self, id: MemfdId<CAP>, seals: u32) -> Result<u32, Errno> {
-        self.fds.get_mut(id.0).ok_or(Errno::Ebadf)?.f_add_seals(seals)
+        self.fds
+            .get_mut(id.0)
+            .ok_or(Errno::Ebadf)?
+            .f_add_seals(seals)
     }
 
     /// Registers a writable mapping against `id`.
@@ -476,12 +478,18 @@ impl<const MAX_FDS: usize, const CAP: usize> MemfdTable<MAX_FDS, CAP> {
 
     /// Writes `src` into `id` starting at `offset`.
     pub fn write(&mut self, id: MemfdId<CAP>, offset: usize, src: &[u8]) -> Result<usize, Errno> {
-        self.fds.get_mut(id.0).ok_or(Errno::Ebadf)?.write(offset, src)
+        self.fds
+            .get_mut(id.0)
+            .ok_or(Errno::Ebadf)?
+            .write(offset, src)
     }
 
     /// Truncates `id` to `new_size`.
     pub fn truncate(&mut self, id: MemfdId<CAP>, new_size: usize) -> Result<(), Errno> {
-        self.fds.get_mut(id.0).ok_or(Errno::Ebadf)?.truncate(new_size)
+        self.fds
+            .get_mut(id.0)
+            .ok_or(Errno::Ebadf)?
+            .truncate(new_size)
     }
 
     /// Computes a deterministic 64-bit FNV-1a digest over all open memfds.

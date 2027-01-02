@@ -68,7 +68,10 @@ fn equal_cost_multi_task_virtual_runtime_fairness() -> Result<(), Errno> {
 
     for _ in 0..total_steps {
         let curr_pid = sched.current_task().ok_or(Errno::Esrch)?.pid;
-        let idx = pids.iter().position(|&p| p == curr_pid).ok_or(Errno::Esrch)?;
+        let idx = pids
+            .iter()
+            .position(|&p| p == curr_pid)
+            .ok_or(Errno::Esrch)?;
         if let Some(slot) = runs.get_mut(idx) {
             *slot = slot.saturating_add(1);
         }
@@ -256,7 +259,10 @@ fn sleep_wake_clamp_never_lowers_vruntime_and_handles_all_sleeping() -> Result<(
     // Wake p3 first while no other task is runnable; its vruntime must be preserved.
     let p3_before = sched.lookup_by_pid(p3).ok_or(Errno::Esrch)?.1.vruntime_ns;
     assert_eq!(sched.wake_due_tasks(350), 1);
-    assert_eq!(sched.lookup_by_pid(p3).ok_or(Errno::Esrch)?.1.vruntime_ns, p3_before);
+    assert_eq!(
+        sched.lookup_by_pid(p3).ok_or(Errno::Esrch)?.1.vruntime_ns,
+        p3_before
+    );
     assert_eq!(sched.current_task().map(|t| t.pid), Some(p3));
     sched.verify_invariants()?;
 

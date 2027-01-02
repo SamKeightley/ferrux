@@ -7,8 +7,8 @@ use ferrux_hal_rv64gc::csr::{
 };
 use ferrux_hal_rv64gc::irq::{CLINT_DEFAULT_BASE, ClintLayout, PLIC_DEFAULT_BASE, PlicLayout};
 use ferrux_hal_rv64gc::paging::{
-    Asid, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X, PagingMode, PteFlags, Satp, SvPte,
-    is_canonical_sv39, is_canonical_sv48, vpn_index,
+    Asid, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X, PagingMode, PteFlags, Satp, SvPte, is_canonical_sv39,
+    is_canonical_sv48, vpn_index,
 };
 use ferrux_hal_tcb::{PageTableContract, PhysAddr};
 use ferrux_types::{Errno, PAGE_SIZE, Pid, VirtAddr};

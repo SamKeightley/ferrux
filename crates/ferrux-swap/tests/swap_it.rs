@@ -70,14 +70,8 @@ fn swapon_duplicate_ebusy_and_swapoff_protection() {
     // Double free and out-of-range free -> EINVAL
     assert_eq!(mgr.free_slot(e1), Ok(()));
     assert_eq!(mgr.free_slot(e1), Err(Errno::Einval));
-    assert_eq!(
-        mgr.free_slot(SwapEntry::encode(id, 99)),
-        Err(Errno::Einval)
-    );
-    assert_eq!(
-        mgr.free_slot(SwapEntry::encode(999, 0)),
-        Err(Errno::Enoent)
-    );
+    assert_eq!(mgr.free_slot(SwapEntry::encode(id, 99)), Err(Errno::Einval));
+    assert_eq!(mgr.free_slot(SwapEntry::encode(999, 0)), Err(Errno::Enoent));
 
     // Now all slots are free: swapoff succeeds; second swapoff -> ENOENT
     assert_eq!(mgr.swapoff(b"swap0"), Ok(()));

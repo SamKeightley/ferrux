@@ -103,17 +103,24 @@ fn keyring_linking_recursive_request_and_unlink() {
 #[test]
 fn permission_enforcement_across_pos_usr_grp_oth() {
     let mut tbl: KeyringTable<8> = KeyringTable::new();
-    let Ok(perm) =
-        KeyPerm::from_raw(KEY_POS_SEARCH | KEY_USR_VIEW | KEY_USR_READ | KEY_USR_WRITE | KEY_GRP_READ | KEY_OTH_VIEW)
-    else {
+    let Ok(perm) = KeyPerm::from_raw(
+        KEY_POS_SEARCH | KEY_USR_VIEW | KEY_USR_READ | KEY_USR_WRITE | KEY_GRP_READ | KEY_OTH_VIEW,
+    ) else {
         return;
     };
     let Ok(kr_perm) = KeyPerm::from_raw(KEY_POS_ALL | KEY_USR_ALL) else {
         return;
     };
 
-    let Ok(kr) = tbl.add_key(KeyType::Keyring, "session", &[], None, kr_perm, owner(), None)
-    else {
+    let Ok(kr) = tbl.add_key(
+        KeyType::Keyring,
+        "session",
+        &[],
+        None,
+        kr_perm,
+        owner(),
+        None,
+    ) else {
         return;
     };
     let Ok(k) = tbl.add_key(KeyType::User, "cred", b"pw", Some(kr), perm, owner(), None) else {
@@ -131,10 +138,7 @@ fn permission_enforcement_across_pos_usr_grp_oth() {
         tbl.update(k, b"bad", group_peer(), false),
         Err(KeyError::Eacces)
     );
-    assert_eq!(
-        tbl.revoke(k, group_peer(), false),
-        Err(KeyError::Eacces)
-    );
+    assert_eq!(tbl.revoke(k, group_peer(), false), Err(KeyError::Eacces));
 
     // Other user cannot read or search without possession.
     assert_eq!(
@@ -243,9 +247,18 @@ fn capacity_limits_and_deterministic_hash_state() {
         return;
     };
 
-    assert!(tbl.add_key(KeyType::User, "k1", b"a", None, perm, owner(), None).is_ok());
-    assert!(tbl.add_key(KeyType::User, "k2", b"b", None, perm, owner(), None).is_ok());
-    assert!(tbl.add_key(KeyType::User, "k3", b"c", None, perm, owner(), None).is_ok());
+    assert!(
+        tbl.add_key(KeyType::User, "k1", b"a", None, perm, owner(), None)
+            .is_ok()
+    );
+    assert!(
+        tbl.add_key(KeyType::User, "k2", b"b", None, perm, owner(), None)
+            .is_ok()
+    );
+    assert!(
+        tbl.add_key(KeyType::User, "k3", b"c", None, perm, owner(), None)
+            .is_ok()
+    );
     assert_eq!(
         tbl.add_key(KeyType::User, "k4", b"d", None, perm, owner(), None),
         Err(KeyError::Enospc)
@@ -258,10 +271,22 @@ fn capacity_limits_and_deterministic_hash_state() {
     };
     for i in 0..MAX_LINKS_PER_KEYRING {
         let desc = format!("k{i}");
-        assert!(link_tbl.add_key(KeyType::User, &desc, b"x", Some(kr), perm, owner(), None).is_ok());
+        assert!(
+            link_tbl
+                .add_key(KeyType::User, &desc, b"x", Some(kr), perm, owner(), None)
+                .is_ok()
+        );
     }
     assert_eq!(
-        link_tbl.add_key(KeyType::User, "overflow", b"x", Some(kr), perm, owner(), None),
+        link_tbl.add_key(
+            KeyType::User,
+            "overflow",
+            b"x",
+            Some(kr),
+            perm,
+            owner(),
+            None
+        ),
         Err(KeyError::Enospc)
     );
 

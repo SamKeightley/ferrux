@@ -5,7 +5,7 @@ edition = "2024"
 license = "GPL-2.0-only"
 description = "Native no-unsafe, zero-dependency Rust port of the Linux kernel"
 publish = false
-repository = "https://github.com/SamKeightley/ferrux"
+repository = "https://github.com/stkeights/ferrux"
 
 [lib]
 name = "ferrux"
@@ -137,7 +137,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "GPL-2.0-only"
-repository = "https://github.com/SamKeightley/ferrux"
+repository = "https://github.com/stkeights/ferrux"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -152,3 +152,10 @@ todo = "deny"
 unimplemented = "deny"
 indexing_slicing = "deny"
 arithmetic_side_effects = "deny"
+
+[profile.dev]
+debug = "limited"
+
+[profile.dbg]
+inherits = "dev"
+debug = "full"

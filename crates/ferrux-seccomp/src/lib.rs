@@ -595,12 +595,13 @@ impl SeccompFilter {
                     let size = insn.code & BPF_SIZE_MASK;
                     a = match (mode, size) {
                         (BPF_IMM, BPF_W) => insn.k,
-                        (BPF_ABS, BPF_W) => data
-                            .read_u32(insn.k)
-                            .map_err(|_| SeccompError::InvalidDataOffset {
-                                index: pc,
-                                offset: insn.k,
-                            })?,
+                        (BPF_ABS, BPF_W) => {
+                            data.read_u32(insn.k)
+                                .map_err(|_| SeccompError::InvalidDataOffset {
+                                    index: pc,
+                                    offset: insn.k,
+                                })?
+                        }
                         (BPF_ABS, BPF_H) => u32::from(data.read_u16(insn.k).map_err(|_| {
                             SeccompError::InvalidDataOffset {
                                 index: pc,
@@ -613,13 +614,12 @@ impl SeccompFilter {
                                 offset: insn.k,
                             }
                         })?),
-                        (BPF_MEM, BPF_W) => mem
-                            .get(insn.k as usize)
-                            .copied()
-                            .ok_or(SeccompError::InvalidScratchSlot {
+                        (BPF_MEM, BPF_W) => mem.get(insn.k as usize).copied().ok_or(
+                            SeccompError::InvalidScratchSlot {
                                 index: pc,
                                 slot: insn.k,
-                            })?,
+                            },
+                        )?,
                         _ => {
                             return Err(SeccompError::UnsupportedInstruction {
                                 index: pc,
@@ -634,13 +634,12 @@ impl SeccompFilter {
                     let size = insn.code & BPF_SIZE_MASK;
                     x = match (mode, size) {
                         (BPF_IMM, BPF_W) => insn.k,
-                        (BPF_MEM, BPF_W) => mem
-                            .get(insn.k as usize)
-                            .copied()
-                            .ok_or(SeccompError::InvalidScratchSlot {
+                        (BPF_MEM, BPF_W) => mem.get(insn.k as usize).copied().ok_or(
+                            SeccompError::InvalidScratchSlot {
                                 index: pc,
                                 slot: insn.k,
-                            })?,
+                            },
+                        )?,
                         _ => {
                             return Err(SeccompError::UnsupportedInstruction {
                                 index: pc,
@@ -651,22 +650,22 @@ impl SeccompFilter {
                     pc = pc.saturating_add(1);
                 }
                 BPF_ST => {
-                    let slot = mem
-                        .get_mut(insn.k as usize)
-                        .ok_or(SeccompError::InvalidScratchSlot {
-                            index: pc,
-                            slot: insn.k,
-                        })?;
+                    let slot =
+                        mem.get_mut(insn.k as usize)
+                            .ok_or(SeccompError::InvalidScratchSlot {
+                                index: pc,
+                                slot: insn.k,
+                            })?;
                     *slot = a;
                     pc = pc.saturating_add(1);
                 }
                 BPF_STX => {
-                    let slot = mem
-                        .get_mut(insn.k as usize)
-                        .ok_or(SeccompError::InvalidScratchSlot {
-                            index: pc,
-                            slot: insn.k,
-                        })?;
+                    let slot =
+                        mem.get_mut(insn.k as usize)
+                            .ok_or(SeccompError::InvalidScratchSlot {
+                                index: pc,
+                                slot: insn.k,
+                            })?;
                     *slot = x;
                     pc = pc.saturating_add(1);
                 }

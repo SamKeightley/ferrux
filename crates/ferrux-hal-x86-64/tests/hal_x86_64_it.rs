@@ -47,14 +47,23 @@ fn gdt_tss_and_idt_layouts_round_trip() -> Result<(), Errno> {
     tss.verify()?;
     let bytes = tss.to_bytes();
     assert_eq!(bytes.len(), TSS_SIZE_BYTES);
-    assert_eq!(u16::from_le_bytes([bytes[102], bytes[103]]), TSS_SIZE_BYTES as u16);
+    assert_eq!(
+        u16::from_le_bytes([bytes[102], bytes[103]]),
+        TSS_SIZE_BYTES as u16
+    );
 
     let bad_tss = TaskStateSegment64::new(0xFFFF_8000_0030_0008, [0; 7]);
     assert_eq!(bad_tss.verify(), Err(Errno::Einval));
 
     let mut idt = IdtLayout::new();
     let handler = 0xFFFF_8000_0000_8040;
-    let gate = IdtEntry64::new(handler, KERNEL_CS_SELECTOR, 1, 0, IdtGateType::InterruptGate)?;
+    let gate = IdtEntry64::new(
+        handler,
+        KERNEL_CS_SELECTOR,
+        1,
+        0,
+        IdtGateType::InterruptGate,
+    )?;
     assert_eq!(gate.handler_addr(), handler);
     assert_eq!(gate.selector(), KERNEL_CS_SELECTOR);
     assert_eq!(gate.ist(), 1);
@@ -66,7 +75,13 @@ fn gdt_tss_and_idt_layouts_round_trip() -> Result<(), Errno> {
     assert_eq!(idt.get_entry(0x20), Some(gate));
     idt.verify()?;
     assert_eq!(
-        IdtEntry64::new(0x0001_0000_0000_0000, KERNEL_CS_SELECTOR, 0, 0, IdtGateType::TrapGate),
+        IdtEntry64::new(
+            0x0001_0000_0000_0000,
+            KERNEL_CS_SELECTOR,
+            0,
+            0,
+            IdtGateType::TrapGate
+        ),
         Err(Errno::Einval)
     );
     Ok(())
@@ -80,7 +95,10 @@ fn paging_pcid_cr3_and_va_split() -> Result<(), Errno> {
     assert_eq!(cr3.pml4_phys(), PhysAddr(0x0020_0000));
     assert_eq!(cr3.pcid().get(), 42);
     assert!(cr3.no_flush());
-    assert_eq!(Cr3Value::new(PhysAddr(0x0020_0001), pcid, false), Err(Errno::Einval));
+    assert_eq!(
+        Cr3Value::new(PhysAddr(0x0020_0001), pcid, false),
+        Err(Errno::Einval)
+    );
 
     let split = VirtAddrSplit::from_virt_addr(VirtAddr(0x0000_0000_0040_1234))?;
     assert_eq!(split.pml4_idx, 0);
@@ -111,10 +129,8 @@ fn paging_pcid_cr3_and_va_split() -> Result<(), Errno> {
 
 #[test]
 fn syscall_lapic_and_com1_layouts() -> Result<(), Errno> {
-    let msrs = SyscallMsrLayout::default_linux_compat(
-        0xFFFF_8000_0000_1234,
-        0xFFFF_8000_0040_0000,
-    )?;
+    let msrs =
+        SyscallMsrLayout::default_linux_compat(0xFFFF_8000_0000_1234, 0xFFFF_8000_0040_0000)?;
     msrs.validate()?;
     assert_eq!((msrs.star >> 32) as u16, KERNEL_CS_SELECTOR);
     assert_eq!((msrs.star >> 48) as u16, 0x10);
@@ -195,9 +211,15 @@ fn mock_hal_page_table_contract_invariants_and_determinism() -> Result<(), Errno
     assert_eq!(a.com1_tx_log(), b"OK");
     assert_eq!(a.hash_state(), b.hash_state());
 
-    assert_eq!(a.unmap_page(Pid(1), VirtAddr(0x40_0000)), Ok(PhysAddr(0x80_0000)));
+    assert_eq!(
+        a.unmap_page(Pid(1), VirtAddr(0x40_0000)),
+        Ok(PhysAddr(0x80_0000))
+    );
     assert_eq!(a.mapping_count(), 1);
-    assert_eq!(a.unmap_page(Pid(1), VirtAddr(0x40_0000)), Err(Errno::Enoent));
+    assert_eq!(
+        a.unmap_page(Pid(1), VirtAddr(0x40_0000)),
+        Err(Errno::Enoent)
+    );
     assert_ne!(a.hash_state(), b.hash_state());
     a.verify_invariants()?;
     Ok(())

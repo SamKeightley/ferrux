@@ -134,7 +134,9 @@ impl<'a> Ext2Fs<'a> {
         vfs_path: &str,
     ) -> Result<GenId<VfsInode>, Errno> {
         let vfs_bytes = vfs_path.as_bytes();
-        if vfs_bytes.is_empty() || vfs_bytes.len() > MAX_PATH_LEN || vfs_bytes.first() != Some(&b'/')
+        if vfs_bytes.is_empty()
+            || vfs_bytes.len() > MAX_PATH_LEN
+            || vfs_bytes.first() != Some(&b'/')
         {
             return Err(Errno::Einval);
         }

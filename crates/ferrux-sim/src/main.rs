@@ -255,10 +255,7 @@ fn execute_dst_trial(
                 }))?,
                 8 => {
                     if let Some(addr) = last_mmap.take() {
-                        kernel.step(KernelEvent::Syscall(SyscallReq::Munmap {
-                            addr,
-                            len: 4096,
-                        }))?
+                        kernel.step(KernelEvent::Syscall(SyscallReq::Munmap { addr, len: 4096 }))?
                     } else {
                         kernel.step(KernelEvent::Syscall(SyscallReq::Brk { new_brk: None }))?
                     }
@@ -418,7 +415,9 @@ fn run_dst() -> Result<(), String> {
 
     println!("ferrux Deterministic Simulation Testing (DST) PASSED");
     println!("  Seeds              : {total_seeds} ({parity_passed}/{total_seeds} digest parity)");
-    println!("  Steps              : {total_steps} ({STEPS_PER_SEED} per seed, 2 independent replays each)");
+    println!(
+        "  Steps              : {total_steps} ({STEPS_PER_SEED} per seed, 2 independent replays each)"
+    );
     println!(
         "  Syscalls           : {} ok, {} err",
         aggregate_outcomes.syscalls_ok, aggregate_outcomes.syscall_errors

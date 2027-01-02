@@ -178,9 +178,7 @@ pub struct MountTable<const MAX_MOUNTS: usize, const MAX_PATH: usize> {
     next_id: u32,
 }
 
-impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> Default
-    for MountTable<MAX_MOUNTS, MAX_PATH>
-{
+impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> Default for MountTable<MAX_MOUNTS, MAX_PATH> {
     fn default() -> Self {
         Self::new()
     }
@@ -341,7 +339,9 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
         let _src_norm = normalize_mount_path(source)?;
         let norm = normalize_mount_path(target)?;
 
-        let (src_idx, _) = self.find_longest_prefix_index(source).ok_or(Errno::Enoent)?;
+        let (src_idx, _) = self
+            .find_longest_prefix_index(source)
+            .ok_or(Errno::Enoent)?;
         let (src_id, src_fs, src_eff) = match self.entries.get(src_idx).and_then(Option::as_ref) {
             Some(src) => (src.id, src.fs_id, src.effective_flags),
             None => return Err(Errno::Enoent),
@@ -468,9 +468,7 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
             for entry in self.entries.iter().flatten() {
                 if !entry.detached && entry.parent_id == Some(cid) {
                     let already = to_detach.iter().flatten().any(|&id| id == entry.id);
-                    if !already
-                        && let Some(dst) = to_detach.get_mut(count)
-                    {
+                    if !already && let Some(dst) = to_detach.get_mut(count) {
                         *dst = Some(entry.id);
                         count = count.saturating_add(1);
                     }

@@ -158,11 +158,7 @@ impl<const SIZE: usize, const MAX_CELLS: usize> NvmemDevice<SIZE, MAX_CELLS> {
 
     /// Returns the metadata descriptor for `id`.
     pub fn get_cell(&self, id: NvmemCellId) -> Result<NvmemCell, Errno> {
-        self.cells
-            .get(id.0)
-            .copied()
-            .flatten()
-            .ok_or(Errno::Einval)
+        self.cells.get(id.0).copied().flatten().ok_or(Errno::Einval)
     }
 
     /// Reads the entire contents of cell `id` into `dst`.
@@ -204,7 +200,10 @@ impl<const SIZE: usize, const MAX_CELLS: usize> NvmemDevice<SIZE, MAX_CELLS> {
             return Err(Errno::Einval);
         }
         let end = cell.offset.checked_add(cell.len).ok_or(Errno::Einval)?;
-        let dst = self.storage.get_mut(cell.offset..end).ok_or(Errno::Einval)?;
+        let dst = self
+            .storage
+            .get_mut(cell.offset..end)
+            .ok_or(Errno::Einval)?;
         for (out, &b) in dst.iter_mut().zip(src.iter()) {
             *out = b;
         }

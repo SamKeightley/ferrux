@@ -209,14 +209,20 @@ impl<const QSIZE: usize> SplitVirtqueue<QSIZE> {
 
     /// Writes a descriptor entry at `index` (`0..QSIZE`).
     pub fn set_desc(&mut self, index: u16, desc: VirtqDesc) -> Result<(), Errno> {
-        let slot = self.descs.get_mut(usize::from(index)).ok_or(Errno::Einval)?;
+        let slot = self
+            .descs
+            .get_mut(usize::from(index))
+            .ok_or(Errno::Einval)?;
         *slot = desc;
         Ok(())
     }
 
     /// Reads the descriptor entry at `index` (`0..QSIZE`).
     pub fn get_desc(&self, index: u16) -> Result<VirtqDesc, Errno> {
-        self.descs.get(usize::from(index)).copied().ok_or(Errno::Einval)
+        self.descs
+            .get(usize::from(index))
+            .copied()
+            .ok_or(Errno::Einval)
     }
 
     /// Validates a descriptor chain starting at `head`, rejecting out-of-bounds
@@ -278,7 +284,11 @@ impl<const QSIZE: usize> SplitVirtqueue<QSIZE> {
             return Err(Errno::Eagain);
         }
         let slot_idx = Self::slot_index(self.last_avail_idx)?;
-        let head = self.avail_ring.get(slot_idx).copied().ok_or(Errno::Einval)?;
+        let head = self
+            .avail_ring
+            .get(slot_idx)
+            .copied()
+            .ok_or(Errno::Einval)?;
         self.last_avail_idx = self.last_avail_idx.wrapping_add(1);
         Ok(head)
     }

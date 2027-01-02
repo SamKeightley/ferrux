@@ -193,10 +193,7 @@ pub const fn is_valid_magic(magic1: u32, magic2: u32) -> bool {
     }
     matches!(
         magic2,
-        LINUX_REBOOT_MAGIC2
-            | LINUX_REBOOT_MAGIC2A
-            | LINUX_REBOOT_MAGIC2B
-            | LINUX_REBOOT_MAGIC2C
+        LINUX_REBOOT_MAGIC2 | LINUX_REBOOT_MAGIC2A | LINUX_REBOOT_MAGIC2B | LINUX_REBOOT_MAGIC2C
     )
 }
 

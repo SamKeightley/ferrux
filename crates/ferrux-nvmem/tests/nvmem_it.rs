@@ -70,7 +70,10 @@ fn bounds_overlap_and_table_capacity_checks() -> Result<(), Errno> {
     // Zero length or out-of-bounds window -> EINVAL.
     assert_eq!(dev.define_cell(0, 0, false, false), Err(Errno::Einval));
     assert_eq!(dev.define_cell(12, 5, false, false), Err(Errno::Einval));
-    assert_eq!(dev.define_cell(usize::MAX, 2, false, false), Err(Errno::Einval));
+    assert_eq!(
+        dev.define_cell(usize::MAX, 2, false, false),
+        Err(Errno::Einval)
+    );
 
     let _c0 = dev.define_cell(4, 4, false, false)?;
     // Overlapping windows -> EINVAL.
@@ -85,7 +88,10 @@ fn bounds_overlap_and_table_capacity_checks() -> Result<(), Errno> {
 
     // Invalid cell ID -> EINVAL.
     assert_eq!(dev.get_cell(NvmemCellId(9)), Err(Errno::Einval));
-    assert_eq!(dev.read_cell(NvmemCellId(9), &mut [0u8; 4]), Err(Errno::Einval));
+    assert_eq!(
+        dev.read_cell(NvmemCellId(9), &mut [0u8; 4]),
+        Err(Errno::Einval)
+    );
     assert!(dev.verify_invariants());
     Ok(())
 }

@@ -997,14 +997,19 @@ mod tests {
     fn event_table_rejects_wrong_object_kind() {
         let mut tbl: EventTable<4> = EventTable::new();
         let tid = tbl.create_timerfd(1, TFD_NONBLOCK).unwrap();
-        let sid = tbl.create_signalfd(SignalMask::EMPTY, SFD_NONBLOCK).unwrap();
+        let sid = tbl
+            .create_signalfd(SignalMask::EMPTY, SFD_NONBLOCK)
+            .unwrap();
 
         assert_eq!(tbl.eventfd_read(tid), Err(Errno::Einval));
         assert_eq!(tbl.eventfd_write(tid, 1), Err(Errno::Einval));
 
         let mut out = [0u8; 8];
         assert_eq!(tbl.read_u64_bytes(sid, &mut out), Err(Errno::Einval));
-        assert_eq!(tbl.write_u64_bytes(sid, &1u64.to_le_bytes()), Err(Errno::Einval));
+        assert_eq!(
+            tbl.write_u64_bytes(sid, &1u64.to_le_bytes()),
+            Err(Errno::Einval)
+        );
         assert_eq!(tbl.verify_invariants(), Ok(()));
     }
 

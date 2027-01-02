@@ -138,9 +138,11 @@ impl ShmKey {
             }
             Self::SysV(k) => {
                 hasher.write_u32(2);
-                hasher.write_u32(k.to_ne_bytes().iter().fold(0u32, |acc, &b| {
-                    acc.wrapping_shl(8) | u32::from(b)
-                }));
+                hasher.write_u32(
+                    k.to_ne_bytes()
+                        .iter()
+                        .fold(0u32, |acc, &b| acc.wrapping_shl(8) | u32::from(b)),
+                );
             }
         }
     }
@@ -523,13 +525,7 @@ impl<const N: usize> ShmTable<N> {
     }
 
     /// Reads from segment `id` on behalf of attached process `pid`.
-    pub fn read(
-        &self,
-        id: ShmId,
-        pid: Pid,
-        offset: usize,
-        out: &mut [u8],
-    ) -> Result<usize, Errno> {
+    pub fn read(&self, id: ShmId, pid: Pid, offset: usize, out: &mut [u8]) -> Result<usize, Errno> {
         let seg = self.arena.get(id).ok_or(Errno::Enoent)?;
         seg.read(pid, offset, out)
     }
@@ -950,9 +946,7 @@ impl<const N: usize> FifoTable<N> {
             }
             if !fifo_a.unlinked {
                 for (id_b, fifo_b) in self.arena.iter() {
-                    if id_b.index() > id_a.index()
-                        && !fifo_b.unlinked
-                        && fifo_b.name == fifo_a.name
+                    if id_b.index() > id_a.index() && !fifo_b.unlinked && fifo_b.name == fifo_a.name
                     {
                         return false;
                     }
@@ -1492,8 +1486,12 @@ mod tests {
         assert_eq!(tbl.capacity(), 4);
         let pid_a = Pid(10);
         let pid_b = Pid(20);
-        let s1 = tbl.create_posix(b"/seg1", 64, pid_a, true, LogicalTick(1)).unwrap();
-        let s2 = tbl.create_posix(b"/seg2", 64, pid_a, true, LogicalTick(2)).unwrap();
+        let s1 = tbl
+            .create_posix(b"/seg1", 64, pid_a, true, LogicalTick(1))
+            .unwrap();
+        let s2 = tbl
+            .create_posix(b"/seg2", 64, pid_a, true, LogicalTick(2))
+            .unwrap();
         tbl.attach(s1, pid_a, true, LogicalTick(3)).unwrap();
         tbl.attach(s2, pid_a, true, LogicalTick(4)).unwrap();
         tbl.attach(s2, pid_b, false, LogicalTick(5)).unwrap();
@@ -1518,7 +1516,9 @@ mod tests {
     fn shm_read_only_write_and_offset_bounds() {
         let mut tbl: ShmTable<2> = ShmTable::new();
         let pid = Pid(7);
-        let id = tbl.create_sysv(IPC_PRIVATE, 16, pid, false, LogicalTick(1)).unwrap();
+        let id = tbl
+            .create_sysv(IPC_PRIVATE, 16, pid, false, LogicalTick(1))
+            .unwrap();
         tbl.attach(id, pid, false, LogicalTick(2)).unwrap();
         assert_eq!(tbl.write(id, pid, 0, b"hi"), Err(Errno::Eacces));
         let mut buf = [0u8; 8];
@@ -1530,7 +1530,9 @@ mod tests {
     #[test]
     fn shm_hash_state_into_matches_hash_state() {
         let mut tbl: ShmTable<2> = ShmTable::new();
-        let id = tbl.create_posix(b"/h", 32, Pid(1), true, LogicalTick(1)).unwrap();
+        let id = tbl
+            .create_posix(b"/h", 32, Pid(1), true, LogicalTick(1))
+            .unwrap();
         tbl.attach(id, Pid(1), true, LogicalTick(2)).unwrap();
         let mut hasher = DeterministicHasher::new();
         tbl.hash_state_into(&mut hasher);

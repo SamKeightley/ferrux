@@ -93,7 +93,9 @@ pub enum InodeKind {
     DevNull,
     DevZero,
     DevConsole,
-    Pipe { pipe_id: GenId<Pipe> },
+    Pipe {
+        pipe_id: GenId<Pipe>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1135,7 +1137,10 @@ mod tests {
         let mut effects = EffectBatch::new();
 
         let fd = vfs.sys_openat(table, b"/tmp/data.txt", rdwr_create())?;
-        assert_eq!(vfs.sys_write(table, fd, b"preserve-me", &mut effects), Ok(11));
+        assert_eq!(
+            vfs.sys_write(table, fd, b"preserve-me", &mut effects),
+            Ok(11)
+        );
 
         // Exhaust all remaining FD slots in this process table.
         let mut opened = 0usize;
@@ -1173,10 +1178,16 @@ mod tests {
 
         let fd = vfs.sys_openat(table, b"/tmp/full.bin", rdwr_create())?;
         let full = [0xABu8; MAX_FILE_BYTES];
-        assert_eq!(vfs.sys_write(table, fd, &full, &mut effects), Ok(MAX_FILE_BYTES));
+        assert_eq!(
+            vfs.sys_write(table, fd, &full, &mut effects),
+            Ok(MAX_FILE_BYTES)
+        );
 
         // Non-empty write past MAX_FILE_BYTES returns ENOSPC.
-        assert_eq!(vfs.sys_write(table, fd, b"x", &mut effects), Err(Errno::Enospc));
+        assert_eq!(
+            vfs.sys_write(table, fd, b"x", &mut effects),
+            Err(Errno::Enospc)
+        );
         // Zero-length write at EOF on a full file must succeed with Ok(0).
         assert_eq!(vfs.sys_write(table, fd, b"", &mut effects), Ok(0));
         assert_eq!(vfs.verify_invariants(), Ok(()));
@@ -1225,13 +1236,22 @@ mod tests {
         let (rfd, wfd) = vfs.insert_pipe_pair(table, pipe_id)?;
         assert_eq!(rfd, Fd(3));
         assert_eq!(wfd, Fd(4));
-        assert_eq!(vfs.pipe_id_for_fd(table, rfd)?, Some((pipe_id, true, false)));
-        assert_eq!(vfs.pipe_id_for_fd(table, wfd)?, Some((pipe_id, false, true)));
+        assert_eq!(
+            vfs.pipe_id_for_fd(table, rfd)?,
+            Some((pipe_id, true, false))
+        );
+        assert_eq!(
+            vfs.pipe_id_for_fd(table, wfd)?,
+            Some((pipe_id, false, true))
+        );
         assert_eq!(vfs.pipe_id_for_fd(table, Fd(0))?, None);
 
         let st = vfs.sys_fstat(table, rfd)?;
         assert_eq!(st.mode, S_IFIFO | 0o600);
-        assert_eq!(vfs.sys_lseek(table, rfd, 0, Whence::SeekSet), Err(Errno::Espipe));
+        assert_eq!(
+            vfs.sys_lseek(table, rfd, 0, Whence::SeekSet),
+            Err(Errno::Espipe)
+        );
         assert_eq!(vfs.verify_invariants(), Ok(()));
 
         let closed_r = vfs.close_fd(table, rfd)?;
@@ -1309,11 +1329,7 @@ mod verification {
                 truncate,
                 append: false,
             };
-            let path: &[u8] = if kani::any() {
-                b"/etc/hostname"
-            } else {
-                b"/"
-            };
+            let path: &[u8] = if kani::any() { b"/etc/hostname" } else { b"/" };
             if let Ok(fd) = vfs.sys_openat(table, path, flags) {
                 kani::assert(
                     vfs.verify_invariants().is_ok(),

@@ -385,9 +385,9 @@ impl<const N: usize> KeyringTable<N> {
     }
 
     fn find_slot_index(&self, serial: KeySerial) -> Option<usize> {
-        self.slots.iter().position(|slot| {
-            matches!(slot, Some(entry) if entry.serial == serial)
-        })
+        self.slots
+            .iter()
+            .position(|slot| matches!(slot, Some(entry) if entry.serial == serial))
     }
 
     fn get_entry(&self, serial: KeySerial) -> Result<&KeyEntry, KeyError> {
@@ -510,13 +510,7 @@ impl<const N: usize> KeyringTable<N> {
         if description.is_empty() || description.len() > MAX_DESC_LEN {
             return Err(KeyError::Einval);
         }
-        self.search_keyring(
-            key_type,
-            description.as_bytes(),
-            keyring,
-            creds,
-            0,
-        )
+        self.search_keyring(key_type, description.as_bytes(), keyring, creds, 0)
     }
 
     fn search_keyring(

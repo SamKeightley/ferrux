@@ -59,7 +59,10 @@ fn posix_range_splitting_and_coalescing() {
 
     // Lock [0, 100) exclusive.
     assert_eq!(
-        tbl.fcntl_setlk(ino, &PosixLock::new(PosixLockType::Write, range(0, 100), p1)),
+        tbl.fcntl_setlk(
+            ino,
+            &PosixLock::new(PosixLockType::Write, range(0, 100), p1)
+        ),
         Ok(())
     );
     assert_eq!(tbl.posix_lock_count(), 1);
@@ -80,15 +83,15 @@ fn posix_range_splitting_and_coalescing() {
         .collect();
     assert_eq!(
         got,
-        vec![
-            (0, 30, LockKind::Exclusive),
-            (60, 100, LockKind::Exclusive),
-        ]
+        vec![(0, 30, LockKind::Exclusive), (60, 100, LockKind::Exclusive),]
     );
 
     // Re-lock middle [30, 60) exclusive -> coalesces back into [0, 100).
     assert_eq!(
-        tbl.fcntl_setlk(ino, &PosixLock::new(PosixLockType::Write, range(30, 60), p1)),
+        tbl.fcntl_setlk(
+            ino,
+            &PosixLock::new(PosixLockType::Write, range(30, 60), p1)
+        ),
         Ok(())
     );
     assert_eq!(tbl.posix_lock_count(), 1);
@@ -151,10 +154,7 @@ fn posix_getlk_conflict_reporting_and_owner_isolation() {
     // Owner close cleanup releases all locks for p1 across inodes.
     let ino2 = InodeId(8);
     assert_eq!(
-        tbl.fcntl_setlk(
-            ino2,
-            &PosixLock::new(PosixLockType::Read, range(0, 16), p1)
-        ),
+        tbl.fcntl_setlk(ino2, &PosixLock::new(PosixLockType::Read, range(0, 16), p1)),
         Ok(())
     );
     assert_eq!(tbl.release_owner(p1), 2);

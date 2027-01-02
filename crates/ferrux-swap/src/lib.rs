@@ -417,12 +417,7 @@ impl SwapManager {
     /// Activates a swap area with the given `name`, `total_slots`, and signed `priority`.
     ///
     /// Higher `priority` values are preferred by [`Self::alloc_slot`].
-    pub fn swapon(
-        &mut self,
-        name: &[u8],
-        total_slots: usize,
-        priority: i16,
-    ) -> Result<u32, Errno> {
+    pub fn swapon(&mut self, name: &[u8], total_slots: usize, priority: i16) -> Result<u32, Errno> {
         let validated = SwapName::new(name)?;
         if total_slots == 0 || total_slots > SWAP_MAX_SLOTS {
             return Err(Errno::Einval);

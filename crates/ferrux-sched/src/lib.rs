@@ -10,12 +10,13 @@ use ferrux_vfs::FdTable;
 
 pub use fair::{
     DEFAULT_BASE_SLICE_NS, DEFAULT_WAKEUP_GRANULARITY_NS, FairPolicy, NICE_0_LOAD, NICE_LEVELS,
-    NICE_MAX, NICE_MIN, PreemptReason, SCHED_PRIO_TO_WEIGHT, SCHED_PRIO_TO_WMULT,
-    WakeupCandidate, WakeupPreemptReason, calc_delta_fair, calc_weighted_avg_vruntime,
-    check_wakeup_preempt, clamp_nice, eevdf_deadline, is_eligible, nice_to_weight, nice_to_wmult,
-    validate_nice,
+    NICE_MAX, NICE_MIN, PreemptReason, SCHED_PRIO_TO_WEIGHT, SCHED_PRIO_TO_WMULT, WakeupCandidate,
+    WakeupPreemptReason, calc_delta_fair, calc_weighted_avg_vruntime, check_wakeup_preempt,
+    clamp_nice, eevdf_deadline, is_eligible, nice_to_weight, nice_to_wmult, validate_nice,
 };
-pub use traits::{ClockSource, FairSchedulerOps, NoopObserver, RunqueueView, TaskLifecycleObserver};
+pub use traits::{
+    ClockSource, FairSchedulerOps, NoopObserver, RunqueueView, TaskLifecycleObserver,
+};
 
 pub const MAX_TASKS: usize = 16;
 pub const SYSCALL_FUEL_COST_NS: u64 = 10_000;
@@ -323,7 +324,9 @@ impl Scheduler {
                     .iter()
                     .filter_map(|(id, t)| match t.state {
                         TaskState::Exited(status) => Some((id, t.pid, status)),
-                        TaskState::Runnable | TaskState::Running | TaskState::Sleeping { .. } => None,
+                        TaskState::Runnable | TaskState::Running | TaskState::Sleeping { .. } => {
+                            None
+                        }
                     })
                     .min_by_key(|(_, pid, _)| pid.0)
             }
@@ -357,9 +360,7 @@ impl Scheduler {
             }
             task.state = TaskState::Sleeping { wake_at_ns };
         }
-        self.total_runnable_weight = self
-            .total_runnable_weight
-            .saturating_sub(subtracted_weight);
+        self.total_runnable_weight = self.total_runnable_weight.saturating_sub(subtracted_weight);
         if was_current {
             self.current = None;
             Ok(self.schedule())

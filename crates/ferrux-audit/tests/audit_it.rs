@@ -33,13 +33,27 @@ fn filter_rules_suppress_never_and_allow_always() {
         Ok(1)
     );
 
-    let suppressed = AuditEvent::new(AuditKind::Syscall, 39, Pid(42), Uid(1000), ARCH_X86_64, true);
+    let suppressed = AuditEvent::new(
+        AuditKind::Syscall,
+        39,
+        Pid(42),
+        Uid(1000),
+        ARCH_X86_64,
+        true,
+    );
     assert_eq!(audit.emit(suppressed, LogicalTick(100)), Ok(None));
     assert_eq!(audit.pending_len(), 0);
     assert_eq!(audit.next_seq(), 1);
 
     // Different arch does not match the Never rule.
-    let other_arch = AuditEvent::new(AuditKind::Syscall, 39, Pid(42), Uid(1000), ARCH_AARCH64, true);
+    let other_arch = AuditEvent::new(
+        AuditKind::Syscall,
+        39,
+        Pid(42),
+        Uid(1000),
+        ARCH_AARCH64,
+        true,
+    );
     assert_eq!(audit.emit(other_arch, LogicalTick(200)), Ok(Some(1)));
     assert_eq!(audit.pending_len(), 1);
 
