@@ -119,3 +119,78 @@ fn deterministic_hash_state_reflects_mutations() {
     b.caps.inheritable = CapSet::from_bit(CAP_NET_BIND_SERVICE).unwrap();
     assert_eq!(a.hash_state(), b.hash_state());
 }
+
+#[test]
+fn no_new_privs_blocks_setuid_and_clamps_file_caps_on_exec() {
+    let bind = CapSet::from_bit(CAP_NET_BIND_SERVICE).unwrap();
+    let raw = CapSet::from_bit(CAP_NET_RAW).unwrap();
+
+    let mut cred: Cred = Cred::unprivileged(Uid(1000), Gid(1000));
+    cred.caps.permitted = bind;
+    cred.caps.inheritable = bind;
+    cred.raise_ambient_cap(CAP_NET_BIND_SERVICE).unwrap();
+    assert!(!cred.no_new_privs());
+    assert!(cred.verify_invariants());
+
+    let before_hash = cred.hash_state();
+    cred.set_no_new_privs();
+    assert!(cred.no_new_privs());
+    assert_ne!(cred.hash_state(), before_hash);
+
+    // Attempted setuid(0), setgid(0), and extra file cap CAP_NET_RAW must all be denied/clamped.
+    let fcaps = FileCaps {
+        permitted: bind.union(raw),
+        inheritable: CapSet::EMPTY,
+        effective: true,
+    };
+    cred.execve_transition(fcaps, Some(Uid(0)), Some(Gid(0)));
+    assert_eq!(cred.euid, Uid(1000));
+    assert_eq!(cred.egid, Gid(1000));
+    assert_eq!(cred.caps.ambient, CapSet::EMPTY);
+    assert!(cred.caps.permitted.has_bit(CAP_NET_BIND_SERVICE));
+    assert!(!cred.caps.permitted.has_bit(CAP_NET_RAW));
+    assert_eq!(cred.caps.effective, bind);
+    assert!(cred.verify_invariants());
+}
+
+#[test]
+fn root_bounding_set_and_setuid_clear_ambient_on_exec() {
+    let bind = CapSet::from_bit(CAP_NET_BIND_SERVICE).unwrap();
+    let raw = CapSet::from_bit(CAP_NET_RAW).unwrap();
+
+    // Unprivileged exec with setuid change clears ambient caps even without no_new_privs.
+    let mut cred: Cred = Cred::unprivileged(Uid(1000), Gid(1000));
+    cred.caps.permitted = bind;
+    cred.caps.inheritable = bind;
+    cred.raise_ambient_cap(CAP_NET_BIND_SERVICE).unwrap();
+    cred.execve_transition(FileCaps::NONE, Some(Uid(1001)), None);
+    assert_eq!(cred.euid, Uid(1001));
+    assert_eq!(cred.caps.ambient, CapSet::EMPTY);
+    assert_eq!(cred.caps.permitted, CapSet::EMPTY);
+    assert_eq!(cred.caps.effective, CapSet::EMPTY);
+    assert!(cred.verify_invariants());
+
+    // Root exec respects dropped bounding bits.
+    let mut root: Cred = Cred::root();
+    root.drop_bounding_cap(CAP_NET_RAW).unwrap();
+    root.execve_transition(FileCaps::NONE, None, None);
+    assert!(!root.caps.permitted.has_bit(CAP_NET_RAW));
+    assert!(!root.caps.effective.has_bit(CAP_NET_RAW));
+    assert!(root.caps.permitted.has_bit(CAP_NET_BIND_SERVICE));
+    assert!(root.verify_invariants());
+    let _ = raw;
+}
+
+#[test]
+fn verify_invariants_detects_invalid_cap_subsets() {
+    let bind = CapSet::from_bit(CAP_NET_BIND_SERVICE).unwrap();
+    let mut cred: Cred = Cred::unprivileged(Uid(1000), Gid(1000));
+    assert!(cred.verify_invariants());
+
+    cred.caps.effective = bind;
+    assert!(!cred.verify_invariants());
+
+    cred.caps.effective = CapSet::EMPTY;
+    cred.caps.ambient = bind;
+    assert!(!cred.verify_invariants());
+}
