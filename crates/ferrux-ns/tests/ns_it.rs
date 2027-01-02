@@ -316,3 +316,102 @@ fn hash_state_is_deterministic_across_identical_sequences() {
     }
     assert_eq!(sum, CLONE_NEW_ALL);
 }
+
+#[test]
+fn unshare_and_setns_checked_enforce_threaded_and_ancestor_rules() {
+    let (mut table, root) = NamespaceTable::<32>::with_default_depth().expect("init table");
+    let mut child = table.clone_set(&root, CLONE_NEWUSER | CLONE_NEWNET).expect("clone");
+    let root_user = root.get(NsKind::User);
+    let child_user = child.get(NsKind::User);
+    let before = hash_state(&table);
+
+    // Multi-threaded caller cannot unshare or setns CLONE_NEWUSER.
+    assert_eq!(
+        table.unshare_checked(&mut child, CLONE_NEWUSER, true),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        table.setns_checked(&mut child, root_user, CLONE_NEWUSER, true),
+        Err(Errno::Einval)
+    );
+    assert_eq!(hash_state(&table), before);
+
+    // Even single-threaded child cannot re-enter its strict ancestor user namespace.
+    assert_eq!(
+        table.is_ancestor_or_self(root_user, child_user),
+        Ok(true)
+    );
+    assert_eq!(
+        table.is_ancestor_or_self(child_user, root_user),
+        Ok(false)
+    );
+    assert_eq!(
+        table.setns_checked(&mut child, root_user, CLONE_NEWUSER, false),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        table.validate_setns(&child, child_user, CLONE_NEWUSER, false),
+        Ok(NsKind::User)
+    );
+
+    // Single-threaded unshare of non-user namespace succeeds even when threaded=true.
+    table
+        .unshare_checked(&mut child, CLONE_NEWUTS, true)
+        .expect("threaded uts unshare");
+    assert!(table.verify_invariants().is_ok());
+
+    // Process exit reclaims only child-exclusive namespaces (user, net, uts).
+    let reclaimed = table.exit_task(&child).expect("exit child");
+    assert_eq!(reclaimed, 3);
+    assert_eq!(table.active_count(), NsKind::COUNT);
+    assert!(table.verify_invariants().is_ok());
+}
+
+#[test]
+fn hierarchical_user_ns_id_translation_maps_to_root() {
+    let (mut table, root) = NamespaceTable::<32>::with_default_depth().expect("init table");
+    let level1 = table.clone_set(&root, CLONE_NEWUSER).expect("level1 user ns");
+    let level1_user = level1.get(NsKind::User);
+    table
+        .write_uid_map(
+            level1_user,
+            &[IdMapEntry::new(0, 100_000, 1000).expect("l1 uid")],
+        )
+        .expect("write l1 uid");
+    table
+        .write_gid_map(
+            level1_user,
+            &[IdMapEntry::new(0, 200_000, 1000).expect("l1 gid")],
+        )
+        .expect("write l1 gid");
+
+    let level2 = table.clone_set(&level1, CLONE_NEWUSER).expect("level2 user ns");
+    let level2_user = level2.get(NsKind::User);
+    table
+        .write_uid_map(
+            level2_user,
+            &[IdMapEntry::new(0, 500, 100).expect("l2 uid")],
+        )
+        .expect("write l2 uid");
+    table
+        .write_gid_map(
+            level2_user,
+            &[IdMapEntry::new(0, 600, 100).expect("l2 gid")],
+        )
+        .expect("write l2 gid");
+
+    // 42 -> 542 (level1) -> 100_542 (root)
+    assert_eq!(
+        table.map_uid_hierarchical(level2_user, Uid(42)),
+        Ok(Uid(100_542))
+    );
+    assert_eq!(
+        table.map_gid_hierarchical(level2_user, Gid(7)),
+        Ok(Gid(200_607))
+    );
+    assert_eq!(
+        table.map_uid_hierarchical(level2_user, Uid(200)),
+        Err(Errno::Enoent)
+    );
+    assert!(table.verify_invariants().is_ok());
+}
