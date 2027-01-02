@@ -9,6 +9,9 @@
 
 use ferrux_types::{DeterministicHasher, Errno, Pid, VirtAddr};
 
+pub mod options;
+pub use options::*;
+
 // Linux UAPI `ptrace(2)` request numbers (`include/uapi/linux/ptrace.h`).
 pub const PTRACE_PEEKDATA: u32 = 2;
 pub const PTRACE_POKEDATA: u32 = 5;
