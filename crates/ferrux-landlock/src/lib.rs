@@ -73,6 +73,8 @@ pub const DEFAULT_MAX_DOMAIN_DEPTH: usize = 16;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum LandlockError {
+    /// `PR_SET_NO_NEW_PRIVS` not set (`EPERM`).
+    Eperm = 1,
     /// Maximum stacked domain depth exceeded (`E2BIG`).
     E2big = 7,
     /// Invalid or unknown ruleset handle (`EBADF`).
@@ -90,6 +92,7 @@ impl LandlockError {
     #[must_use]
     pub const fn to_kernel_ret(self) -> isize {
         match self {
+            Self::Eperm => -1,
             Self::E2big => -7,
             Self::Ebadf => -9,
             Self::Eacces => -13,
@@ -260,6 +263,7 @@ pub struct LandlockTable<
     next_id: u32,
     domains: [Option<DomainLayer<RULES>>; DEPTH],
     domain_depth: usize,
+    no_new_privs: bool,
 }
 
 impl<const RS: usize, const RULES: usize, const DEPTH: usize> Default
@@ -280,7 +284,59 @@ impl<const RS: usize, const RULES: usize, const DEPTH: usize> LandlockTable<RS, 
             next_id: 1,
             domains: [const { None }; DEPTH],
             domain_depth: 0,
+            no_new_privs: false,
         }
+    }
+
+    /// Returns `true` if `PR_SET_NO_NEW_PRIVS` has been latched on this table.
+    #[must_use]
+    pub const fn no_new_privs(&self) -> bool {
+        self.no_new_privs
+    }
+
+    /// Irreversibly enables `PR_SET_NO_NEW_PRIVS` for checked `restrict_self` enforcement.
+    pub fn set_no_new_privs(&mut self) {
+        self.no_new_privs = true;
+    }
+
+    /// Verifies structural invariants across rulesets, domain layers, and access masks.
+    #[must_use]
+    pub fn verify_invariants(&self) -> bool {
+        if self.ruleset_count > RS || self.domain_depth > DEPTH {
+            return false;
+        }
+        let mut actual_rs = 0usize;
+        for rs in self.rulesets.iter().flatten() {
+            actual_rs = actual_rs.saturating_add(1);
+            let mut rc = 0usize;
+            for rule in rs.rules.iter().flatten() {
+                rc = rc.saturating_add(1);
+                if !rs.handled_access_fs.contains(rule.allowed_access) {
+                    return false;
+                }
+            }
+            if rc != rs.rule_count {
+                return false;
+            }
+        }
+        if actual_rs != self.ruleset_count {
+            return false;
+        }
+        let mut actual_layers = 0usize;
+        for layer in self.domains.iter().flatten() {
+            actual_layers = actual_layers.saturating_add(1);
+            let mut rc = 0usize;
+            for rule in layer.rules.iter().flatten() {
+                rc = rc.saturating_add(1);
+                if !layer.handled_access_fs.contains(rule.allowed_access) {
+                    return false;
+                }
+            }
+            if rc != layer.rule_count {
+                return false;
+            }
+        }
+        actual_layers == self.domain_depth
     }
 
     /// Returns the number of allocated rulesets.
@@ -355,6 +411,15 @@ impl<const RS: usize, const RULES: usize, const DEPTH: usize> LandlockTable<RS, 
     ///
     /// Stacked domains intersect: every active domain must permit any requested access bit
     /// that it handles.
+    /// Enforces `ruleset` after requiring `PR_SET_NO_NEW_PRIVS`, matching Linux
+    /// `landlock_restrict_self(2)` (`-EPERM` when unset).
+    pub fn restrict_self_checked(&mut self, ruleset: RulesetId) -> Result<(), LandlockError> {
+        if !self.no_new_privs {
+            return Err(LandlockError::Eperm);
+        }
+        self.restrict_self(ruleset)
+    }
+
     pub fn restrict_self(&mut self, ruleset: RulesetId) -> Result<(), LandlockError> {
         let free_depth = self
             .domains
@@ -425,6 +490,7 @@ impl<const RS: usize, const RULES: usize, const DEPTH: usize> LandlockTable<RS, 
     pub fn hash_state(&self) -> u64 {
         let mut h = DeterministicHasher::new();
         h.write_u32(self.next_id);
+        h.write_bytes(&[u8::from(self.no_new_privs)]);
         h.write_u64(self.ruleset_count as u64);
         for (idx, slot) in self.rulesets.iter().enumerate() {
             if let Some(rs) = slot {
