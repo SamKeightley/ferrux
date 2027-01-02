@@ -93,7 +93,7 @@ pub fn linear_range_get_selector_low(r: &LinearRange, val: u32) -> Result<(u32, 
     }
     let selector = (val - r.min)
         .checked_div(r.step)
-        .map(|q| q + r.min_sel)
+        .map(|q| q.wrapping_add(r.min_sel))
         .unwrap_or(r.min_sel);
     Ok((selector, true))
 }
@@ -128,7 +128,7 @@ pub fn linear_range_get_selector_high(r: &LinearRange, val: u32) -> Result<(u32,
     let selector = if r.step == 0 {
         r.max_sel
     } else {
-        div_round_up(val - r.min, r.step) + r.min_sel
+        div_round_up(val - r.min, r.step).wrapping_add(r.min_sel)
     };
     Ok((selector, true))
 }
@@ -159,7 +159,7 @@ pub fn linear_range_get_selector_within(r: &LinearRange, val: u32) -> u32 {
     }
     (val - r.min)
         .checked_div(r.step)
-        .map(|q| q + r.min_sel)
+        .map(|q| q.wrapping_add(r.min_sel))
         .unwrap_or(r.min_sel)
 }
 
@@ -252,5 +252,13 @@ mod tests {
             linear_range_get_selector_high_array(&RANGES, 2, 60),
             Ok((7, false))
         );
+    }
+
+    #[test]
+    fn selectors_do_not_panic_on_wrapping_ranges() {
+        let wrapped = LinearRange::new(0, 10, 5, 1);
+        let _ = linear_range_get_selector_low(&wrapped, u32::MAX - 5);
+        let _ = linear_range_get_selector_high(&wrapped, u32::MAX - 5);
+        let _ = linear_range_get_selector_within(&wrapped, u32::MAX - 5);
     }
 }

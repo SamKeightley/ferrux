@@ -77,7 +77,7 @@ pub fn refcount_add_not_zero_limited(i: i32, r: &mut Refcount, limit: i32) -> bo
     if old == 0 {
         return false;
     }
-    if i > limit - old {
+    if i64::from(i) > i64::from(limit) - i64::from(old) {
         return false;
     }
     r.refs = old.wrapping_add(i);
@@ -235,6 +235,13 @@ mod tests {
         assert_eq!(r.read(), 3);
         assert!(refcount_add_not_zero_limited(1, &mut r, 4));
         assert_eq!(r.read(), 4);
+
+        // Saturated/negative counts and extreme limits must not overflow.
+        let mut sat = Refcount::new(REFCOUNT_SATURATED);
+        assert!(refcount_add_not_zero_limited(1, &mut sat, REFCOUNT_MAX));
+        assert_eq!(sat.read(), REFCOUNT_SATURATED as u32);
+        let mut pos = Refcount::new(1);
+        assert!(!refcount_add_not_zero_limited(1, &mut pos, i32::MIN));
     }
 
     #[test]

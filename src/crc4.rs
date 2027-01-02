@@ -11,6 +11,7 @@ const CRC4_TAB: [u8; 16] = [
 /// many low bits of `x` to include. `bits` is rounded up to a multiple of 4.
 #[must_use]
 pub fn crc4(mut c: u8, mut x: u64, bits: u32) -> u8 {
+    let bits = bits.min(64);
     if bits == 0 {
         x = 0;
     } else if bits < 64 {
@@ -42,5 +43,8 @@ mod tests {
         assert_eq!(crc4(0xa, 0x5, 4), 3);
         assert_eq!(crc4(0, 0xff00, 8), 0);
         assert_eq!(crc4(0, 0x1234_ffff, 16), 9);
+        // bits > 64 (including u32::MAX) must clamp to 64 without shift/add overflow.
+        assert_eq!(crc4(0, u64::MAX, 65), crc4(0, u64::MAX, 64));
+        assert_eq!(crc4(0, u64::MAX, u32::MAX), crc4(0, u64::MAX, 64));
     }
 }

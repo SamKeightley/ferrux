@@ -180,31 +180,30 @@ fn push_compat_all(out: &mut [u8], mut at: usize, bytes: &[u8]) -> usize {
     at
 }
 
-fn push_flags(out: &mut [u8], mut at: usize, flags: u32) -> usize {
-    out[at] = if flags & (1 << OF_DYNAMIC) != 0 {
-        b'D'
-    } else {
-        b'-'
-    };
-    at += 1;
-    out[at] = if flags & (1 << OF_DETACHED) != 0 {
-        b'd'
-    } else {
-        b'-'
-    };
-    at += 1;
-    out[at] = if flags & (1 << OF_POPULATED) != 0 {
-        b'P'
-    } else {
-        b'-'
-    };
-    at += 1;
-    out[at] = if flags & (1 << OF_POPULATED_BUS) != 0 {
-        b'B'
-    } else {
-        b'-'
-    };
-    at + 1
+fn push_flags(out: &mut [u8], at: usize, flags: u32) -> usize {
+    let bytes = [
+        if flags & (1 << OF_DYNAMIC) != 0 {
+            b'D'
+        } else {
+            b'-'
+        },
+        if flags & (1 << OF_DETACHED) != 0 {
+            b'd'
+        } else {
+            b'-'
+        },
+        if flags & (1 << OF_POPULATED) != 0 {
+            b'P'
+        } else {
+            b'-'
+        },
+        if flags & (1 << OF_POPULATED_BUS) != 0 {
+            b'B'
+        } else {
+            b'-'
+        },
+    ];
+    push(out, at, &bytes)
 }
 
 fn push_dec(out: &mut [u8], mut at: usize, mut value: u32) -> usize {
@@ -220,8 +219,10 @@ fn push_dec(out: &mut [u8], mut at: usize, mut value: u32) -> usize {
     }
     while n > 0 {
         n -= 1;
-        out[at] = digits[n];
-        at += 1;
+        if at < out.len() {
+            out[at] = digits[n];
+            at += 1;
+        }
     }
     at
 }

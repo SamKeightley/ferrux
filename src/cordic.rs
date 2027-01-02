@@ -49,10 +49,11 @@ pub fn cordic_calc_iq(theta: i32) -> CordicIq {
         q: 0,
     };
     let mut angle = 0i32;
-    let mut theta = cordic_fixed(theta);
-    let signtheta = if theta < 0 { -1 } else { 1 };
-    theta =
-        (theta + cordic_fixed(180) * signtheta) % cordic_fixed(360) - cordic_fixed(180) * signtheta;
+    let theta_fixed = i64::from(cordic_fixed(theta));
+    let signtheta = if theta_fixed < 0 { -1i64 } else { 1i64 };
+    let half = i64::from(cordic_fixed(180));
+    let full = i64::from(cordic_fixed(360));
+    let mut theta = ((theta_fixed + half * signtheta) % full - half * signtheta) as i32;
 
     let mut signx = 1;
     if cordic_float(theta) > 90 {
@@ -116,5 +117,12 @@ mod tests {
         assert_eq!(cordic_fixed(1), 1 << 16);
         assert_eq!(cordic_float(cordic_fixed(90)), 90);
         assert_eq!(cordic_float(cordic_fixed(-90)), -90);
+
+        // Extreme angles near i32 fixed-point limits must not overflow.
+        let _ = cordic_calc_iq(32700);
+        let _ = cordic_calc_iq(32767);
+        let _ = cordic_calc_iq(-32768);
+        let _ = cordic_calc_iq(i32::MAX);
+        let _ = cordic_calc_iq(i32::MIN);
     }
 }

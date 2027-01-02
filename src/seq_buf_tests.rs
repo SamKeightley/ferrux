@@ -1076,3 +1076,31 @@ fn seq_buf_print_seq_copies_used_bytes() {
     let mut empty_sink = [0u8; 1];
     assert_eq!(empty.print_seq(&mut empty_sink), 0);
 }
+
+#[test]
+fn seq_buf_scnprintf_sets_overflow_sentinel_without_panic() {
+    let mut buf = [0u8; 8];
+    let mut seq = SeqBuf::declare(&mut buf);
+    assert_eq!(seq.scnprintf(b"12345\0", &[]), 5);
+    assert!(!seq.has_overflowed());
+    assert_eq!(seq.len(), 5);
+    assert_eq!(seq.scnprintf(b"6789\0", &[]), -1);
+    assert!(seq.has_overflowed());
+    assert_eq!(seq.len(), seq.size() + 1);
+    assert_eq!(seq.str(), b"1234567");
+
+    // Exact capacity without room for NUL also overflows.
+    let mut exact = [0u8; 4];
+    let mut seq2 = SeqBuf::declare(&mut exact);
+    assert_eq!(seq2.scnprintf(b"abcd\0", &[]), -1);
+    assert!(seq2.has_overflowed());
+    assert_eq!(seq2.len(), 5);
+    assert_eq!(seq2.str(), b"abc");
+
+    // Zero-size buffer overflows safely without panicking.
+    let mut zero = [0u8; 0];
+    let mut seq0 = SeqBuf::init(&mut zero);
+    assert_eq!(seq0.scnprintf(b"a\0", &[]), -1);
+    assert!(seq0.has_overflowed());
+    assert_eq!(seq0.len(), 1);
+}

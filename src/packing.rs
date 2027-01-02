@@ -37,20 +37,23 @@ fn genmask_u8(h: usize, l: usize) -> u8 {
 }
 
 fn calculate_box_addr(logical_box: usize, len: usize, quirks: u8) -> Option<usize> {
+    if logical_box >= len {
+        return None;
+    }
     let this_group = logical_box / 4;
     let offset_of_group = if quirks & QUIRK_LSW32_IS_FIRST != 0 {
-        this_group.checked_mul(4)?
+        this_group.wrapping_mul(4)
     } else {
-        len.checked_sub((this_group + 1).checked_mul(4)?)?
+        len.wrapping_sub(this_group.wrapping_add(1).wrapping_mul(4))
     };
-    let group_size = 4.min(len.checked_sub(offset_of_group)?);
+    let group_size = 4.min(len.wrapping_sub(offset_of_group));
     let index_in_group = logical_box - this_group * 4;
     let offset_in_group = if quirks & QUIRK_LITTLE_ENDIAN != 0 {
         index_in_group
     } else {
-        group_size.checked_sub(index_in_group)?.checked_sub(1)?
+        group_size.wrapping_sub(index_in_group).wrapping_sub(1)
     };
-    let addr = offset_of_group.checked_add(offset_in_group)?;
+    let addr = offset_of_group.wrapping_add(offset_in_group);
     (addr < len).then_some(addr)
 }
 
@@ -119,8 +122,11 @@ fn unpack_from(pbuf: &[u8], startbit: usize, endbit: usize, quirks: u8) -> Resul
 }
 
 fn check_range(startbit: usize, endbit: usize, pbuflen: usize) -> Result<usize, Errno> {
-    if startbit < endbit || startbit >= 8 * pbuflen {
+    if startbit < endbit || startbit >= pbuflen.saturating_mul(8) {
         return Err(Errno::Inval);
+    }
+    if startbit - endbit >= 64 {
+        return Err(Errno::Range);
     }
     Ok(startbit - endbit + 1)
 }
@@ -652,5 +658,32 @@ mod tests {
         let mut wide = [0u8; 16];
         assert_eq!(pack(&mut wide, 1, 64, 0, 0), Err(Errno::Range));
         assert_eq!(unpack(&wide, 64, 0, 0), Err(Errno::Range));
+    }
+
+    #[test]
+    fn non_four_byte_buffers_pack_and_unpack() {
+        // 1-byte buffer
+        let mut b1 = [0u8; 1];
+        pack(&mut b1, 0xab, 7, 0, 0).unwrap();
+        assert_eq!(b1, [0xab]);
+        assert_eq!(unpack(&b1, 7, 0, 0).unwrap(), 0xab);
+
+        // 3-byte buffer (big-endian)
+        let mut b3 = [0u8; 3];
+        pack(&mut b3, 0x123456, 23, 0, 0).unwrap();
+        assert_eq!(b3, [0x12, 0x34, 0x56]);
+        assert_eq!(unpack(&b3, 23, 0, 0).unwrap(), 0x123456);
+
+        // 5-byte buffer crossing the incomplete MSB group
+        let mut b5 = [0u8; 5];
+        pack(&mut b5, 0x12_3456_789a, 39, 0, 0).unwrap();
+        assert_eq!(b5, [0x12, 0x34, 0x56, 0x78, 0x9a]);
+        assert_eq!(unpack(&b5, 39, 0, 0).unwrap(), 0x12_3456_789a);
+
+        // 6-byte buffer high bits (bits 47..32 sit in the partial 2-byte MSB group)
+        let mut b6 = [0u8; 6];
+        pack(&mut b6, 0xcafe, 47, 32, 0).unwrap();
+        assert_eq!(b6, [0xca, 0xfe, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(unpack(&b6, 47, 32, 0).unwrap(), 0xcafe);
     }
 }

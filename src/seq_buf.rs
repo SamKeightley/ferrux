@@ -10,7 +10,7 @@ use crate::bprintf::bstr_printf;
 use crate::errno::Errno;
 use crate::hex::{DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET, hex_dump_to_buffer};
 use crate::string::{sized_strscpy, strchr, strnlen};
-use crate::vsprintf::{PrintfArg, vscnprintf, vsnprintf};
+use crate::vsprintf::{PrintfArg, vsnprintf};
 
 const MAX_MEMHEX_BYTES: usize = 8;
 const HEX_CHARS: usize = MAX_MEMHEX_BYTES * 2 + 1;
@@ -233,11 +233,10 @@ impl<'a> SeqBuf<'a> {
             return;
         }
         let num = num as usize;
-        if self.len + num > self.size() {
-            self.set_overflow();
-            return;
+        match self.len.checked_add(num) {
+            Some(next) if next <= self.size() => self.len = next,
+            _ => self.set_overflow(),
         }
-        self.len += num;
     }
 
     /// Linux `seq_buf_pop`.
@@ -255,7 +254,7 @@ impl<'a> SeqBuf<'a> {
             let start = self.len;
             let room = self.size() - start;
             match vsnprintf(&mut self.buffer[start..start + room], fmt, args) {
-                Ok(written) if self.len + written < self.size() => {
+                Ok(written) if written < room => {
                     self.len += written;
                     return 0;
                 }
@@ -275,7 +274,7 @@ impl<'a> SeqBuf<'a> {
             let start = self.len;
             let room = self.size() - start;
             match bstr_printf(&mut self.buffer[start..start + room], fmt, binary) {
-                Ok(written) if self.len + written < self.size() => {
+                Ok(written) if written < room => {
                     self.len += written;
                     return 0;
                 }
@@ -289,17 +288,20 @@ impl<'a> SeqBuf<'a> {
         -1
     }
 
-    /// Append with Linux `vscnprintf`. Returns the written length, or `-1`.
+    /// Append formatted text. Returns the written length, or `-1` on overflow.
     pub fn scnprintf(&mut self, fmt: &[u8], args: &[PrintfArg<'_>]) -> i32 {
         if self.len < self.size() {
             let start = self.len;
             let room = self.size() - start;
-            if let Ok(written) = vscnprintf(&mut self.buffer[start..start + room], fmt, args) {
-                self.len += written;
-                if self.len < self.size() {
+            match vsnprintf(&mut self.buffer[start..start + room], fmt, args) {
+                Ok(written) if written < room => {
+                    self.len += written;
                     return written as i32;
                 }
-                self.len = self.size();
+                Ok(_) => {
+                    self.len = self.size();
+                }
+                Err(_) => {}
             }
         }
         self.set_overflow();
@@ -461,14 +463,14 @@ impl<'a> SeqBuf<'a> {
     }
 
     fn can_fit(&self, len: usize) -> bool {
-        self.len + len <= self.size()
+        self.len.checked_add(len).is_some_and(|n| n <= self.size())
     }
 
     fn set_overflow(&mut self) {
         if self.len < self.size() {
             self.buffer[self.len..].fill(0);
         }
-        self.len = self.size() + 1;
+        self.len = self.size().saturating_add(1);
     }
 
     fn terminate_at(&mut self) -> usize {

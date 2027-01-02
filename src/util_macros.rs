@@ -46,14 +46,15 @@ pub fn find_closest<T: ClosestInt>(x: i64, array: &[T]) -> Option<usize> {
         return None;
     }
     let last = array.len() - 1;
+    let x128 = i128::from(x);
     let mut i = 0usize;
     while i < last {
-        let left_val = array[i].as_long();
-        let right_val = array[i + 1].as_long();
+        let left_val = i128::from(array[i].as_long());
+        let right_val = i128::from(array[i + 1].as_long());
         let mid = (left_val + right_val) / 2;
-        if x <= mid {
-            let left = x - left_val;
-            let right = right_val - x;
+        if x128 <= mid {
+            let left = x128 - left_val;
+            let right = right_val - x128;
             if right < left {
                 i += 1;
             }
@@ -73,14 +74,15 @@ pub fn find_closest_descending<T: ClosestInt>(x: i64, array: &[T]) -> Option<usi
     if array.is_empty() {
         return None;
     }
+    let x128 = i128::from(x);
     let mut i = array.len() - 1;
     while i >= 1 {
-        let cur = array[i].as_long();
-        let prev = array[i - 1].as_long();
+        let cur = i128::from(array[i].as_long());
+        let prev = i128::from(array[i - 1].as_long());
         let mid = (cur + prev) / 2;
-        if x <= mid {
-            let left = x - cur;
-            let right = prev - x;
+        if x128 <= mid {
+            let left = x128 - cur;
+            let right = prev - x128;
             if right < left {
                 i -= 1;
             }
@@ -296,5 +298,13 @@ mod tests {
         assert_eq!(find_closest_descending(1, &empty), None);
         assert_eq!(find_closest(9, &[4]), Some(0));
         assert_eq!(find_closest_descending(9, &[4]), Some(0));
+
+        // Extreme i64 values must not overflow mid or distance calculations.
+        let asc = [i64::MIN, i64::MAX - 10, i64::MAX];
+        assert_eq!(find_closest(i64::MIN, &asc), Some(0));
+        assert_eq!(find_closest(i64::MAX, &asc), Some(2));
+        let desc = [i64::MAX, i64::MAX - 10, i64::MIN];
+        assert_eq!(find_closest_descending(i64::MIN, &desc), Some(2));
+        assert_eq!(find_closest_descending(i64::MAX, &desc), Some(0));
     }
 }

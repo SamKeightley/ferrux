@@ -98,6 +98,9 @@ pub fn hlist_add_head<T>(
     new: usize,
 ) -> Result<(), Errno> {
     let first = head.first;
+    if let Some(first) = first {
+        node_ref(nodes, first)?;
+    }
     {
         let node = node_mut(nodes, new)?;
         if node.hashed {
@@ -161,6 +164,9 @@ pub fn hlist_add_behind<T>(
         }
         prev_node.next
     };
+    if let Some(next) = next {
+        node_ref(nodes, next)?;
+    }
     {
         let node = node_mut(nodes, new)?;
         if node.hashed {

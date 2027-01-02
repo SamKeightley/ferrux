@@ -64,6 +64,7 @@ impl XaLimit {
 pub struct XArray<'a, T> {
     nodes: &'a mut [XaNode<T>],
     root: Option<usize>,
+    alloc_wrapped: bool,
 }
 
 fn slot_offset(index: u64, shift: u32) -> usize {
@@ -81,7 +82,11 @@ fn needed_shift(index: u64) -> u32 {
 impl<'a, T> XArray<'a, T> {
     /// Wrap a node arena. All nodes should start vacant.
     pub fn new(nodes: &'a mut [XaNode<T>]) -> Self {
-        Self { nodes, root: None }
+        Self {
+            nodes,
+            root: None,
+            alloc_wrapped: false,
+        }
     }
 
     /// Linux `xa_empty`.
@@ -94,6 +99,9 @@ impl<'a, T> XArray<'a, T> {
     #[must_use]
     pub fn load(&self, index: u64) -> Option<&T> {
         let mut node = self.root?;
+        if index > self.max_index() {
+            return None;
+        }
         loop {
             let shift = self.nodes[node].shift;
             let offset = slot_offset(index, shift);
@@ -123,12 +131,12 @@ impl<'a, T> XArray<'a, T> {
         let Some(root) = self.root else {
             return Ok(None);
         };
+        if index > self.max_index() {
+            return Ok(None);
+        }
         let old = self.take_value(root, index)?;
         self.collapse(root)?;
-        if self.nodes[root].count == 0 {
-            self.free_node(root);
-            self.root = None;
-        }
+        self.shrink_root();
         Ok(old)
     }
 
@@ -187,23 +195,24 @@ impl<'a, T> XArray<'a, T> {
         if limit.min > limit.max {
             return Err(Errno::Busy);
         }
-        let start = if *next > limit.max {
-            limit.min
-        } else if *next > limit.min {
-            *next
-        } else {
-            limit.min
-        };
-        let (id, wrapped) = if let Some(id) = self.find_free(start, limit.max) {
-            (id, false)
+        let start = limit.min.max(*next);
+        let (id, wrapped) = if start <= limit.max
+            && let Some(id) = self.find_free(start, limit.max)
+        {
+            (id, self.alloc_wrapped)
         } else if start > limit.min {
-            let id = self.find_free(limit.min, limit.max).ok_or(Errno::Busy)?;
+            let end = start.saturating_sub(1).min(limit.max);
+            let id = self.find_free(limit.min, end).ok_or(Errno::Busy)?;
             (id, true)
         } else {
             return Err(Errno::Busy);
         };
         self.store_value(u64::from(id), entry)?;
-        *next = id.saturating_add(1);
+        self.alloc_wrapped = false;
+        *next = id.wrapping_add(1);
+        if *next == 0 {
+            self.alloc_wrapped = true;
+        }
         Ok((id, wrapped))
     }
 
@@ -225,22 +234,38 @@ impl<'a, T> XArray<'a, T> {
 
     /// Linux `xa_find`: first present index `>= *index`, updating `*index`.
     pub fn find(&self, index: &mut u64) -> Option<&T> {
-        let start = *index;
-        let mut cursor = start;
-        loop {
-            if let Some(value) = self.load(cursor) {
-                *index = cursor;
-                return Some(value);
-            }
-            cursor = cursor.checked_add(1)?;
-            if cursor == 0 {
-                return None;
-            }
-            self.root?;
-            if cursor > self.max_index() {
-                return None;
+        let root = self.root?;
+        if *index > self.max_index() {
+            return None;
+        }
+        let (found, value) = self.find_in_node(root, *index, 0)?;
+        *index = found;
+        Some(value)
+    }
+
+    fn find_in_node(&self, node: usize, target: u64, base: u64) -> Option<(u64, &T)> {
+        let shift = self.nodes[node].shift;
+        let start_slot = if target <= base {
+            0
+        } else {
+            slot_offset(target, shift)
+        };
+        let max_slot = if shift >= 60 { 16 } else { XA_CHUNK_SIZE };
+        for slot in start_slot..max_slot {
+            let slot_base = base | ((slot as u64) << shift);
+            match &self.nodes[node].slots[slot] {
+                XaSlot::Empty => continue,
+                XaSlot::Value(value) if shift == 0 => return Some((slot_base, value)),
+                XaSlot::Value(_) => continue,
+                XaSlot::Node(child) => {
+                    let child_target = target.max(slot_base);
+                    if let Some(found) = self.find_in_node(*child, child_target, slot_base) {
+                        return Some(found);
+                    }
+                }
             }
         }
+        None
     }
 
     fn max_index(&self) -> u64 {
@@ -257,12 +282,75 @@ impl<'a, T> XArray<'a, T> {
         }
     }
 
+    fn free_node_count(&self) -> usize {
+        self.nodes.iter().filter(|n| !n.used).count()
+    }
+
+    fn nodes_needed_for(&self, index: u64) -> Result<usize, Errno> {
+        let want_shift = needed_shift(index);
+        let Some(root) = self.root else {
+            return Ok((want_shift / XA_CHUNK_SHIFT) as usize + 1);
+        };
+        let cur_shift = self.nodes[root].shift;
+        if want_shift > cur_shift {
+            let grow = ((want_shift - cur_shift) / XA_CHUNK_SHIFT) as usize;
+            let descend = (want_shift / XA_CHUNK_SHIFT) as usize;
+            return Ok(grow + descend);
+        }
+        let mut node = root;
+        loop {
+            let shift = self.nodes[node].shift;
+            if shift == 0 {
+                return Ok(0);
+            }
+            let offset = slot_offset(index, shift);
+            match self.nodes[node].slots[offset] {
+                XaSlot::Node(child) => node = child,
+                XaSlot::Empty => return Ok((shift / XA_CHUNK_SHIFT) as usize),
+                XaSlot::Value(_) => return Err(Errno::Inval),
+            }
+        }
+    }
+
     fn store_value(&mut self, index: u64, value: T) -> Result<Option<T>, Errno> {
+        let needed = self.nodes_needed_for(index)?;
+        if self.free_node_count() < needed {
+            return Err(Errno::Nomem);
+        }
         self.ensure_root(index)?;
+        if let Err(err) = self.grow_root(index) {
+            if let Some(root) = self.root {
+                let _ = self.collapse(root);
+                self.shrink_root();
+            }
+            return Err(err);
+        }
         let root = self.root.ok_or(Errno::Nomem)?;
-        self.grow_root(index)?;
-        let root = self.root.unwrap_or(root);
-        self.store_at(root, index, value)
+        let res = self.store_at(root, index, value);
+        if res.is_err() {
+            let _ = self.collapse(root);
+            self.shrink_root();
+        }
+        res
+    }
+
+    fn shrink_root(&mut self) {
+        while let Some(root) = self.root {
+            if self.nodes[root].count == 0 {
+                self.free_node(root);
+                self.root = None;
+                break;
+            }
+            if self.nodes[root].shift > 0
+                && self.nodes[root].count == 1
+                && let XaSlot::Node(child) = self.nodes[root].slots[0]
+            {
+                self.free_node(root);
+                self.root = Some(child);
+                continue;
+            }
+            break;
+        }
     }
 
     fn ensure_root(&mut self, index: u64) -> Result<(), Errno> {
@@ -471,5 +559,105 @@ mod tests {
         assert_eq!(xa.alloc_cyclic(22, limit, &mut next).unwrap(), (2, true));
         assert_eq!(next, 3);
         assert_eq!(xa.load(2), Some(&22));
+    }
+
+    #[test]
+    fn load_and_erase_do_not_alias_past_max_index() {
+        let mut nodes = arena();
+        let mut xa = XArray::new(&mut nodes);
+        xa.store(0, Some(99)).unwrap();
+        assert_eq!(xa.load(0), Some(&99));
+        assert_eq!(xa.load(64), None);
+        assert_eq!(xa.load(128), None);
+        assert_eq!(xa.load(u64::MAX), None);
+        assert_eq!(xa.erase(64).unwrap(), None);
+        assert_eq!(xa.load(0), Some(&99));
+        xa.insert(64, 100).unwrap();
+        assert_eq!(xa.load(0), Some(&99));
+        assert_eq!(xa.load(64), Some(&100));
+        assert_eq!(xa.load(4096), None);
+    }
+
+    #[test]
+    fn enomem_does_not_leak_arena_nodes() {
+        let mut nodes = [XaNode::vacant()];
+        let mut xa = XArray::new(&mut nodes);
+        // Storing at 64 requires 2 nodes (shift-6 root + shift-0 leaf).
+        assert_eq!(xa.store(64, Some(1)).unwrap_err(), Errno::Nomem);
+        assert!(xa.is_empty());
+        // The single node must still be free for index 0.
+        xa.store(0, Some(42)).unwrap();
+        assert_eq!(xa.load(0), Some(&42));
+
+        // Multi-level expansion failure must not leak intermediate nodes.
+        let mut nodes3 = [XaNode::vacant(), XaNode::vacant(), XaNode::vacant()];
+        let mut xa3 = XArray::new(&mut nodes3);
+        xa3.store(0, Some(1)).unwrap();
+        // Expanding from shift 0 to shift 12 (4096) needs 2 grow + 2 descend = 4 nodes,
+        // only 2 remain free.
+        assert_eq!(xa3.store(4096, Some(2)).unwrap_err(), Errno::Nomem);
+        assert_eq!(xa3.load(0), Some(&1));
+        assert_eq!(xa3.load(4096), None);
+        // The 2 remaining nodes must still be usable for storing at 64 (needs 2 nodes).
+        xa3.store(64, Some(3)).unwrap();
+        assert_eq!(xa3.load(64), Some(&3));
+    }
+
+    #[test]
+    fn find_walks_sparse_high_indices_in_tree_order() {
+        let mut nodes: [XaNode<u32>; 32] = core::array::from_fn(|_| XaNode::vacant());
+        let mut xa = XArray::new(&mut nodes);
+        xa.store(10, Some(10)).unwrap();
+        xa.store(1 << 40, Some(40)).unwrap();
+        xa.store(u64::MAX, Some(64)).unwrap();
+
+        let mut idx = 0;
+        assert_eq!(xa.find(&mut idx), Some(&10));
+        assert_eq!(idx, 10);
+        idx = 11;
+        assert_eq!(xa.find(&mut idx), Some(&40));
+        assert_eq!(idx, 1 << 40);
+        idx = (1 << 40) + 1;
+        assert_eq!(xa.find(&mut idx), Some(&64));
+        assert_eq!(idx, u64::MAX);
+        assert_eq!(xa.find(&mut idx), Some(&64));
+        assert_eq!(idx, u64::MAX);
+    }
+
+    #[test]
+    fn alloc_cyclic_reports_wrap_past_max_and_u32_max() {
+        let mut nodes: [XaNode<u32>; 32] = core::array::from_fn(|_| XaNode::vacant());
+        let mut xa = XArray::new(&mut nodes);
+        let limit = XaLimit { min: 1, max: 2 };
+        let mut next = 1;
+        assert_eq!(xa.alloc_cyclic(10, limit, &mut next).unwrap(), (1, false));
+        assert_eq!(xa.alloc_cyclic(20, limit, &mut next).unwrap(), (2, false));
+        assert_eq!(next, 3);
+        xa.erase(1).unwrap();
+        // next (3) > limit.max (2): must wrap to 1 and report wrapped = true.
+        assert_eq!(xa.alloc_cyclic(30, limit, &mut next).unwrap(), (1, true));
+        assert_eq!(next, 2);
+
+        let mut nodes2: [XaNode<u32>; 32] = core::array::from_fn(|_| XaNode::vacant());
+        let mut xa2 = XArray::new(&mut nodes2);
+        let hi = XaLimit {
+            min: u32::MAX - 1,
+            max: u32::MAX,
+        };
+        let mut next_hi = u32::MAX - 1;
+        assert_eq!(
+            xa2.alloc_cyclic(1, hi, &mut next_hi).unwrap(),
+            (u32::MAX - 1, false)
+        );
+        assert_eq!(
+            xa2.alloc_cyclic(2, hi, &mut next_hi).unwrap(),
+            (u32::MAX, false)
+        );
+        assert_eq!(next_hi, 0);
+        xa2.erase(u64::from(u32::MAX - 1)).unwrap();
+        assert_eq!(
+            xa2.alloc_cyclic(3, hi, &mut next_hi).unwrap(),
+            (u32::MAX - 1, true)
+        );
     }
 }

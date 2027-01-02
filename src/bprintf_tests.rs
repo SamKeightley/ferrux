@@ -40,3 +40,34 @@ fn vbin_printf_reports_needed_words_when_short() {
     );
     assert!(words > bin.len());
 }
+
+#[test]
+fn vbin_printf_handles_buffers_larger_than_1024_bytes() {
+    let payload = [b'A'; 1200];
+    let mut bin = [0u32; 400]; // 1600 bytes > 1024
+    let words = vbin_printf(
+        &mut bin,
+        b"%s:%d\0",
+        &[PrintfArg::Str(&payload), PrintfArg::Int(99)],
+    );
+    assert!(words > 256);
+    assert!(words <= bin.len());
+
+    let mut out = [0u8; 1300];
+    let len = bstr_printf(&mut out, b"%s:%d\0", &bin[..words]).expect("bstr_printf");
+    assert_eq!(len, 1203);
+    assert_eq!(&out[..1200], &payload);
+    assert_eq!(&out[1200..1203], b":99");
+}
+
+#[test]
+fn vbin_printf_roundtrips_star_ph_and_sized_ph() {
+    let data = [0xdeu8, 0xad, 0xbe, 0xef];
+    roundtrip(b"%*ph\0", &[PrintfArg::Int(4), PrintfArg::Str(&data)]);
+    roundtrip(
+        b"%*phC %d\0",
+        &[PrintfArg::Int(4), PrintfArg::Str(&data), PrintfArg::Int(7)],
+    );
+    roundtrip(b"%3phD\0", &[PrintfArg::Str(&data)]);
+    roundtrip(b"%*phN\0", &[PrintfArg::Int(2), PrintfArg::Str(&data)]);
+}

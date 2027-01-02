@@ -76,7 +76,7 @@ pub fn lockref_get(lockref: &mut Lockref) {
 #[must_use]
 pub fn lockref_get_not_zero(lockref: &mut Lockref) -> bool {
     if lockref.count > 0 {
-        lockref.count += 1;
+        lockref.count = lockref.count.wrapping_add(1);
         true
     } else {
         false
@@ -123,7 +123,7 @@ pub fn lockref_mark_dead(lockref: &mut Lockref) -> Result<(), Errno> {
 #[must_use]
 pub fn lockref_get_not_dead(lockref: &mut Lockref) -> bool {
     if lockref.count >= 0 {
-        lockref.count += 1;
+        lockref.count = lockref.count.wrapping_add(1);
         true
     } else {
         false
@@ -191,5 +191,22 @@ mod tests {
         assert!(!lockref_get_not_dead(&mut lockref));
         assert!(!lockref_get_not_zero(&mut lockref));
         assert_eq!(lockref_put_return(&mut lockref), -1);
+    }
+
+    #[test]
+    fn get_helpers_wrap_without_panic_at_i32_max() {
+        let mut lr = Lockref {
+            count: i32::MAX,
+            locked: false,
+        };
+        assert!(lockref_get_not_zero(&mut lr));
+        assert_eq!(lr.count(), i32::MIN);
+
+        let mut lr2 = Lockref {
+            count: i32::MAX,
+            locked: false,
+        };
+        assert!(lockref_get_not_dead(&mut lr2));
+        assert_eq!(lr2.count(), i32::MIN);
     }
 }

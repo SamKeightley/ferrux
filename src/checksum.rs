@@ -135,7 +135,7 @@ pub fn csum_tcpudp_nofold(saddr: u32, daddr: u32, len: u32, proto: u8, sum: u32)
     let mut s = u64::from(sum);
     s += u64::from(saddr);
     s += u64::from(daddr);
-    s += u64::from(u32::from(proto) + len) << 8;
+    s += (u64::from(proto) + u64::from(len)) << 8;
     from64to32(s)
 }
 
@@ -295,5 +295,7 @@ mod tests {
             csum_tcpudp_magic(0x0100_007f, 0x0100_007f, 8, 17, 0),
             csum_fold(csum_tcpudp_nofold(0x0100_007f, 0x0100_007f, 8, 17, 0))
         );
+        // u32::MAX length + proto must not overflow u32 addition.
+        let _ = csum_tcpudp_nofold(u32::MAX, u32::MAX, u32::MAX, 255, u32::MAX);
     }
 }

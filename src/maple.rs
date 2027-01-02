@@ -34,7 +34,7 @@ impl<T> MapleRange<T> {
 }
 
 fn gap_last(start: u64, size: u64) -> Option<u64> {
-    start.checked_add(size)?.checked_sub(1)
+    start.checked_add(size.checked_sub(1)?)
 }
 
 /// Maple tree over a caller-owned range arena.
@@ -77,8 +77,28 @@ impl<'a, T: Clone> MapleTree<'a, T> {
         if first > last {
             return Err(Errno::Inval);
         }
+        if self.slots_after_store(first, last) > self.ranges.len() {
+            return Err(Errno::Nomem);
+        }
         self.punch_hole(first, last)?;
         self.insert_occupied(first, last, entry)
+    }
+
+    fn slots_after_store(&self, first: u64, last: u64) -> usize {
+        let mut needed = 1usize;
+        for range in self.ranges.iter() {
+            if !range.occupied() {
+                continue;
+            }
+            if range.last < first || range.first > last {
+                needed += 1;
+            } else if range.first < first && range.last > last {
+                needed += 2;
+            } else if range.first < first || range.last > last {
+                needed += 1;
+            }
+        }
+        needed
     }
 
     /// Linux `mtree_insert`.
@@ -554,5 +574,57 @@ mod tests {
         let mut small = MapleTree::new(&mut tiny);
         assert_eq!(small.dup(&src).unwrap_err(), Errno::Nomem);
         assert!(small.is_empty());
+    }
+
+    #[test]
+    fn gap_last_handles_u64_max_boundary() {
+        let mut slots = arena();
+        let mut tree = MapleTree::new(&mut slots);
+        assert_eq!(tree.empty_area(u64::MAX, u64::MAX, 1).unwrap(), u64::MAX);
+        assert_eq!(tree.empty_area(1, u64::MAX, u64::MAX).unwrap(), 1);
+        assert_eq!(
+            tree.alloc_range(42, 1, u64::MAX, u64::MAX).unwrap(),
+            u64::MAX
+        );
+        assert_eq!(tree.load(u64::MAX), Some(&42));
+        assert_eq!(
+            tree.empty_area(u64::MAX, u64::MAX, 1).unwrap_err(),
+            Errno::Busy
+        );
+        assert_eq!(
+            tree.alloc_rrange(7, 1, u64::MAX - 1, u64::MAX).unwrap(),
+            u64::MAX - 1
+        );
+        assert_eq!(tree.load(u64::MAX - 1), Some(&7));
+    }
+
+    #[test]
+    fn store_range_enomem_leaves_tree_uncorrupted() {
+        // 1-slot arena splitting an existing range must fail cleanly without corrupting it.
+        let mut one = [MapleRange::vacant()];
+        let mut tree = MapleTree::new(&mut one);
+        tree.store_range(10, 20, 1).unwrap();
+        assert_eq!(tree.store_range(12, 18, 2).unwrap_err(), Errno::Nomem);
+        assert_eq!(tree.load(10), Some(&1));
+        assert_eq!(tree.load(15), Some(&1));
+        assert_eq!(tree.load(20), Some(&1));
+        // Partial overlap requiring 2 slots also leaves [10, 20] intact.
+        assert_eq!(tree.store_range(15, 25, 2).unwrap_err(), Errno::Nomem);
+        assert_eq!(tree.load(10), Some(&1));
+        assert_eq!(tree.load(20), Some(&1));
+        // Full overwrite requiring only 1 slot succeeds.
+        tree.store_range(10, 20, 9).unwrap();
+        assert_eq!(tree.load(15), Some(&9));
+
+        // 2-slot arena splitting into 3 must leave original intact.
+        let mut two = [MapleRange::vacant(), MapleRange::vacant()];
+        let mut tree2 = MapleTree::new(&mut two);
+        tree2.store_range(10, 20, 1).unwrap();
+        tree2.store_range(30, 40, 2).unwrap();
+        assert_eq!(tree2.store_range(15, 35, 3).unwrap_err(), Errno::Nomem);
+        assert_eq!(tree2.load(15), Some(&1));
+        assert_eq!(tree2.load(20), Some(&1));
+        assert_eq!(tree2.load(30), Some(&2));
+        assert_eq!(tree2.load(35), Some(&2));
     }
 }
