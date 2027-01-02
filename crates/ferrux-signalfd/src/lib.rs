@@ -14,6 +14,9 @@
 
 use ferrux_types::{DeterministicHasher, Errno, Pid, Uid};
 
+pub mod semantics;
+pub use semantics::{SIGKILL, SIGRTMIN, SIGSTOP, UNCATCHABLE_MASK_BITS};
+
 /// Fixed Linux ABI size of `struct signalfd_siginfo` in bytes.
 pub const SIGNALFD_SIGINFO_SIZE: usize = 128;
 
