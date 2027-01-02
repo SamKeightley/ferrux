@@ -11,18 +11,32 @@ repository = "https://github.com/stkeights/ferrux"
 name = "ferrux"
 path = "src/lib.rs"
 
+[features]
+default = ["ds", "fmt", "crypto", "compress"]
+ds = []
+fmt = ["ds", "crypto"]
+crypto = []
+compress = ["crypto", "ds"]
+
 [lints.rust]
 unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 [workspace]
 resolver = "2"
 members = [
     ".",
     "crates/ferrux-types",
+    "crates/ferrux-ds",
+    "crates/ferrux-traits",
     "crates/ferrux-abi",
     "crates/ferrux-elf",
     "crates/ferrux-signal",

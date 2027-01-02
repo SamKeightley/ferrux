@@ -5,6 +5,7 @@ use crate::ctype::{isdigit, isodigit, isspace, isxdigit, tolower};
 use crate::string::skip_spaces;
 
 /// One `vsscanf` destination.
+#[derive(Debug)]
 pub enum ScanArg<'a> {
     Char(&'a mut [u8]),
     Str(&'a mut [u8]),

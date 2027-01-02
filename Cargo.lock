@@ -134,6 +134,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrux-ds"
+version = "0.1.0"
+dependencies = [
+ "ferrux-types",
+]
+
+[[package]]
 name = "ferrux-edac"
 version = "0.1.0"
 dependencies = [
@@ -736,6 +743,13 @@ dependencies = [
 
 [[package]]
 name = "ferrux-tpm"
+version = "0.1.0"
+dependencies = [
+ "ferrux-types",
+]
+
+[[package]]
+name = "ferrux-traits"
 version = "0.1.0"
 dependencies = [
  "ferrux-types",

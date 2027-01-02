@@ -7,7 +7,7 @@ use crate::xz_bcj::XzBcj;
 use crate::xz_lzma2::Lzma2;
 
 /// Linux `XZ_SINGLE`.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum XzMode {
     /// Decode the whole stream in one call. The output buffer is the dictionary.
     Single,
@@ -104,6 +104,18 @@ pub struct XzDec {
     temp_size: usize,
     lzma2: Lzma2,
     bcj: XzBcj,
+}
+
+impl core::fmt::Debug for XzDec {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("XzDec")
+            .field("mode", &self.mode)
+            .field("seq", &self.seq)
+            .field("pos", &self.pos)
+            .field("check_type", &self.check_type)
+            .field("bcj_active", &self.bcj_active)
+            .finish_non_exhaustive()
+    }
 }
 
 impl XzDec {

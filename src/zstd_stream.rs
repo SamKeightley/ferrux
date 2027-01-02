@@ -10,18 +10,21 @@ const MAGIC_SKIPPABLE: u32 = 0x184D_2A50;
 const MAGIC_SKIPPABLE_MASK: u32 = 0xFFFF_FFF0;
 
 /// Linux `ZSTD_inBuffer`.
+#[derive(Debug)]
 pub struct ZstdInBuffer<'a> {
     pub src: &'a [u8],
     pub pos: usize,
 }
 
 /// Linux `ZSTD_outBuffer`.
+#[derive(Debug)]
 pub struct ZstdOutBuffer<'a> {
     pub dst: &'a mut [u8],
     pub pos: usize,
 }
 
 /// Linux `ZSTD_DStream` backed by a caller workspace.
+#[derive(Debug)]
 pub struct ZstdDStream<'a> {
     workspace: &'a mut [u8],
     dict: &'a [u8],

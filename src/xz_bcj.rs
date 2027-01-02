@@ -13,6 +13,7 @@ const BCJ_ARM64: u8 = 10;
 const BCJ_RISCV: u8 = 11;
 
 /// Linux `struct xz_dec_bcj`.
+#[derive(Debug)]
 pub struct XzBcj {
     kind: u8,
     ret: XzRet,
