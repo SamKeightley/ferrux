@@ -213,7 +213,7 @@ fn periodic_reload_catchup_overflow_and_rearm() -> Result<(), Errno> {
         Some((id, 77, true, Some(LogicalTick(125))))
     );
 
-    // Jump past several intervals; next deadline advances strictly past `now`.
+    // Jump past several intervals; hrtimer_forward preserves phase (125, 150, 175, 200 -> next 225).
     assert_eq!(
         wheel.fire_due(ClockId::MonotonicRaw, LogicalTick(210), &mut out),
         Ok(1)
@@ -221,8 +221,8 @@ fn periodic_reload_catchup_overflow_and_rearm() -> Result<(), Errno> {
     assert_eq!(
         out.first()
             .and_then(Option::as_ref)
-            .map(|f| (f.reloaded, f.next_deadline)),
-        Some((true, Some(LogicalTick(235))))
+            .map(|f| (f.overruns, f.reloaded, f.next_deadline)),
+        Some((4, true, Some(LogicalTick(225))))
     );
 
     // Cancel and re-arm reuses slot with new generation; old handle stays stale.
@@ -347,4 +347,103 @@ fn cancel_for_pid_isolation_and_deterministic_hash_replay() -> Result<(), Errno>
     assert_eq!(run(10)?, run(10)?);
     assert_ne!(run(10)?, run(11)?);
     Ok(())
+}
+
+#[test]
+fn hrtimer_forward_preserves_phase_and_overruns() {
+    use ferrux_timer::compute_hrtimer_forward;
+
+    // Non-multiple jump preserves phase: 100, 150, 200, 250, 300, 350 -> 6 overruns, next = 400.
+    assert_eq!(
+        compute_hrtimer_forward(LogicalTick(100), LogicalTick(370), 50),
+        (6, Some(LogicalTick(400)))
+    );
+
+    // Exact hit on period boundary advances strictly past now.
+    assert_eq!(
+        compute_hrtimer_forward(LogicalTick(100), LogicalTick(400), 50),
+        (7, Some(LogicalTick(450)))
+    );
+
+    // Overflowing phase-aligned expiry retires cleanly without wrapping or stalling.
+    assert_eq!(
+        compute_hrtimer_forward(LogicalTick(u64::MAX - 5), LogicalTick(u64::MAX), 100),
+        (1, None)
+    );
+
+    let mut wheel = TimerWheel::new();
+    let _ = wheel.arm(ClockId::Monotonic, Pid(42), LogicalTick(100), 50, 14, 7);
+    let mut out: [Option<FiredTimer>; 4] = [None; 4];
+    assert_eq!(
+        wheel.fire_due(ClockId::Monotonic, LogicalTick(370), &mut out),
+        Ok(1)
+    );
+    let fired = out.first().and_then(|f| f.as_ref());
+    assert_eq!(fired.map(|f| f.overruns), Some(6));
+    assert_eq!(fired.map(|f| f.reloaded), Some(true));
+    assert_eq!(fired.and_then(|f| f.next_deadline), Some(LogicalTick(400)));
+    assert_eq!(wheel.verify_invariants(), Ok(()));
+}
+
+#[test]
+fn clock_drift_bounds_and_realtime_offset() {
+    let mut wheel = TimerWheel::new();
+    assert_eq!(
+        wheel.advance_clock(ClockId::Monotonic, 1_000),
+        Ok(LogicalTick(1_000))
+    );
+    assert_eq!(wheel.realtime_offset_ns(), -1_000);
+
+    // Realtime jumps ahead of monotonic.
+    assert_eq!(
+        wheel.set_clock_checked(ClockId::Realtime, LogicalTick(2_500)),
+        Ok(2_500)
+    );
+    assert_eq!(wheel.realtime_offset_ns(), 1_500);
+
+    // Realtime may step backwards; offset tracks negative delta cleanly.
+    assert_eq!(
+        wheel.set_clock_checked(ClockId::Realtime, LogicalTick(800)),
+        Ok(-1_700)
+    );
+    assert_eq!(wheel.realtime_offset_ns(), -200);
+
+    // Monotonic rejects backward step and excessive drift.
+    assert_eq!(
+        wheel.check_clock_drift(ClockId::Monotonic, LogicalTick(999), 500),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        wheel.check_clock_drift(ClockId::Monotonic, LogicalTick(1_600), 500),
+        Err(Errno::Erange)
+    );
+    let report = wheel.check_clock_drift(ClockId::Monotonic, LogicalTick(1_250), 500);
+    assert!(report.is_ok());
+    if let Ok(r) = report {
+        assert_eq!(r.delta_ns, 250);
+    }
+
+    // Checked advance rejects u64 overflow.
+    assert_eq!(
+        wheel.advance_clock(ClockId::Monotonic, u64::MAX),
+        Err(Errno::Eoverflow)
+    );
+    assert_eq!(wheel.verify_invariants(), Ok(()));
+}
+
+#[test]
+fn peek_next_matches_canonical_fire_order() {
+    let mut wheel = TimerWheel::new();
+    let id_late = wheel.arm(ClockId::Monotonic, Pid(1), LogicalTick(50), 0, 14, 10);
+    let id_first = wheel.arm(ClockId::Monotonic, Pid(2), LogicalTick(20), 0, 14, 20);
+    let id_second = wheel.arm(ClockId::Monotonic, Pid(3), LogicalTick(20), 0, 14, 30);
+    assert!(id_late.is_ok() && id_first.is_ok() && id_second.is_ok());
+
+    let peeked = wheel.peek_next(ClockId::Monotonic);
+    assert_eq!(peeked.map(|(id, _)| id), id_first.ok());
+    assert_eq!(peeked.map(|(_, e)| e.tag), Some(20));
+
+    // Peeking does not mutate the wheel.
+    assert_eq!(wheel.len(), 3);
+    assert_eq!(wheel.verify_invariants(), Ok(()));
 }

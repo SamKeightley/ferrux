@@ -163,3 +163,107 @@ fn deterministic_hash_state_tracks_identical_runs() {
     assert_eq!(h1, h2);
     assert_ne!(h1, 0);
 }
+
+#[test]
+fn epoll_readiness_transitions_on_expiry_and_read() {
+    use ferrux_timerfd::EPOLLIN;
+
+    let mut tbl: TimerfdTable<8> = TimerfdTable::new();
+    let Ok(fd1) = tbl.timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK) else {
+        return;
+    };
+    let Ok(fd2) = tbl.timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK) else {
+        return;
+    };
+
+    assert_eq!(tbl.is_readable(fd1), Ok(false));
+    assert_eq!(tbl.poll_readiness(fd1), Ok(0));
+
+    let _ = tbl.timerfd_settime(fd1, 0, Itimerspec::from_nanos(0, 100));
+    let _ = tbl.timerfd_settime(fd2, 0, Itimerspec::from_nanos(0, 200));
+
+    assert_eq!(tbl.advance_clock(ClockId::Monotonic, 100), 1);
+    assert_eq!(tbl.is_readable(fd1), Ok(true));
+    assert_eq!(tbl.poll_readiness(fd1), Ok(EPOLLIN));
+    assert_eq!(tbl.poll_readiness(fd2), Ok(0));
+
+    let mut ready: [Option<(_, u32)>; 4] = [None; 4];
+    assert_eq!(tbl.poll_ready_fds(&mut ready), 1);
+    assert_eq!(ready.first().and_then(|x| *x), Some((fd1, EPOLLIN)));
+
+    // Reading clears EPOLLIN readiness cleanly.
+    assert_eq!(tbl.read(fd1), Ok(1));
+    assert_eq!(tbl.poll_readiness(fd1), Ok(0));
+    assert_eq!(tbl.poll_ready_fds(&mut ready), 0);
+
+    // Closed fd returns EBADF for readiness queries.
+    assert_eq!(tbl.close(fd1), Ok(()));
+    assert_eq!(tbl.poll_readiness(fd1), Err(Errno::Ebadf));
+}
+
+#[test]
+fn periodic_rollover_near_u64_max_disarms_without_refire() {
+    let mut tbl: TimerfdTable<4> = TimerfdTable::with_clocks(u64::MAX - 10, 0);
+    let Ok(fd) = tbl.timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK) else {
+        return;
+    };
+
+    // Absolute deadline at u64::MAX - 5 with interval 100 ns.
+    let res = tbl.timerfd_settime(
+        fd,
+        TFD_TIMER_ABSTIME,
+        Itimerspec::from_nanos(100, u64::MAX - 5),
+    );
+    assert_eq!(res, Ok(Itimerspec::disarmed()));
+
+    // Jump to u64::MAX: fires once, next phase-aligned expiry overflows u64::MAX, so disarm.
+    assert_eq!(tbl.advance_clock(ClockId::Monotonic, 10), 1);
+    assert_eq!(tbl.read(fd), Ok(1));
+    assert_eq!(tbl.timerfd_gettime(fd), Ok(Itimerspec::disarmed()));
+
+    // Subsequent tick must NOT re-fire at u64::MAX.
+    assert_eq!(tbl.advance_clock(ClockId::Monotonic, 0), 0);
+    assert_eq!(tbl.read(fd), Err(Errno::Eagain));
+}
+
+#[test]
+fn clock_drift_bounds_and_realtime_backward_step() {
+    let mut tbl: TimerfdTable<4> = TimerfdTable::with_clocks(1_000, 2_000);
+    assert_eq!(tbl.clock_offset_ns(), 1_000);
+
+    // Monotonic rejects backward step and excessive drift.
+    assert_eq!(
+        tbl.set_clock_checked(ClockId::Monotonic, 999),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        tbl.check_clock_drift(ClockId::Monotonic, 1_600, 500),
+        Err(Errno::Erange)
+    );
+    assert_eq!(
+        tbl.check_clock_drift(ClockId::Monotonic, 1_250, 500),
+        Ok(250)
+    );
+
+    // Arm a CLOCK_REALTIME timer at 2_500 ns (500 ns remaining).
+    let Ok(fd) = tbl.timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK) else {
+        return;
+    };
+    let _ = tbl.timerfd_settime(fd, TFD_TIMER_ABSTIME, Itimerspec::from_nanos(0, 2_500));
+
+    // Step CLOCK_REALTIME backward to 500 ns: does not expire, remaining increases to 2_000 ns.
+    assert_eq!(
+        tbl.set_clock_checked(ClockId::Realtime, 500),
+        Ok((-1_500, 0))
+    );
+    assert_eq!(tbl.clock_offset_ns(), -500);
+    assert_eq!(tbl.timerfd_gettime(fd), Ok(Itimerspec::from_nanos(0, 2_000)));
+    assert_eq!(tbl.poll_readiness(fd), Ok(0));
+
+    // Step CLOCK_REALTIME forward past expiry: fires once and becomes readable.
+    assert_eq!(
+        tbl.set_clock_checked(ClockId::Realtime, 2_500),
+        Ok((2_000, 1))
+    );
+    assert_eq!(tbl.is_readable(fd), Ok(true));
+}

@@ -150,6 +150,47 @@ pub struct TimerEntry {
     pub seq: u64,
 }
 
+/// Outcome of a clock drift/bounds check relative to the wheel's current tick.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct ClockDriftReport {
+    /// Clock domain evaluated.
+    pub clock: ClockId,
+    /// Previously recorded logical tick for `clock`.
+    pub previous: LogicalTick,
+    /// Observed candidate timestamp for `clock`.
+    pub observed: LogicalTick,
+    /// Signed difference `observed - previous` in nanoseconds.
+    pub delta_ns: i128,
+}
+
+/// Computes `(overruns, next_deadline)` using Linux `hrtimer_forward` phase-preserving semantics.
+///
+/// Uses `u128` intermediate arithmetic so large deadlines or intervals cannot wrap or stall
+/// at `<= now`. Returns `None` for `next_deadline` if the next representable phase-aligned
+/// expiry exceeds `u64::MAX`.
+#[must_use]
+pub fn compute_hrtimer_forward(
+    deadline: LogicalTick,
+    now: LogicalTick,
+    interval_ns: u64,
+) -> (u64, Option<LogicalTick>) {
+    if interval_ns == 0 {
+        return (1, None);
+    }
+    let elapsed = u128::from(now.0.saturating_sub(deadline.0));
+    let interval = u128::from(interval_ns);
+    let extra = elapsed.checked_div(interval).unwrap_or(0);
+    let periods = extra.saturating_add(1);
+    let overruns = u64::try_from(periods).unwrap_or(u64::MAX);
+    let next = periods
+        .checked_mul(interval)
+        .and_then(|offset| u128::from(deadline.0).checked_add(offset))
+        .and_then(|ns| u64::try_from(ns).ok())
+        .filter(|&ns| ns > now.0)
+        .map(LogicalTick);
+    (overruns, next)
+}
+
 /// Snapshot emitted by [`TimerWheel::fire_due`] when a timer expires.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct FiredTimer {
@@ -165,6 +206,8 @@ pub struct FiredTimer {
     pub signal_num: u32,
     /// Opaque caller-defined cookie/tag.
     pub tag: u64,
+    /// Number of expirations covered by this firing (`1` for one-shot; `>= 1` for periodic).
+    pub overruns: u64,
     /// `true` if the timer was reloaded for a subsequent periodic expiration.
     pub reloaded: bool,
     /// Next armed deadline when `reloaded` is `true`.
@@ -179,6 +222,7 @@ pub struct FiredTimer {
 pub struct TimerWheel {
     entries: Arena<TimerEntry, MAX_TIMERS>,
     clock_ticks: [LogicalTick; NUM_CLOCKS],
+    realtime_offset_ns: i128,
     next_seq: u64,
     total_armed: u64,
     total_cancelled: u64,
@@ -198,6 +242,7 @@ impl TimerWheel {
         Self {
             entries: Arena::new(),
             clock_ticks: [LogicalTick(0); NUM_CLOCKS],
+            realtime_offset_ns: 0,
             next_seq: 1,
             total_armed: 0,
             total_cancelled: 0,
@@ -238,20 +283,108 @@ impl TimerWheel {
         self.entries.get(id)
     }
 
+    /// Returns the signed offset `CLOCK_REALTIME - CLOCK_MONOTONIC` in nanoseconds.
+    #[must_use]
+    pub const fn realtime_offset_ns(&self) -> i128 {
+        self.realtime_offset_ns
+    }
+
+    /// Validates an observed timestamp against `clock`'s current tick and `max_drift_ns`.
+    ///
+    /// Monotonic clocks reject backward movement with `Err(Errno::Einval)`.
+    /// Any clock whose absolute delta exceeds `max_drift_ns` is rejected with `Err(Errno::Erange)`.
+    pub fn check_clock_drift(
+        &self,
+        clock: ClockId,
+        observed: LogicalTick,
+        max_drift_ns: u64,
+    ) -> Result<ClockDriftReport, Errno> {
+        let previous = self.clock_tick(clock);
+        if clock.is_monotonic() && observed < previous {
+            return Err(Errno::Einval);
+        }
+        let delta_ns = i128::from(observed.0).saturating_sub(i128::from(previous.0));
+        let abs_delta = delta_ns.unsigned_abs();
+        if abs_delta > u128::from(max_drift_ns) {
+            return Err(Errno::Erange);
+        }
+        Ok(ClockDriftReport {
+            clock,
+            previous,
+            observed,
+            delta_ns,
+        })
+    }
+
+    /// Updates `clock`'s timestamp without firing timers, returning the signed delta.
+    ///
+    /// Monotonic clocks reject backward movement with `Err(Errno::Einval)`.
+    /// Updates [`Self::realtime_offset_ns`] when `CLOCK_REALTIME` or `CLOCK_MONOTONIC` changes.
+    pub fn set_clock_checked(
+        &mut self,
+        clock: ClockId,
+        new_now: LogicalTick,
+    ) -> Result<i128, Errno> {
+        let previous = self.clock_tick(clock);
+        if clock.is_monotonic() && new_now < previous {
+            return Err(Errno::Einval);
+        }
+        let slot_idx = clock.slot_index();
+        if let Some(current) = self.clock_ticks.get_mut(slot_idx) {
+            *current = new_now;
+        }
+        self.sync_realtime_offset();
+        Ok(i128::from(new_now.0).saturating_sub(i128::from(previous.0)))
+    }
+
+    /// Advances `clock` forward by `delta_ns` using checked arithmetic.
+    pub fn advance_clock(
+        &mut self,
+        clock: ClockId,
+        delta_ns: u64,
+    ) -> Result<LogicalTick, Errno> {
+        let next_ns = self
+            .clock_tick(clock)
+            .0
+            .checked_add(delta_ns)
+            .ok_or(Errno::Eoverflow)?;
+        let next_tick = LogicalTick(next_ns);
+        let _ = self.set_clock_checked(clock, next_tick)?;
+        Ok(next_tick)
+    }
+
+    /// Peeks the next-to-expire timer on `clock` in canonical `(deadline, seq, id)` order.
+    #[must_use]
+    pub fn peek_next(&self, clock: ClockId) -> Option<(TimerId, TimerEntry)> {
+        let mut best: Option<(TimerId, TimerEntry)> = None;
+        for (id, entry) in self.entries.iter() {
+            if entry.clock != clock {
+                continue;
+            }
+            let replace = match best {
+                None => true,
+                Some((best_id, best_entry)) => {
+                    (entry.deadline, entry.seq, id)
+                        < (best_entry.deadline, best_entry.seq, best_id)
+                }
+            };
+            if replace {
+                best = Some((id, *entry));
+            }
+        }
+        best
+    }
+
     /// Returns the earliest pending deadline for `clock`, if any timer is armed on it.
     #[must_use]
     pub fn next_deadline(&self, clock: ClockId) -> Option<LogicalTick> {
-        let mut earliest: Option<LogicalTick> = None;
-        for (_, entry) in self.entries.iter() {
-            if entry.clock == clock {
-                earliest = match earliest {
-                    None => Some(entry.deadline),
-                    Some(cur) if entry.deadline < cur => Some(entry.deadline),
-                    Some(cur) => Some(cur),
-                };
-            }
-        }
-        earliest
+        self.peek_next(clock).map(|(_, entry)| entry.deadline)
+    }
+
+    fn sync_realtime_offset(&mut self) {
+        let real = i128::from(self.clock_tick(ClockId::Realtime).0);
+        let mono = i128::from(self.clock_tick(ClockId::Monotonic).0);
+        self.realtime_offset_ns = real.saturating_sub(mono);
     }
 
     /// Arms a new timer on `clock` with an absolute `deadline`.
@@ -410,6 +543,7 @@ impl TimerWheel {
         if let Some(current) = self.clock_ticks.get_mut(slot_idx) {
             *current = now;
         }
+        self.sync_realtime_offset();
 
         let mut fired_count: usize = 0;
 
@@ -436,26 +570,23 @@ impl TimerWheel {
                 break;
             };
 
-            let (reloaded, next_deadline) = if entry.interval_ns > 0 {
-                // Advance strictly past `now` without looping indefinitely or overflowing.
-                let next_ns = match entry.deadline.0.checked_add(entry.interval_ns) {
-                    Some(candidate) if candidate > now.0 => Some(candidate),
-                    Some(_) | None => now.0.checked_add(entry.interval_ns),
-                };
+            let (overruns, reloaded, next_deadline) = if entry.interval_ns > 0 {
+                // Advance phase-aligned strictly past `now` without overflow.
+                let (overruns, next_opt) =
+                    compute_hrtimer_forward(entry.deadline, now, entry.interval_ns);
 
-                if let Some(ns) = next_ns {
-                    let next_tick = LogicalTick(ns);
+                if let Some(next_tick) = next_opt {
                     if let Some(slot) = self.entries.get_mut(id) {
                         slot.deadline = next_tick;
                     }
-                    (true, Some(next_tick))
+                    (overruns, true, Some(next_tick))
                 } else {
                     let _ = self.entries.remove(id);
-                    (false, None)
+                    (overruns, false, None)
                 }
             } else {
                 let _ = self.entries.remove(id);
-                (false, None)
+                (1, false, None)
             };
 
             if let Some(dst) = out.get_mut(fired_count) {
@@ -466,6 +597,7 @@ impl TimerWheel {
                     deadline: entry.deadline,
                     signal_num: entry.signal_num,
                     tag: entry.tag,
+                    overruns,
                     reloaded,
                     next_deadline,
                 });
@@ -518,6 +650,11 @@ impl TimerWheel {
         if max_seq >= self.next_seq {
             return Err("max observed sequence exceeds next_seq");
         }
+        let expected_offset = i128::from(self.clock_tick(ClockId::Realtime).0)
+            .saturating_sub(i128::from(self.clock_tick(ClockId::Monotonic).0));
+        if self.realtime_offset_ns != expected_offset {
+            return Err("realtime_offset_ns does not match Realtime - Monotonic");
+        }
 
         Ok(())
     }
@@ -530,6 +667,7 @@ impl TimerWheel {
         for &tick in &self.clock_ticks {
             hasher.write_u64(tick.0);
         }
+        hasher.write_bytes(&self.realtime_offset_ns.to_le_bytes());
         hasher.write_u64(self.next_seq);
         hasher.write_u64(self.total_armed);
         hasher.write_u64(self.total_cancelled);
