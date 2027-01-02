@@ -115,6 +115,18 @@ pub struct Lzma2 {
     temp_size: usize,
 }
 
+impl core::fmt::Debug for Lzma2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Lzma2")
+            .field("mode", &self.mode)
+            .field("dict_size", &self.dict_size)
+            .field("dict_pos", &self.dict_pos)
+            .field("uncompressed", &self.uncompressed)
+            .field("compressed", &self.compressed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Lzma2 {
     /// Create an LZMA2 decoder.
     pub fn new(mode: XzMode, dict_max: u32) -> Self {

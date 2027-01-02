@@ -2,7 +2,7 @@
 //! Huffman table builder matching Linux `lib/zlib_inflate/inftrees.c`.
 
 /// One inflate decoding-table entry.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Code {
     /// Operation, extra bits, or sub-table index bits.
     pub op: u8,
@@ -20,7 +20,7 @@ pub const MAXD: usize = 592;
 const MAXBITS: usize = 15;
 
 /// Code-table kind passed to [`inflate_table`].
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CodeType {
     /// Code-length codes.
     Codes,

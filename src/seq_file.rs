@@ -30,6 +30,7 @@ pub const SEEK_CUR: i32 = 1;
 pub const SEQ_SKIP: i32 = 1;
 
 /// Linux `struct seq_file` over a caller buffer.
+#[derive(Debug)]
 pub struct SeqFile<'a> {
     buf: &'a mut [u8],
     count: usize,

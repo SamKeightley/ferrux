@@ -185,6 +185,18 @@ pub struct ZDeflate {
     input_len: usize,
 }
 
+impl core::fmt::Debug for ZDeflate {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ZDeflate")
+            .field("total_in", &self.total_in)
+            .field("total_out", &self.total_out)
+            .field("adler", &self.adler)
+            .field("ready", &self.ready)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ZDeflate {
     /// Create an uninitialized deflate stream.
     pub fn new() -> Self {

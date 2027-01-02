@@ -16,6 +16,7 @@ const MAX_MEMHEX_BYTES: usize = 8;
 const HEX_CHARS: usize = MAX_MEMHEX_BYTES * 2 + 1;
 
 /// Linux `struct seq_buf`.
+#[derive(Debug)]
 pub struct SeqBuf<'a> {
     buffer: &'a mut [u8],
     len: usize,

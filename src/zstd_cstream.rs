@@ -9,6 +9,7 @@ use crate::zstd_compress::{zstd_compress, zstd_compress_bound, zstd_compress_usi
 use crate::zstd_stream::{ZstdInBuffer, ZstdOutBuffer};
 
 /// Linux `ZSTD_CStream` backed by a caller workspace.
+#[derive(Debug)]
 pub struct ZstdCStream<'a> {
     workspace: &'a mut [u8],
     dict: &'a [u8],

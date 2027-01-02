@@ -125,6 +125,18 @@ pub struct ZInflate {
     codes: [Code; ENOUGH],
 }
 
+impl core::fmt::Debug for ZInflate {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ZInflate")
+            .field("total_in", &self.total_in)
+            .field("total_out", &self.total_out)
+            .field("adler", &self.adler)
+            .field("ready", &self.ready)
+            .field("msg", &self.msg)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for ZInflate {
     fn default() -> Self {
         Self::new()

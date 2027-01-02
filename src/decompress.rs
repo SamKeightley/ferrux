@@ -41,6 +41,7 @@ pub struct DecompressMatch {
 }
 
 /// Caller buffers used by bzip2, LZMA, and xz.
+#[derive(Debug)]
 pub struct DecompressWorkspace<'a> {
     /// Burrows-Wheeler buffer for `bunzip2`.
     pub bzip2: &'a mut [u32],

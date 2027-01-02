@@ -34,7 +34,7 @@ const BL_ORDER: [usize; BL_CODES] = [
 ];
 
 /// One Huffman node. Frequency and code share the first field in C; both are kept.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct CtData {
     pub freq: u16,
     pub code: u16,
@@ -50,6 +50,12 @@ pub struct StaticTrees {
     length_code: [u8; MAX_MATCH - MIN_MATCH + 1],
     base_length: [i32; LENGTH_CODES],
     base_dist: [i32; D_CODES],
+}
+
+impl core::fmt::Debug for StaticTrees {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("StaticTrees").finish_non_exhaustive()
+    }
 }
 
 impl StaticTrees {
@@ -162,6 +168,16 @@ pub struct TreeState {
     pub pending_len: usize,
     pub pending_out: usize,
     pub pending_size: usize,
+}
+
+impl core::fmt::Debug for TreeState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TreeState")
+            .field("last_lit", &self.last_lit)
+            .field("pending_len", &self.pending_len)
+            .field("pending_out", &self.pending_out)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TreeState {
