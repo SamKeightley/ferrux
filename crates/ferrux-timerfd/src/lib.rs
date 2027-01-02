@@ -33,6 +33,13 @@ const TFD_VALID_CREATE_FLAGS: u32 = TFD_NONBLOCK | TFD_CLOEXEC;
 pub const TFD_TIMER_ABSTIME: u32 = 0x0000_0001;
 const TFD_VALID_SETTIME_FLAGS: u32 = TFD_TIMER_ABSTIME;
 
+/// Linux `EPOLLIN` readiness bit (matches `ferrux_epoll::EpollFlags::EPOLLIN`).
+pub const EPOLLIN: u32 = 0x0000_0001;
+/// Linux `EPOLLERR` readiness bit (matches `ferrux_epoll::EpollFlags::EPOLLERR`).
+pub const EPOLLERR: u32 = 0x0000_0008;
+/// Linux `EPOLLHUP` readiness bit (matches `ferrux_epoll::EpollFlags::EPOLLHUP`).
+pub const EPOLLHUP: u32 = 0x0000_0010;
+
 /// Default fixed capacity for [`TimerfdTable`].
 pub const DEFAULT_TIMERFD_CAPACITY: usize = 64;
 
@@ -141,16 +148,28 @@ pub const fn timespec_to_nanos(ts: Timespec) -> Result<u64, Errno> {
 }
 
 /// Computes `(expirations_added, next_expiry_ns)` for a periodic timer that has reached
-/// or passed `first_expiry` at clock value `now_ns`, using checked/saturating arithmetic.
-fn compute_periodic_overrun(first_expiry: u64, now_ns: u64, interval_ns: u64) -> (u64, u64) {
-    let elapsed = now_ns.saturating_sub(first_expiry);
-    let extra = elapsed.checked_div(interval_ns).unwrap_or(0);
-    let fired = 1u64.saturating_add(extra);
-    let periods_ahead = extra.saturating_add(1);
-    let next_expiry = periods_ahead
-        .checked_mul(interval_ns)
-        .and_then(|offset| first_expiry.checked_add(offset))
-        .unwrap_or(u64::MAX);
+/// or passed `first_expiry` at clock value `now_ns`, using overflow-free `u128` arithmetic.
+///
+/// Returns `None` for `next_expiry_ns` if the next phase-aligned expiration exceeds `u64::MAX`,
+/// preventing infinite re-firing at `u64::MAX <= now_ns`.
+fn compute_periodic_overrun(
+    first_expiry: u64,
+    now_ns: u64,
+    interval_ns: u64,
+) -> (u64, Option<u64>) {
+    if interval_ns == 0 {
+        return (1, None);
+    }
+    let elapsed = u128::from(now_ns.saturating_sub(first_expiry));
+    let interval = u128::from(interval_ns);
+    let extra = elapsed.checked_div(interval).unwrap_or(0);
+    let periods = extra.saturating_add(1);
+    let fired = u64::try_from(periods).unwrap_or(u64::MAX);
+    let next_expiry = periods
+        .checked_mul(interval)
+        .and_then(|offset| u128::from(first_expiry).checked_add(offset))
+        .and_then(|ns| u64::try_from(ns).ok())
+        .filter(|&ns| ns > now_ns);
     (fired, next_expiry)
 }
 
@@ -196,6 +215,18 @@ impl TimerfdEntry {
         self.expirations
     }
 
+    /// Returns `true` when the expiration counter is non-zero (Linux `timerfd_poll` readable).
+    #[must_use]
+    pub const fn is_readable(&self) -> bool {
+        self.expirations > 0
+    }
+
+    /// Returns Linux `epoll`-compatible readiness bits (`EPOLLIN` when `expirations > 0`).
+    #[must_use]
+    pub const fn readiness_bits(&self) -> u32 {
+        if self.expirations > 0 { EPOLLIN } else { 0 }
+    }
+
     fn current_itimerspec(&self, now_ns: u64) -> Itimerspec {
         if !self.armed {
             return Itimerspec::disarmed();
@@ -216,7 +247,13 @@ impl TimerfdEntry {
             let (fired, next_expiry) =
                 compute_periodic_overrun(self.next_expiry_ns, now_ns, self.interval_ns);
             self.expirations = self.expirations.saturating_add(fired);
-            self.next_expiry_ns = next_expiry;
+            if let Some(next_ns) = next_expiry {
+                self.next_expiry_ns = next_ns;
+            } else {
+                // Next phase-aligned deadline exceeds u64::MAX: disarm cleanly.
+                self.armed = false;
+                self.next_expiry_ns = 0;
+            }
         }
     }
 }
@@ -284,6 +321,98 @@ impl<const N: usize> TimerfdTable<N> {
             ClockId::Monotonic => self.monotonic_ns,
             ClockId::Realtime => self.realtime_ns,
         }
+    }
+
+    /// Returns the signed offset `CLOCK_REALTIME - CLOCK_MONOTONIC` in nanoseconds.
+    #[must_use]
+    pub const fn clock_offset_ns(&self) -> i128 {
+        (self.realtime_ns as i128).saturating_sub(self.monotonic_ns as i128)
+    }
+
+    /// Validates `observed_ns` against `clock_id`'s current timestamp and `max_drift_ns`.
+    ///
+    /// Rejects backward movement on `CLOCK_MONOTONIC` with `Err(Errno::Einval)` and
+    /// any delta exceeding `max_drift_ns` with `Err(Errno::Erange)`.
+    pub fn check_clock_drift(
+        &self,
+        clock_id: ClockId,
+        observed_ns: u64,
+        max_drift_ns: u64,
+    ) -> Result<i128, Errno> {
+        let current = self.clock_now(clock_id);
+        if clock_id == ClockId::Monotonic && observed_ns < current {
+            return Err(Errno::Einval);
+        }
+        let delta = i128::from(observed_ns).saturating_sub(i128::from(current));
+        if delta.unsigned_abs() > u128::from(max_drift_ns) {
+            return Err(Errno::Erange);
+        }
+        Ok(delta)
+    }
+
+    /// Sets `clock_id` to `new_ns` with monotonicity bounds checks.
+    ///
+    /// Rejects backward steps on `CLOCK_MONOTONIC` with `Err(Errno::Einval)`.
+    /// Allows `CLOCK_REALTIME` to step forward (expiring due timers) or backward
+    /// (preserving armed timers with increased remaining time).
+    /// Returns `(signed_delta_ns, total_expirations_fired)`.
+    pub fn set_clock_checked(
+        &mut self,
+        clock_id: ClockId,
+        new_ns: u64,
+    ) -> Result<(i128, u64), Errno> {
+        let current = self.clock_now(clock_id);
+        if clock_id == ClockId::Monotonic && new_ns < current {
+            return Err(Errno::Einval);
+        }
+        let delta = i128::from(new_ns).saturating_sub(i128::from(current));
+        match clock_id {
+            ClockId::Monotonic => self.monotonic_ns = new_ns,
+            ClockId::Realtime => self.realtime_ns = new_ns,
+        }
+        let mut total_fired: u64 = 0;
+        if new_ns > current {
+            for (_, entry) in self.arena.iter_mut() {
+                if entry.clock_id == clock_id {
+                    let before = entry.expirations;
+                    entry.process_clock(new_ns);
+                    total_fired =
+                        total_fired.saturating_add(entry.expirations.saturating_sub(before));
+                }
+            }
+        }
+        Ok((delta, total_fired))
+    }
+
+    /// Returns `true` if `id` is live and readable (`expirations > 0`).
+    pub fn is_readable(&self, id: TimerfdId) -> Result<bool, Errno> {
+        let entry = self.arena.get(id).ok_or(Errno::Ebadf)?;
+        Ok(entry.is_readable())
+    }
+
+    /// Returns Linux `epoll`-compatible readiness bits for `id` (`EPOLLIN` or `0`).
+    pub fn poll_readiness(&self, id: TimerfdId) -> Result<u32, Errno> {
+        let entry = self.arena.get(id).ok_or(Errno::Ebadf)?;
+        Ok(entry.readiness_bits())
+    }
+
+    /// Collects all currently readable (`EPOLLIN`) descriptors in deterministic
+    /// `(index, generation)` order into `out`, returning the number written.
+    pub fn poll_ready_fds(&self, out: &mut [Option<(TimerfdId, u32)>]) -> usize {
+        let mut count: usize = 0;
+        for (id, entry) in self.arena.iter() {
+            if count >= out.len() {
+                break;
+            }
+            let bits = entry.readiness_bits();
+            if bits != 0 {
+                if let Some(slot) = out.get_mut(count) {
+                    *slot = Some((id, bits));
+                }
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 
     /// Allocates a new disarmed `timerfd` (`timerfd_create(2)`).
