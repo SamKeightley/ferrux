@@ -175,3 +175,30 @@ fn deterministic_hash_state_matches_identical_runs() {
     assert_eq!(h1, h2);
     assert_ne!(h1, 0);
 }
+
+#[test]
+fn restrict_self_checked_requires_no_new_privs_and_invariants_hold() {
+    let mut ll: LandlockTable<4, 8, 4> = LandlockTable::new();
+    let handled = AccessFs::from_raw(READ_FILE | WRITE_FILE).unwrap();
+    let read_only = AccessFs::from_raw(READ_FILE).unwrap();
+    let rs = ll.create_ruleset(handled).unwrap();
+    ll.add_rule(rs, 10, read_only).unwrap();
+    assert!(!ll.no_new_privs());
+    assert!(ll.verify_invariants());
+
+    assert_eq!(ll.restrict_self_checked(rs), Err(LandlockError::Eperm));
+    assert_eq!(LandlockError::Eperm.to_kernel_ret(), -1);
+    assert_eq!(ll.domain_depth(), 0);
+    assert!(ll.verify_invariants());
+
+    let before_hash = ll.hash_state();
+    ll.set_no_new_privs();
+    assert!(ll.no_new_privs());
+    assert_ne!(ll.hash_state(), before_hash);
+
+    assert_eq!(ll.restrict_self_checked(rs), Ok(()));
+    assert_eq!(ll.domain_depth(), 1);
+    assert!(ll.verify_invariants());
+    assert_eq!(ll.check_access(&[1, 10, 20], read_only), Ok(()));
+    assert_eq!(ll.check_access(&[1, 10, 20], handled), Err(LandlockError::Eacces));
+}
