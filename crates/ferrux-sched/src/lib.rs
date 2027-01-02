@@ -1,9 +1,21 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod fair;
+pub mod traits;
+
 use ferrux_mm::AddressSpace;
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId, Gid, Pid, Uid};
 use ferrux_vfs::FdTable;
+
+pub use fair::{
+    DEFAULT_BASE_SLICE_NS, DEFAULT_WAKEUP_GRANULARITY_NS, FairPolicy, NICE_0_LOAD, NICE_LEVELS,
+    NICE_MAX, NICE_MIN, PreemptReason, SCHED_PRIO_TO_WEIGHT, SCHED_PRIO_TO_WMULT,
+    WakeupCandidate, WakeupPreemptReason, calc_delta_fair, calc_weighted_avg_vruntime,
+    check_wakeup_preempt, clamp_nice, eevdf_deadline, is_eligible, nice_to_weight, nice_to_wmult,
+    validate_nice,
+};
+pub use traits::{ClockSource, FairSchedulerOps, NoopObserver, RunqueueView, TaskLifecycleObserver};
 
 pub const MAX_TASKS: usize = 16;
 pub const SYSCALL_FUEL_COST_NS: u64 = 10_000;
@@ -28,17 +40,29 @@ pub struct Task {
     pub gid: Gid,
     pub state: TaskState,
     pub vruntime_ns: u64,
+    pub nice: i8,
+    pub weight: u64,
+    pub slice_ns: u64,
+    pub deadline_ns: u64,
+    pub sum_exec_runtime_ns: u64,
     pub address_space: GenId<AddressSpace>,
     pub fd_table: GenId<FdTable>,
 }
 
-/// Deterministic Virtual-Runtime Scheduler (`kernel/sched/`).
-/// Always selects the runnable task with minimum `(vruntime_ns, pid.0)` — 100% deterministic.
+/// Deterministic Virtual-Runtime Scheduler (`kernel/sched/core.c`, `fair.c`).
+///
+/// Supports both classic strict `(vruntime_ns, pid.0)` CFS dispatch (`schedule`,
+/// `account_and_reschedule`) and weighted EEVDF eligibility + virtual deadline selection
+/// (`schedule_eevdf`, `pick_next_eevdf`, `wake_task_with_preempt`).
 #[derive(Debug)]
 pub struct Scheduler {
     tasks: Arena<Task, MAX_TASKS>,
     next_pid_num: u32,
     current: Option<GenId<Task>>,
+    policy: FairPolicy,
+    total_runnable_weight: u64,
+    switch_count: u64,
+    preempt_count: u64,
 }
 
 impl Default for Scheduler {
@@ -54,7 +78,35 @@ impl Scheduler {
             tasks: Arena::new(),
             next_pid_num: 1,
             current: None,
+            policy: FairPolicy::new(),
+            total_runnable_weight: 0,
+            switch_count: 0,
+            preempt_count: 0,
         }
+    }
+
+    #[must_use]
+    pub const fn with_policy(policy: FairPolicy) -> Self {
+        Self {
+            tasks: Arena::new(),
+            next_pid_num: 1,
+            current: None,
+            policy,
+            total_runnable_weight: 0,
+            switch_count: 0,
+            preempt_count: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn policy(&self) -> FairPolicy {
+        self.policy
+    }
+
+    pub fn set_policy(&mut self, policy: FairPolicy) -> Result<(), Errno> {
+        policy.validate()?;
+        self.policy = policy;
+        Ok(())
     }
 
     pub fn spawn_task(
@@ -64,15 +116,24 @@ impl Scheduler {
         address_space: GenId<AddressSpace>,
         fd_table: GenId<FdTable>,
     ) -> Result<(Pid, GenId<Task>), Errno> {
+        self.spawn_task_with_nice(uid, gid, 0, address_space, fd_table)
+    }
+
+    pub fn spawn_task_with_nice(
+        &mut self,
+        uid: Uid,
+        gid: Gid,
+        nice: i8,
+        address_space: GenId<AddressSpace>,
+        fd_table: GenId<FdTable>,
+    ) -> Result<(Pid, GenId<Task>), Errno> {
+        let valid_nice = validate_nice(nice)?;
+        let weight = nice_to_weight(valid_nice);
         let pid = Pid(self.next_pid_num);
         self.next_pid_num = self.next_pid_num.checked_add(1).ok_or(Errno::Eoverflow)?;
-        let min_vruntime = self
-            .tasks
-            .iter()
-            .filter(|(_, t)| matches!(t.state, TaskState::Runnable | TaskState::Running))
-            .map(|(_, t)| t.vruntime_ns)
-            .min()
-            .unwrap_or(0);
+        let min_vruntime = self.min_vruntime_ns();
+        let slice_ns = self.policy.base_slice_ns;
+        let deadline_ns = eevdf_deadline(min_vruntime, slice_ns, valid_nice);
 
         let task_id = self.tasks.insert(Task {
             pid,
@@ -80,14 +141,56 @@ impl Scheduler {
             gid,
             state: TaskState::Runnable,
             vruntime_ns: min_vruntime,
+            nice: valid_nice,
+            weight,
+            slice_ns,
+            deadline_ns,
+            sum_exec_runtime_ns: 0,
             address_space,
             fd_table,
         })?;
+        self.total_runnable_weight = self.total_runnable_weight.saturating_add(weight);
 
         if self.current.is_none() {
             self.schedule();
         }
         Ok((pid, task_id))
+    }
+
+    /// Updates a task's nice level (`-20..=19`), recalculates its CFS weight and EEVDF deadline,
+    /// and keeps `total_runnable_weight` synchronized if the task is runnable or running.
+    pub fn set_nice(&mut self, pid: Pid, nice: i8) -> Result<(), Errno> {
+        let valid_nice = validate_nice(nice)?;
+        let new_weight = nice_to_weight(valid_nice);
+        let (task_id, _) = self.lookup_by_pid(pid).ok_or(Errno::Esrch)?;
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return Err(Errno::Esrch);
+        };
+        if matches!(task.state, TaskState::Exited(_)) {
+            return Err(Errno::Einval);
+        }
+        let old_weight = task.weight;
+        let is_active = matches!(task.state, TaskState::Runnable | TaskState::Running);
+        task.nice = valid_nice;
+        task.weight = new_weight;
+        task.deadline_ns = eevdf_deadline(task.vruntime_ns, task.slice_ns, valid_nice);
+        if is_active {
+            self.total_runnable_weight = self
+                .total_runnable_weight
+                .saturating_sub(old_weight)
+                .saturating_add(new_weight);
+        }
+        Ok(())
+    }
+
+    pub fn task_nice(&self, pid: Pid) -> Result<i8, Errno> {
+        let (_, task) = self.lookup_by_pid(pid).ok_or(Errno::Esrch)?;
+        Ok(task.nice)
+    }
+
+    pub fn task_weight(&self, pid: Pid) -> Result<u64, Errno> {
+        let (_, task) = self.lookup_by_pid(pid).ok_or(Errno::Esrch)?;
+        Ok(task.weight)
     }
 
     #[must_use]
@@ -101,12 +204,72 @@ impl Scheduler {
         self.tasks.iter().find(|(_, t)| t.pid == pid)
     }
 
-    /// Charges deterministic execution cost to the active task and re-evaluates canonical priority.
+    #[must_use]
+    pub fn min_vruntime_ns(&self) -> u64 {
+        self.tasks
+            .iter()
+            .filter(|(_, t)| matches!(t.state, TaskState::Runnable | TaskState::Running))
+            .map(|(_, t)| t.vruntime_ns)
+            .min()
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn weighted_avg_vruntime_ns(&self) -> u64 {
+        let mut entries = [(0u64, 0u64); MAX_TASKS];
+        let mut count: usize = 0;
+        for (_, task) in self.tasks.iter() {
+            if matches!(task.state, TaskState::Runnable | TaskState::Running)
+                && let Some(slot) = entries.get_mut(count)
+            {
+                *slot = (task.vruntime_ns, task.weight);
+                count = count.saturating_add(1);
+            }
+        }
+        calc_weighted_avg_vruntime(entries.get(..count).unwrap_or(&[]))
+    }
+
+    #[must_use]
+    pub const fn total_runnable_weight(&self) -> u64 {
+        self.total_runnable_weight
+    }
+
+    #[must_use]
+    pub const fn switch_count(&self) -> u64 {
+        self.switch_count
+    }
+
+    #[must_use]
+    pub const fn preempt_count(&self) -> u64 {
+        self.preempt_count
+    }
+
+    /// Charges deterministic execution cost directly to the active task and re-evaluates
+    /// strict `(vruntime_ns, pid.0)` priority.
     pub fn account_and_reschedule(&mut self, delta_ns: u64) -> Option<Pid> {
         if let Some(curr_id) = self.current
             && let Some(task) = self.tasks.get_mut(curr_id)
         {
+            task.sum_exec_runtime_ns = task.sum_exec_runtime_ns.saturating_add(delta_ns);
             task.vruntime_ns = task.vruntime_ns.saturating_add(delta_ns);
+            task.deadline_ns = eevdf_deadline(task.vruntime_ns, task.slice_ns, task.nice);
+            if task.state == TaskState::Running {
+                task.state = TaskState::Runnable;
+            }
+        }
+        self.schedule()
+    }
+
+    /// Charges nice-weighted CFS/EEVDF cost (`calc_delta_fair(delta_exec_ns, nice)`) to the
+    /// active task, updates its virtual deadline, and reschedules using strict `(vruntime_ns, pid.0)`.
+    pub fn account_weighted_and_reschedule(&mut self, delta_exec_ns: u64) -> Option<Pid> {
+        if let Some(curr_id) = self.current
+            && let Some(task) = self.tasks.get_mut(curr_id)
+        {
+            let fair_delta = calc_delta_fair(delta_exec_ns, task.nice);
+            task.sum_exec_runtime_ns = task.sum_exec_runtime_ns.saturating_add(delta_exec_ns);
+            task.vruntime_ns = task.vruntime_ns.saturating_add(fair_delta);
+            task.deadline_ns = eevdf_deadline(task.vruntime_ns, task.slice_ns, task.nice);
             if task.state == TaskState::Running {
                 task.state = TaskState::Runnable;
             }
@@ -120,11 +283,14 @@ impl Scheduler {
 
     pub fn sys_exit(&mut self, status: i32) -> Result<ExitOutcome, Errno> {
         let curr_id = self.current.ok_or(Errno::Esrch)?;
-        let (exited_pid, mm_id, fd_id) = {
+        let (exited_pid, mm_id, fd_id, weight) = {
             let task = self.tasks.get_mut(curr_id).ok_or(Errno::Esrch)?;
+            let was_active = matches!(task.state, TaskState::Runnable | TaskState::Running);
             task.state = TaskState::Exited(status);
-            (task.pid, task.address_space, task.fd_table)
+            let w = if was_active { task.weight } else { 0 };
+            (task.pid, task.address_space, task.fd_table, w)
         };
+        self.total_runnable_weight = self.total_runnable_weight.saturating_sub(weight);
         self.current = None;
         let next_pid = self.schedule();
         Ok((exited_pid, mm_id, fd_id, next_pid))
@@ -184,9 +350,16 @@ impl Scheduler {
             }
             (id, self.current == Some(id))
         };
+        let mut subtracted_weight: u64 = 0;
         if let Some(task) = self.tasks.get_mut(task_id) {
+            if matches!(task.state, TaskState::Runnable | TaskState::Running) {
+                subtracted_weight = task.weight;
+            }
             task.state = TaskState::Sleeping { wake_at_ns };
         }
+        self.total_runnable_weight = self
+            .total_runnable_weight
+            .saturating_sub(subtracted_weight);
         if was_current {
             self.current = None;
             Ok(self.schedule())
@@ -195,10 +368,108 @@ impl Scheduler {
         }
     }
 
+    /// Wakes a single sleeping task, clamps its `vruntime_ns` up to the current minimum runnable
+    /// virtual runtime to prevent catch-up monopolization, recalculates its EEVDF deadline, and
+    /// checks wakeup preemption against the current task using `self.policy`.
+    ///
+    /// Returns `Ok(Some((pid, reason)))` if the woken task preempted the CPU, or `Ok(None)` if the
+    /// currently running task retained the CPU.
+    pub fn wake_task_with_preempt(
+        &mut self,
+        pid: Pid,
+        _now_ns: u64,
+    ) -> Result<Option<(Pid, WakeupPreemptReason)>, Errno> {
+        self.wake_task_with_preempt_observed(pid, &mut NoopObserver)
+    }
+
+    /// Observed variant of [`Self::wake_task_with_preempt`] invoking `TaskLifecycleObserver` hooks.
+    pub fn wake_task_with_preempt_observed<O: TaskLifecycleObserver>(
+        &mut self,
+        pid: Pid,
+        observer: &mut O,
+    ) -> Result<Option<(Pid, WakeupPreemptReason)>, Errno> {
+        let (task_id, is_sleeping) = {
+            let (id, task) = self.lookup_by_pid(pid).ok_or(Errno::Esrch)?;
+            (id, matches!(task.state, TaskState::Sleeping { .. }))
+        };
+        if !is_sleeping {
+            return Err(Errno::Einval);
+        }
+
+        let min_vruntime = self.min_vruntime_ns();
+        let woken_candidate = {
+            let Some(task) = self.tasks.get_mut(task_id) else {
+                return Err(Errno::Esrch);
+            };
+            task.state = TaskState::Runnable;
+            if task.vruntime_ns < min_vruntime {
+                task.vruntime_ns = min_vruntime;
+            }
+            task.deadline_ns = eevdf_deadline(task.vruntime_ns, task.slice_ns, task.nice);
+            self.total_runnable_weight = self.total_runnable_weight.saturating_add(task.weight);
+            observer.on_enqueue(task.pid, task.vruntime_ns);
+            WakeupCandidate {
+                pid: task.pid,
+                vruntime_ns: task.vruntime_ns,
+                deadline_ns: task.deadline_ns,
+                nice: task.nice,
+            }
+        };
+
+        let avg_vruntime = self.weighted_avg_vruntime_ns();
+        let curr_candidate = self.current_task().map(|t| WakeupCandidate {
+            pid: t.pid,
+            vruntime_ns: t.vruntime_ns,
+            deadline_ns: t.deadline_ns,
+            nice: t.nice,
+        });
+
+        let (should_preempt, reason) =
+            check_wakeup_preempt(curr_candidate, woken_candidate, avg_vruntime, self.policy);
+
+        if should_preempt {
+            let prev_id = self.current;
+            let prev_pid = curr_candidate.map(|c| c.pid);
+            if let Some(pid_prev) = prev_id
+                && let Some(prev_task) = self.tasks.get_mut(pid_prev)
+                && prev_task.state == TaskState::Running
+            {
+                prev_task.state = TaskState::Runnable;
+            }
+            if let Some(woken_task) = self.tasks.get_mut(task_id) {
+                woken_task.state = TaskState::Running;
+            }
+            self.current = Some(task_id);
+            self.switch_count = self.switch_count.saturating_add(1);
+            if let Some(preempted_pid) = prev_pid {
+                self.preempt_count = self.preempt_count.saturating_add(1);
+                observer.on_wakeup_preempt(woken_candidate.pid, preempted_pid, reason);
+            }
+            let switch_reason = if prev_pid.is_some() {
+                PreemptReason::WakeupPreempt
+            } else {
+                PreemptReason::Initial
+            };
+            observer.on_switch(prev_pid, Some(woken_candidate.pid), switch_reason);
+            Ok(Some((woken_candidate.pid, reason)))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Wakes all sleeping tasks with `wake_at_ns <= now_ns` in canonical `(wake_at_ns, pid.0)` order,
     /// clamping each woken task's `vruntime_ns` up to the current minimum runnable virtual runtime to
     /// prevent starvation, then rescheduling so strict `(vruntime_ns, pid.0)` minimality holds.
     pub fn wake_due_tasks(&mut self, now_ns: u64) -> usize {
+        self.wake_due_tasks_with_observer(now_ns, &mut NoopObserver)
+    }
+
+    /// Observed variant of [`Self::wake_due_tasks`].
+    pub fn wake_due_tasks_with_observer<O: TaskLifecycleObserver>(
+        &mut self,
+        now_ns: u64,
+        observer: &mut O,
+    ) -> usize {
         let mut due: [Option<(u64, u32, GenId<Task>)>; MAX_TASKS] = [None; MAX_TASKS];
         let mut count: usize = 0;
 
@@ -212,13 +483,7 @@ impl Scheduler {
             }
         }
 
-        let min_vruntime = self
-            .tasks
-            .iter()
-            .filter(|(_, t)| matches!(t.state, TaskState::Runnable | TaskState::Running))
-            .map(|(_, t)| t.vruntime_ns)
-            .min()
-            .unwrap_or(0);
+        let min_vruntime = self.min_vruntime_ns();
 
         let mut woken: usize = 0;
         let mut remaining = count;
@@ -248,6 +513,9 @@ impl Scheduler {
                 if task.vruntime_ns < min_vruntime {
                     task.vruntime_ns = min_vruntime;
                 }
+                task.deadline_ns = eevdf_deadline(task.vruntime_ns, task.slice_ns, task.nice);
+                self.total_runnable_weight = self.total_runnable_weight.saturating_add(task.weight);
+                observer.on_enqueue(task.pid, task.vruntime_ns);
                 woken = woken.saturating_add(1);
             }
             remaining = remaining.saturating_sub(1);
@@ -259,9 +527,65 @@ impl Scheduler {
         woken
     }
 
+    /// Selects the next runnable task according to EEVDF eligibility and earliest virtual deadline
+    /// `(deadline_ns, vruntime_ns, pid.0)`, without mutating scheduler state.
+    #[must_use]
+    pub fn pick_next_eevdf(&self) -> Option<Pid> {
+        self.pick_next_eevdf_id().map(|(_, pid)| pid)
+    }
+
+    fn pick_next_eevdf_id(&self) -> Option<(GenId<Task>, Pid)> {
+        let avg_vruntime = self.weighted_avg_vruntime_ns();
+        let eligible_best = self
+            .tasks
+            .iter()
+            .filter(|(_, t)| {
+                matches!(t.state, TaskState::Runnable | TaskState::Running)
+                    && is_eligible(t.vruntime_ns, avg_vruntime)
+            })
+            .min_by_key(|(_, t)| (t.deadline_ns, t.vruntime_ns, t.pid.0))
+            .map(|(id, t)| (id, t.pid));
+
+        if eligible_best.is_some() {
+            return eligible_best;
+        }
+
+        self.tasks
+            .iter()
+            .filter(|(_, t)| matches!(t.state, TaskState::Runnable | TaskState::Running))
+            .min_by_key(|(_, t)| (t.vruntime_ns, t.pid.0))
+            .map(|(id, t)| (id, t.pid))
+    }
+
+    /// Dispatches the best runnable task using EEVDF eligibility + earliest virtual deadline.
+    pub fn schedule_eevdf(&mut self) -> Option<Pid> {
+        let prev_id = self.current;
+        if let Some(curr_id) = prev_id
+            && let Some(curr) = self.tasks.get_mut(curr_id)
+            && curr.state == TaskState::Running
+        {
+            curr.state = TaskState::Runnable;
+        }
+
+        if let Some((best_id, best_pid)) = self.pick_next_eevdf_id() {
+            if let Some(task) = self.tasks.get_mut(best_id) {
+                task.state = TaskState::Running;
+            }
+            if prev_id != Some(best_id) {
+                self.switch_count = self.switch_count.saturating_add(1);
+            }
+            self.current = Some(best_id);
+            Some(best_pid)
+        } else {
+            self.current = None;
+            None
+        }
+    }
+
     /// Selects the runnable task minimizing `(vruntime_ns, pid.0)`.
     pub fn schedule(&mut self) -> Option<Pid> {
-        if let Some(curr_id) = self.current
+        let prev_id = self.current;
+        if let Some(curr_id) = prev_id
             && let Some(curr) = self.tasks.get_mut(curr_id)
             && curr.state == TaskState::Running
         {
@@ -278,6 +602,9 @@ impl Scheduler {
         if let Some((best_id, best_pid)) = best {
             if let Some(task) = self.tasks.get_mut(best_id) {
                 task.state = TaskState::Running;
+            }
+            if prev_id != Some(best_id) {
+                self.switch_count = self.switch_count.saturating_add(1);
             }
             self.current = Some(best_id);
             Some(best_pid)
@@ -308,30 +635,43 @@ impl Scheduler {
         self.tasks.len()
     }
 
-    /// Formal invariant check:
+    /// Shared structural runqueue invariant check independent of dispatch order (CFS vs EEVDF):
     /// 1. `next_pid_num` is strictly positive and greater than every task's `pid.0`.
-    /// 2. At most one `Running` task exists, and `self.current` matches it.
-    /// 3. If `self.current` is `Some`, its `(vruntime_ns, pid.0)` is strictly minimal among all
-    ///    `Runnable` / `Running` tasks.
-    /// 4. If `self.current` is `None`, no `Running` or `Runnable` task exists.
-    pub fn verify_invariants(&self) -> Result<(), Errno> {
+    /// 2. Every task's `nice` is in `[NICE_MIN, NICE_MAX]` and `weight == nice_to_weight(nice)`.
+    /// 3. `total_runnable_weight` equals the exact sum of weights of all `Runnable | Running` tasks.
+    /// 4. At most one `Running` task exists, and `self.current` matches it.
+    /// 5. If `self.current` is `None`, no `Running` or `Runnable` task exists.
+    pub fn verify_eevdf_invariants(&self) -> Result<(), Errno> {
         if self.next_pid_num == 0 {
             return Err(Errno::Einval);
         }
 
         let mut running_count: usize = 0;
         let mut runnable_count: usize = 0;
+        let mut computed_weight: u64 = 0;
         for (_, t) in self.tasks.iter() {
             if t.pid.0 == 0 || t.pid.0 >= self.next_pid_num {
                 return Err(Errno::Einval);
             }
+            if validate_nice(t.nice).is_err() || t.weight != nice_to_weight(t.nice) {
+                return Err(Errno::Einval);
+            }
             match t.state {
-                TaskState::Running => running_count = running_count.saturating_add(1),
-                TaskState::Runnable => runnable_count = runnable_count.saturating_add(1),
+                TaskState::Running => {
+                    running_count = running_count.saturating_add(1);
+                    computed_weight = computed_weight.saturating_add(t.weight);
+                }
+                TaskState::Runnable => {
+                    runnable_count = runnable_count.saturating_add(1);
+                    computed_weight = computed_weight.saturating_add(t.weight);
+                }
                 TaskState::Sleeping { .. } | TaskState::Exited(_) => {}
             }
         }
 
+        if computed_weight != self.total_runnable_weight {
+            return Err(Errno::Einval);
+        }
         if running_count > 1 {
             return Err(Errno::Einval);
         }
@@ -341,6 +681,21 @@ impl Scheduler {
             if curr.state != TaskState::Running {
                 return Err(Errno::Einval);
             }
+        } else if running_count != 0 || runnable_count != 0 {
+            return Err(Errno::Einval);
+        }
+
+        Ok(())
+    }
+
+    /// Formal strict-CFS invariant check:
+    /// All checks from [`Self::verify_eevdf_invariants`] plus strict `(vruntime_ns, pid.0)`
+    /// minimality of `self.current` among all `Runnable | Running` tasks.
+    pub fn verify_invariants(&self) -> Result<(), Errno> {
+        self.verify_eevdf_invariants()?;
+
+        if let Some(curr_id) = self.current {
+            let curr = self.tasks.get(curr_id).ok_or(Errno::Esrch)?;
             let curr_key = (curr.vruntime_ns, curr.pid.0);
             for (other_id, other) in self.tasks.iter() {
                 if other_id != curr_id
@@ -350,8 +705,6 @@ impl Scheduler {
                     return Err(Errno::Einval);
                 }
             }
-        } else if running_count != 0 || runnable_count != 0 {
-            return Err(Errno::Einval);
         }
 
         Ok(())
@@ -359,6 +712,7 @@ impl Scheduler {
 
     pub fn hash_state(&self, hasher: &mut DeterministicHasher) {
         hasher.write_u32(self.next_pid_num);
+        hasher.write_u64(self.total_runnable_weight);
         if let Some(curr) = self.current {
             hasher.write_u32(1);
             hasher.write_u32(curr.index());
@@ -372,6 +726,10 @@ impl Scheduler {
             hasher.write_u32(task.uid.0);
             hasher.write_u32(task.gid.0);
             hasher.write_u64(task.vruntime_ns);
+            hasher.write_bytes(&[task.nice as u8]);
+            hasher.write_u64(task.weight);
+            hasher.write_u64(task.slice_ns);
+            hasher.write_u64(task.deadline_ns);
             match task.state {
                 TaskState::Runnable => hasher.write_u32(1),
                 TaskState::Running => hasher.write_u32(2),
@@ -385,6 +743,90 @@ impl Scheduler {
                 }
             }
         }
+    }
+}
+
+impl RunqueueView for Scheduler {
+    fn current_pid(&self) -> Option<Pid> {
+        self.current_task().map(|t| t.pid)
+    }
+
+    fn runnable_count(&self) -> usize {
+        Scheduler::runnable_count(self)
+    }
+
+    fn sleeping_count(&self) -> usize {
+        Scheduler::sleeping_count(self)
+    }
+
+    fn task_count(&self) -> usize {
+        Scheduler::task_count(self)
+    }
+
+    fn min_vruntime_ns(&self) -> u64 {
+        Scheduler::min_vruntime_ns(self)
+    }
+
+    fn weighted_avg_vruntime_ns(&self) -> u64 {
+        Scheduler::weighted_avg_vruntime_ns(self)
+    }
+
+    fn total_runnable_weight(&self) -> u64 {
+        Scheduler::total_runnable_weight(self)
+    }
+
+    fn switch_count(&self) -> u64 {
+        Scheduler::switch_count(self)
+    }
+
+    fn preempt_count(&self) -> u64 {
+        Scheduler::preempt_count(self)
+    }
+
+    fn verify_runqueue_invariants(&self) -> Result<(), Errno> {
+        self.verify_eevdf_invariants()
+    }
+}
+
+impl FairSchedulerOps for Scheduler {
+    fn policy(&self) -> FairPolicy {
+        Scheduler::policy(self)
+    }
+
+    fn set_policy(&mut self, policy: FairPolicy) -> Result<(), Errno> {
+        Scheduler::set_policy(self, policy)
+    }
+
+    fn set_task_nice(&mut self, pid: Pid, nice: i8) -> Result<(), Errno> {
+        self.set_nice(pid, nice)
+    }
+
+    fn task_nice(&self, pid: Pid) -> Result<i8, Errno> {
+        Scheduler::task_nice(self, pid)
+    }
+
+    fn task_weight(&self, pid: Pid) -> Result<u64, Errno> {
+        Scheduler::task_weight(self, pid)
+    }
+
+    fn wake_task_with_preempt(
+        &mut self,
+        pid: Pid,
+        now_ns: u64,
+    ) -> Result<Option<(Pid, WakeupPreemptReason)>, Errno> {
+        Scheduler::wake_task_with_preempt(self, pid, now_ns)
+    }
+
+    fn pick_next_eevdf(&self) -> Option<Pid> {
+        Scheduler::pick_next_eevdf(self)
+    }
+
+    fn schedule_eevdf(&mut self) -> Option<Pid> {
+        Scheduler::schedule_eevdf(self)
+    }
+
+    fn account_weighted_and_reschedule(&mut self, delta_exec_ns: u64) -> Option<Pid> {
+        Scheduler::account_weighted_and_reschedule(self, delta_exec_ns)
     }
 }
 
@@ -536,6 +978,27 @@ mod tests {
 
         // Re-scheduling restores strict minimality.
         let _ = sched.schedule();
+        sched.verify_invariants()?;
+
+        // Corrupted total_runnable_weight must fail invariant check.
+        let saved_weight = sched.total_runnable_weight;
+        sched.total_runnable_weight = saved_weight.saturating_add(1);
+        assert_eq!(sched.verify_invariants(), Err(Errno::Einval));
+        sched.total_runnable_weight = saved_weight;
+        sched.verify_invariants()?;
+
+        // Corrupted nice/weight mismatch must fail invariant check.
+        if let Some(curr_id) = sched.current
+            && let Some(task) = sched.tasks.get_mut(curr_id)
+        {
+            task.weight = 9999;
+        }
+        assert_eq!(sched.verify_invariants(), Err(Errno::Einval));
+        if let Some(curr_id) = sched.current
+            && let Some(task) = sched.tasks.get_mut(curr_id)
+        {
+            task.weight = nice_to_weight(task.nice);
+        }
         sched.verify_invariants()?;
 
         // Stranded runnable task with current == None must fail.
