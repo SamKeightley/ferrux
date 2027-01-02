@@ -12,6 +12,9 @@ Deterministic, `no_std`, `#![forbid(unsafe_code)]`, zero-allocation implementati
   - Canonical flag builders for `pipe_readiness`, `socket_readiness`, `eventfd_readiness`, and `tty_readiness`.
   - `EpollInstance::poll_with_provider`, `EpollInstance::would_trigger`, `EpollInstance::notify_fd`, and `EpollTable::notify_fd` for non-lossy push-based notifications across multiple epoll instances.
 
+- **`poll(2)` / `select(2)` (`select` module, `fs/select.c`)**:
+  - `FD_SETSIZE = 1024`, `POLL*` bitflags, `PollFd`, `epoll_to_poll_bits`, `do_poll`, `FdSet`, and `do_select` built directly on `ReadinessProvider` and `EpollFlags`.
+
 ## Verification
 
 ```sh
