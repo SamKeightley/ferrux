@@ -1,6 +1,17 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod pi;
+pub mod robust;
+pub mod waitv;
+
+pub use pi::{PiFutex, PiFutexTable, PiWaiter, MAX_PI_FUTEXES, MAX_PI_WAITERS};
+pub use robust::{
+    RobustFutexEntry, RobustListHead, RobustListTable, RobustRecovery, FUTEX_OWNER_DIED,
+    FUTEX_TID_MASK, FUTEX_WAITERS, MAX_ROBUST_LISTS, ROBUST_LIST_LIMIT,
+};
+pub use waitv::{cancel_waitv, futex_waitv, FutexWaitvEntry, FUTEX_WAITV_MAX};
+
 use ferrux_types::{DeterministicHasher, Errno, Pid, VirtAddr};
 
 /// Fixed capacity of the deterministic futex wait-queue table.
