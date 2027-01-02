@@ -1,6 +1,6 @@
 {
   "project": "ferrux",
-  "repository": "https://github.com/SamKeightley/ferrux",
+  "repository": "https://github.com/stkeights/ferrux",
   "upstream_reference": "https://github.com/torvalds/linux",
   "architecture_baseline": "x86_64",
   "utsname_release": "7.4.0-ferrux",

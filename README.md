@@ -2,7 +2,7 @@
 
 **Native `#![no_std]`, `#![forbid(unsafe_code)]`, Zero-Dependency Deterministic Rust Port of the Linux Kernel**
 
-- **Project Repository:** <https://github.com/SamKeightley/ferrux>
+- **Project Repository:** <https://github.com/stkeights/ferrux>
 - **Reference Upstream Oracle:** Linux 7.4.0 (`Baby Opossum Posse`, `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`) at <https://github.com/torvalds/linux>
 
 This is a clean-room rewrite of Linux kernel semantics in safe Rust. It is not a Rust-for-Linux binding layer and it does not vendor the C tree.

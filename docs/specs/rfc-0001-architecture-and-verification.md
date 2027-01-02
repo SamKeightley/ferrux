@@ -1,6 +1,6 @@
 # ferrux: Architecture & Formal Verification Specification (RFC-0001)
 
-**Target Repository:** [SamKeightley/ferrux](https://github.com/SamKeightley/ferrux)  
+**Target Repository:** [stkeights/ferrux](https://github.com/stkeights/ferrux)  
 **Reference Upstream Baseline:** [torvalds/linux](https://github.com/torvalds/linux)  
 **Status:** Draft Baseline v0.1.0 (December 2026)  
 **Safety Policy:** `#![forbid(unsafe_code)]` across 100% of kernel logic, subsystems, VFS, memory policies, IPC, networking, and device drivers

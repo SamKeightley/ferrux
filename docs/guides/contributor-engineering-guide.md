@@ -1,6 +1,6 @@
 # ferrux: Contributor Engineering Guide
 
-**Project Repository:** [SamKeightley/ferrux](https://github.com/SamKeightley/ferrux)  
+**Project Repository:** [stkeights/ferrux](https://github.com/stkeights/ferrux)  
 **Upstream Reference:** [torvalds/linux](https://github.com/torvalds/linux)
 
 ## 1. Quick-Start
@@ -8,7 +8,7 @@
 The full `ferrux` workspace is already checked in on `main`. Clone the repository and run the workspace checks directly:
 
 ```bash
-git clone https://github.com/SamKeightley/ferrux.git
+git clone https://github.com/stkeights/ferrux.git
 cd ferrux
 
 # Run full workspace unit tests & invariant checks
@@ -38,7 +38,7 @@ The repository organizes the kernel into small, composable, `#![no_std]` crates 
 
 ## 3. Mandatory Safety & Determinism Coding Rules
 
-Every pull request to [SamKeightley/ferrux](https://github.com/SamKeightley/ferrux) must satisfy five non-negotiable invariants:
+Every pull request to [stkeights/ferrux](https://github.com/stkeights/ferrux) must satisfy five non-negotiable invariants:
 
 - **Zero `unsafe` in Ring-A Crates:** Never remove or weaken `#![forbid(unsafe_code)]`. If a subsystem appears to require raw pointers, redesign the data structure around `Arena<T, N>` and `GenId<T>` handles or safe byte slices (`&[u8]` / `&mut [u8]`).
 - **Zero Kernel Panics on Untrusted Inputs:** `unwrap()`, `expect()`, `panic!()`, `todo!()`, `unimplemented!()`, and direct slice indexing (`slice[i]`) are denied by Clippy. Always use `.get(i)` / `.get_mut(i)` and propagate errors via `Result<T, Errno>`.
