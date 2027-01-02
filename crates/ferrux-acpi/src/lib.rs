@@ -5,8 +5,8 @@
 //! Pure `#![no_std]`, `#![forbid(unsafe_code)]` firmware table parser contracts.
 //!
 //! Provides bounds-checked, allocation-free parsers for:
-//! - ACPI RSDP (v1.0 and v2.0+) and SDT headers with wrapping 8-bit checksum validation
-//! - ACPI MADT (`APIC`) interrupt controller summary extraction and entry iteration
+//! - ACPI RSDP (v1.0 and v2.0+), SDT headers, RSDT, and XSDT with wrapping 8-bit checksum validation
+//! - ACPI MADT (`APIC`) interrupt controller summary extraction, entry iteration, and typed decoding
 //! - ACPI FADT (`FACP`) fixed hardware summary extraction
 //! - Flattened Devicetree (FDT/DTB) header validation, memory-reservation iteration,
 //!   and structure-block token/node iteration
@@ -23,6 +23,10 @@ pub const RSDP_V2_MIN_LEN: usize = 36;
 
 /// Size of an ACPI System Description Table (SDT) header in bytes.
 pub const SDT_HEADER_LEN: usize = 36;
+/// ACPI RSDT table signature (`"RSDT"`).
+pub const RSDT_SIGNATURE: [u8; 4] = *b"RSDT";
+/// ACPI XSDT table signature (`"XSDT"`).
+pub const XSDT_SIGNATURE: [u8; 4] = *b"XSDT";
 /// ACPI MADT table signature (`"APIC"`).
 pub const MADT_SIGNATURE: [u8; 4] = *b"APIC";
 /// ACPI FADT table signature (`"FACP"`).
@@ -361,11 +365,270 @@ impl<'a> SdtTable<'a> {
     }
 }
 
+/// Validated ACPI Root System Description Table (RSDT) containing 32-bit SDT pointers.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Rsdt<'a> {
+    pub header: SdtHeader,
+    entries_bytes: &'a [u8],
+}
+
+impl<'a> Rsdt<'a> {
+    /// Parses and validates an ACPI RSDT table, enforcing signature, checksum, and 4-byte entry alignment.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, AcpiError> {
+        let table = SdtTable::parse(bytes)?;
+        if table.header.signature != RSDT_SIGNATURE {
+            return Err(AcpiError::BadSignature);
+        }
+        if table.payload.len().checked_rem(4) != Some(0) {
+            return Err(AcpiError::BadLength);
+        }
+        Ok(Self {
+            header: table.header,
+            entries_bytes: table.payload,
+        })
+    }
+
+    /// Number of 32-bit SDT physical address entries in this RSDT.
+    #[must_use]
+    pub const fn entry_count(&self) -> usize {
+        self.entries_bytes.len() / 4
+    }
+
+    /// Returns the 32-bit SDT physical address at `index`, if in bounds.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<u32> {
+        let off = index.checked_mul(4)?;
+        read_u32_le(self.entries_bytes, off)
+    }
+
+    /// Returns an iterator over all 32-bit SDT physical addresses in table order.
+    #[must_use]
+    pub const fn entries(&self) -> RsdtEntryIter<'a> {
+        RsdtEntryIter {
+            bytes: self.entries_bytes,
+            offset: 0,
+        }
+    }
+
+    /// Feeds the RSDT header and entries into a [`DeterministicHasher`].
+    pub fn hash_state(&self, hasher: &mut DeterministicHasher) {
+        self.header.hash_state(hasher);
+        hasher.write_u64(self.entry_count() as u64);
+        for addr in self.entries() {
+            hasher.write_u32(addr);
+        }
+    }
+}
+
+/// Bounds-checked iterator over 32-bit RSDT physical address entries.
+#[derive(Debug, Clone)]
+pub struct RsdtEntryIter<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl Iterator for RsdtEntryIter<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let addr = read_u32_le(self.bytes, self.offset)?;
+        self.offset = self.offset.checked_add(4)?;
+        Some(addr)
+    }
+}
+
+/// Validated ACPI Extended System Description Table (XSDT) containing 64-bit SDT pointers.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Xsdt<'a> {
+    pub header: SdtHeader,
+    entries_bytes: &'a [u8],
+}
+
+impl<'a> Xsdt<'a> {
+    /// Parses and validates an ACPI XSDT table, enforcing signature, checksum, and 8-byte entry alignment.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, AcpiError> {
+        let table = SdtTable::parse(bytes)?;
+        if table.header.signature != XSDT_SIGNATURE {
+            return Err(AcpiError::BadSignature);
+        }
+        if table.payload.len().checked_rem(8) != Some(0) {
+            return Err(AcpiError::BadLength);
+        }
+        Ok(Self {
+            header: table.header,
+            entries_bytes: table.payload,
+        })
+    }
+
+    /// Number of 64-bit SDT physical address entries in this XSDT.
+    #[must_use]
+    pub const fn entry_count(&self) -> usize {
+        self.entries_bytes.len() / 8
+    }
+
+    /// Returns the 64-bit SDT physical address at `index`, if in bounds.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<u64> {
+        let off = index.checked_mul(8)?;
+        read_u64_le(self.entries_bytes, off)
+    }
+
+    /// Returns an iterator over all 64-bit SDT physical addresses in table order.
+    #[must_use]
+    pub const fn entries(&self) -> XsdtEntryIter<'a> {
+        XsdtEntryIter {
+            bytes: self.entries_bytes,
+            offset: 0,
+        }
+    }
+
+    /// Feeds the XSDT header and entries into a [`DeterministicHasher`].
+    pub fn hash_state(&self, hasher: &mut DeterministicHasher) {
+        self.header.hash_state(hasher);
+        hasher.write_u64(self.entry_count() as u64);
+        for addr in self.entries() {
+            hasher.write_u64(addr);
+        }
+    }
+}
+
+/// Bounds-checked iterator over 64-bit XSDT physical address entries.
+#[derive(Debug, Clone)]
+pub struct XsdtEntryIter<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl Iterator for XsdtEntryIter<'_> {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let addr = read_u64_le(self.bytes, self.offset)?;
+        self.offset = self.offset.checked_add(8)?;
+        Some(addr)
+    }
+}
+
 /// Raw Interrupt Controller Structure entry yielded by [`MadtEntryIter`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct MadtRawEntry<'a> {
     pub entry_type: u8,
     pub data: &'a [u8],
+}
+
+/// Typed, bounds-checked ACPI MADT Interrupt Controller Structure entry.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum MadtEntry<'a> {
+    LocalApic {
+        acpi_processor_id: u8,
+        apic_id: u8,
+        flags: u32,
+    },
+    IoApic {
+        io_apic_id: u8,
+        address: u32,
+        global_system_interrupt_base: u32,
+    },
+    InterruptSourceOverride {
+        bus: u8,
+        source: u8,
+        global_system_interrupt: u32,
+        flags: u16,
+    },
+    LocalApicNmi {
+        acpi_processor_id: u8,
+        flags: u16,
+        lint: u8,
+    },
+    X2Apic {
+        x2apic_id: u32,
+        flags: u32,
+        acpi_processor_uid: u32,
+    },
+    Gicc {
+        cpu_interface_number: u32,
+        acpi_processor_uid: u32,
+        flags: u32,
+    },
+    Unknown {
+        entry_type: u8,
+        data: &'a [u8],
+    },
+}
+
+impl<'a> MadtEntry<'a> {
+    /// Decodes a [`MadtRawEntry`] into a typed structure, rejecting truncated entries.
+    pub fn parse(raw: MadtRawEntry<'a>) -> Result<Self, AcpiError> {
+        match raw.entry_type {
+            MADT_TYPE_LOCAL_APIC => {
+                if raw.data.len() < 8 {
+                    return Err(AcpiError::InvalidEntry);
+                }
+                Ok(Self::LocalApic {
+                    acpi_processor_id: read_u8(raw.data, 2).ok_or(AcpiError::InvalidEntry)?,
+                    apic_id: read_u8(raw.data, 3).ok_or(AcpiError::InvalidEntry)?,
+                    flags: read_u32_le(raw.data, 4).ok_or(AcpiError::InvalidEntry)?,
+                })
+            }
+            MADT_TYPE_IO_APIC => {
+                if raw.data.len() < 12 {
+                    return Err(AcpiError::InvalidEntry);
+                }
+                Ok(Self::IoApic {
+                    io_apic_id: read_u8(raw.data, 2).ok_or(AcpiError::InvalidEntry)?,
+                    address: read_u32_le(raw.data, 4).ok_or(AcpiError::InvalidEntry)?,
+                    global_system_interrupt_base: read_u32_le(raw.data, 8)
+                        .ok_or(AcpiError::InvalidEntry)?,
+                })
+            }
+            MADT_TYPE_ISO => {
+                if raw.data.len() < 10 {
+                    return Err(AcpiError::InvalidEntry);
+                }
+                Ok(Self::InterruptSourceOverride {
+                    bus: read_u8(raw.data, 2).ok_or(AcpiError::InvalidEntry)?,
+                    source: read_u8(raw.data, 3).ok_or(AcpiError::InvalidEntry)?,
+                    global_system_interrupt: read_u32_le(raw.data, 4)
+                        .ok_or(AcpiError::InvalidEntry)?,
+                    flags: read_u16_le(raw.data, 8).ok_or(AcpiError::InvalidEntry)?,
+                })
+            }
+            MADT_TYPE_LOCAL_APIC_NMI => {
+                if raw.data.len() < 6 {
+                    return Err(AcpiError::InvalidEntry);
+                }
+                Ok(Self::LocalApicNmi {
+                    acpi_processor_id: read_u8(raw.data, 2).ok_or(AcpiError::InvalidEntry)?,
+                    flags: read_u16_le(raw.data, 3).ok_or(AcpiError::InvalidEntry)?,
+                    lint: read_u8(raw.data, 5).ok_or(AcpiError::InvalidEntry)?,
+                })
+            }
+            MADT_TYPE_X2APIC => {
+                if raw.data.len() < 16 {
+                    return Err(AcpiError::InvalidEntry);
+                }
+                Ok(Self::X2Apic {
+                    x2apic_id: read_u32_le(raw.data, 4).ok_or(AcpiError::InvalidEntry)?,
+                    flags: read_u32_le(raw.data, 8).ok_or(AcpiError::InvalidEntry)?,
+                    acpi_processor_uid: read_u32_le(raw.data, 12).ok_or(AcpiError::InvalidEntry)?,
+                })
+            }
+            MADT_TYPE_GICC => {
+                if raw.data.len() < 16 {
+                    return Err(AcpiError::InvalidEntry);
+                }
+                Ok(Self::Gicc {
+                    cpu_interface_number: read_u32_le(raw.data, 4).ok_or(AcpiError::InvalidEntry)?,
+                    acpi_processor_uid: read_u32_le(raw.data, 8).ok_or(AcpiError::InvalidEntry)?,
+                    flags: read_u32_le(raw.data, 12).ok_or(AcpiError::InvalidEntry)?,
+                })
+            }
+            entry_type => Ok(Self::Unknown {
+                entry_type,
+                data: raw.data,
+            }),
+        }
+    }
 }
 
 /// Bounds-checked iterator over MADT Interrupt Controller Structure entries.
