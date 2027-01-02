@@ -1,3 +1,5 @@
+mod adversarial;
+
 use ferrux_tcpip::{
     ARP_OP_REPLY, ARP_OP_REQUEST, ARP_PACKET_LEN, ArpCache, ArpPacket, ETH_HDR_LEN, ETH_TYPE_ARP,
     ETH_TYPE_IPV4, EthHeader, ICMP_ECHO_REPLY, ICMP_ECHO_REQUEST, ICMP_HDR_LEN, IP_PROTO_ICMP,
