@@ -5,6 +5,8 @@ use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 use ferrux_types::{Arena, DeterministicHasher, Errno, Fd, GenId};
 
 pub mod readiness;
+pub mod select;
+pub use select::*;
 
 pub use readiness::{
     EpollNotification, ReadinessProvider, ReadinessSnapshot, ReadinessSource,
