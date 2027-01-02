@@ -1,11 +1,10 @@
-#![forbid(unsafe_code)]
-
 use ferrux_ext2::{
     EXT2_BLOCK_GROUP_DESC_SIZE, EXT2_DYNAMIC_REV, EXT2_FEATURE_INCOMPAT_FILETYPE, EXT2_FT_DIR,
     EXT2_FT_REG_FILE, EXT2_ROOT_INO, EXT2_SUPER_MAGIC, EXT2_SUPERBLOCK_OFFSET, EXT2_VALID_FS,
     Ext2Error, Ext2Fs, FileType, S_IFDIR, S_IFREG, file_type_to_vfs_mode,
 };
-use ferrux_types::Errno;
+use ferrux_traits::{FileSystem, VfsNodeKind};
+use ferrux_types::{DevId, Errno, Gid, Uid};
 use ferrux_vfs::{MAX_FILE_BYTES, VfsState};
 
 fn put_u16(buf: &mut [u8], off: usize, val: u16) -> Result<(), Ext2Error> {
@@ -288,5 +287,81 @@ fn load_into_vfs_copies_regular_file_and_rejects_oversized() -> Result<(), Errno
         Err(Errno::Einval)
     );
     assert_eq!(vfs.verify_invariants(), Ok(()));
+    Ok(())
+}
+
+#[test]
+fn filesystem_trait_object_dispatch() -> Result<(), Errno> {
+    let img = build_vfs_test_image().map_err(Ext2Error::to_errno)?;
+    let mut fs = Ext2Fs::mount(&img).map_err(Ext2Error::to_errno)?;
+
+    {
+        let dyn_fs: &dyn FileSystem = &fs;
+        assert_eq!(dyn_fs.fs_type(), "ext2");
+
+        // Both "" and "/" resolve to the root directory.
+        let root_empty = dyn_fs.stat("")?;
+        let root_slash = dyn_fs.stat("/")?;
+        assert_eq!(root_empty, root_slash);
+        assert_eq!(root_slash.ino, u64::from(EXT2_ROOT_INO));
+        assert_eq!(root_slash.kind, VfsNodeKind::Directory);
+        assert_eq!(root_slash.mode, ferrux_vfs::S_IFDIR | 0o755);
+        assert_eq!(root_slash.nlink, 3);
+        assert_eq!(root_slash.uid, Uid(0));
+        assert_eq!(root_slash.gid, Gid(0));
+        assert_eq!(root_slash.rdev, DevId(0));
+
+        // Stat & read a nested regular file.
+        let motd_stat = dyn_fs.stat("etc/motd")?;
+        assert_eq!(motd_stat.ino, 4);
+        assert_eq!(motd_stat.kind, VfsNodeKind::RegularFile);
+        assert_eq!(motd_stat.mode, ferrux_vfs::S_IFREG | 0o644);
+        assert_eq!(motd_stat.size, 17);
+
+        let mut buf = [0u8; 32];
+        let n = dyn_fs.read("/etc/motd", 0, &mut buf)?;
+        assert_eq!(buf.get(..n), Some(b"ferrux ext2 root\n".as_slice()));
+
+        let n_off = dyn_fs.read("etc/motd", 7, &mut buf)?;
+        assert_eq!(buf.get(..n_off), Some(b"ext2 root\n".as_slice()));
+
+        // Reading a directory returns EISDIR; missing path returns ENOENT.
+        assert_eq!(dyn_fs.read("/etc", 0, &mut buf), Err(Errno::Eisdir));
+        assert_eq!(dyn_fs.stat("/does-not-exist"), Err(Errno::Enoent));
+
+        // Readdir lists all entries with kinds and inodes.
+        let mut root_entries: Vec<(String, VfsNodeKind, u64)> = Vec::new();
+        dyn_fs.readdir("", &mut |name, kind, ino| {
+            root_entries.push((name.to_owned(), kind, ino));
+            true
+        })?;
+        assert_eq!(
+            root_entries,
+            vec![
+                (".".to_owned(), VfsNodeKind::Directory, 2),
+                ("..".to_owned(), VfsNodeKind::Directory, 2),
+                ("etc".to_owned(), VfsNodeKind::Directory, 3),
+                ("big.bin".to_owned(), VfsNodeKind::RegularFile, 5),
+            ]
+        );
+
+        // Early termination when sink returns false.
+        let mut limited = Vec::new();
+        dyn_fs.readdir("/etc", &mut |name, kind, ino| {
+            limited.push((name.to_owned(), kind, ino));
+            limited.len() < 2
+        })?;
+        assert_eq!(limited.len(), 2);
+
+        // Readdir on a regular file returns ENOTDIR.
+        assert_eq!(
+            dyn_fs.readdir("/etc/motd", &mut |_, _, _| true),
+            Err(Errno::Enotdir)
+        );
+    }
+
+    // Read-only filesystem rejects writes with EROFS.
+    let dyn_fs_mut: &mut dyn FileSystem = &mut fs;
+    assert_eq!(dyn_fs_mut.write("/etc/motd", 0, b"x"), Err(Errno::Erofs));
     Ok(())
 }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
 use ferrux_elf::{
     ELF_MAGIC, ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_EXEC, MAX_INTERP_LEN, PF_R, PF_W, PF_X,
     PT_INTERP, PT_LOAD, TASK_SIZE, parse_elf64,

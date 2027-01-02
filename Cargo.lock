@@ -124,6 +124,7 @@ dependencies = [
 name = "ferrux-drivers-virtio"
 version = "0.1.0"
 dependencies = [
+ "ferrux-traits",
  "ferrux-types",
 ]
 
@@ -188,6 +189,7 @@ name = "ferrux-ext2"
 version = "0.1.0"
 dependencies = [
  "ferrux-abi",
+ "ferrux-traits",
  "ferrux-types",
  "ferrux-vfs",
 ]

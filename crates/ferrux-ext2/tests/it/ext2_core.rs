@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use ferrux_ext2::{
     BlockGroupDesc, DirEntryIter, EXT2_BLOCK_GROUP_DESC_SIZE, EXT2_DIND_BLOCK, EXT2_DYNAMIC_REV,
     EXT2_FEATURE_INCOMPAT_FILETYPE, EXT2_FT_DIR, EXT2_FT_REG_FILE, EXT2_GOOD_OLD_REV,

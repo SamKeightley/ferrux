@@ -1,9 +1,11 @@
-//! Adapter layer mapping `ferrux-ext2` metadata and paths onto `ferrux-vfs` types.
+//! Adapter layer mapping `ferrux-ext2` metadata and paths onto `ferrux-vfs` and `ferrux-traits`.
 //!
 //! Provides `#![no_std]`, zero-allocation path resolution (`fs/namei.c`-style walk),
-//! `FileStat` conversion, and bounded file/directory loading into `VfsState`.
+//! `FileStat` conversion, `ferrux_traits::FileSystem` implementation, and bounded
+//! file/directory loading into `VfsState`.
 
-use ferrux_types::{Errno, GenId};
+use ferrux_traits::{FileSystem, VfsNodeKind, VfsStat};
+use ferrux_types::{DevId, Errno, GenId, Gid, Uid};
 use ferrux_vfs::{FileStat, Inode as VfsInode, InodeKind, MAX_FILE_BYTES, MAX_PATH_LEN, VfsState};
 
 use crate::{EXT2_ROOT_INO, Ext2Error, Ext2Fs, FileType, Inode};
@@ -26,6 +28,21 @@ pub const fn file_type_to_vfs_mode(ft: FileType) -> u32 {
         FileType::Fifo => ferrux_vfs::S_IFIFO,
         FileType::Socket => crate::S_IFSOCK as u32,
         FileType::Symlink => crate::S_IFLNK as u32,
+    }
+}
+
+/// Maps an Ext2 [`FileType`] to a portable [`VfsNodeKind`], returning `None` for `Unknown`.
+#[inline]
+const fn file_type_to_vfs_node_kind(ft: FileType) -> Option<VfsNodeKind> {
+    match ft {
+        FileType::RegularFile => Some(VfsNodeKind::RegularFile),
+        FileType::Directory => Some(VfsNodeKind::Directory),
+        FileType::Symlink => Some(VfsNodeKind::Symlink),
+        FileType::CharDevice => Some(VfsNodeKind::CharDevice),
+        FileType::BlockDevice => Some(VfsNodeKind::BlockDevice),
+        FileType::Fifo => Some(VfsNodeKind::Fifo),
+        FileType::Socket => Some(VfsNodeKind::Socket),
+        FileType::Unknown => None,
     }
 }
 
@@ -69,6 +86,12 @@ fn validate_lookup_path(path: &str) -> Result<&str, Ext2Error> {
         return Err(Ext2Error::InvalidPath);
     }
     Ok(path)
+}
+
+/// Normalizes a mount-relative path for [`FileSystem`] methods (`""` maps to `"/"`).
+#[inline]
+const fn normalize_rel_path(rel_path: &str) -> &str {
+    if rel_path.is_empty() { "/" } else { rel_path }
 }
 
 impl<'a> Ext2Fs<'a> {
@@ -169,5 +192,80 @@ impl<'a> Ext2Fs<'a> {
             }
             _ => Err(Errno::Einval),
         }
+    }
+}
+
+impl FileSystem for Ext2Fs<'_> {
+    fn fs_type(&self) -> &'static str {
+        "ext2"
+    }
+
+    fn stat(&self, rel_path: &str) -> Result<VfsStat, Errno> {
+        let path = normalize_rel_path(rel_path);
+        let (ino, inode) = self.resolve_path(path).map_err(Ext2Error::to_errno)?;
+        let kind = file_type_to_vfs_node_kind(inode.file_type()).ok_or(Errno::Einval)?;
+        let block_size = self
+            .superblock()
+            .block_size()
+            .map_err(Ext2Error::to_errno)?;
+        let st = inode.to_file_stat(ino, block_size);
+        let rdev = match inode.file_type() {
+            FileType::CharDevice | FileType::BlockDevice => {
+                let raw = inode.block[0];
+                DevId::makedev((raw >> 8) & 0xFF, raw & 0xFF)
+            }
+            _ => DevId(0),
+        };
+        Ok(VfsStat {
+            ino: st.ino,
+            kind,
+            mode: st.mode,
+            nlink: st.nlink,
+            uid: Uid(inode.full_uid()),
+            gid: Gid(inode.full_gid()),
+            size: st.size,
+            rdev,
+        })
+    }
+
+    fn read(&self, rel_path: &str, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
+        let path = normalize_rel_path(rel_path);
+        self.read_path(path, offset, dst)
+            .map_err(Ext2Error::to_errno)
+    }
+
+    fn readdir(
+        &self,
+        rel_path: &str,
+        sink: &mut dyn FnMut(&str, VfsNodeKind, u64) -> bool,
+    ) -> Result<(), Errno> {
+        let path = normalize_rel_path(rel_path);
+        let (_ino, dir_inode) = self.resolve_path(path).map_err(Ext2Error::to_errno)?;
+        let num_blocks = self
+            .dir_block_count(&dir_inode)
+            .map_err(Ext2Error::to_errno)?;
+
+        for lb in 0..num_blocks {
+            let iter = self
+                .dir_entries(&dir_inode, lb)
+                .map_err(Ext2Error::to_errno)?;
+            for entry_res in iter {
+                let entry = entry_res.map_err(Ext2Error::to_errno)?;
+                let Some(name) = entry.name_str() else {
+                    continue;
+                };
+                let kind = match file_type_to_vfs_node_kind(entry.file_type) {
+                    Some(k) => k,
+                    None => {
+                        let child = self.read_inode(entry.inode).map_err(Ext2Error::to_errno)?;
+                        file_type_to_vfs_node_kind(child.file_type()).ok_or(Errno::Einval)?
+                    }
+                };
+                if !sink(name, kind, u64::from(entry.inode)) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 }

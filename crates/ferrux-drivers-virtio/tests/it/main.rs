@@ -1,12 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #![forbid(unsafe_code)]
 
 use ferrux_drivers_virtio::{
-    BLOCK_SECTOR_SIZE, DmaAddr, DmaWindow, FeatureSet, VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_FLUSH,
-    VIRTIO_BLK_F_RO, VIRTIO_CONSOLE_F_SIZE, VIRTIO_DESC_F_INDIRECT, VIRTIO_DESC_F_NEXT,
-    VIRTIO_DESC_F_WRITE, VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, VirtioBlk,
+    BLOCK_SECTOR_SIZE, DmaAddr, DmaWindow, FeatureSet, SplitVirtqueue, VIRTIO_BLK_F_BLK_SIZE,
+    VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO, VIRTIO_CONSOLE_F_SIZE, VIRTIO_DESC_F_INDIRECT,
+    VIRTIO_DESC_F_NEXT, VIRTIO_DESC_F_WRITE, VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
+    VIRTIO_NET_F_STATUS, VRING_DESC_F_INDIRECT, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE, VirtioBlk,
     VirtioConsole, VirtioDevice, VirtioDeviceKind, VirtioLifecycle, VirtioNet, VirtioPhase,
-    VirtioRng, Virtqueue, VringDesc,
+    VirtioRng, VirtqDesc, VirtqUsedElem, Virtqueue, VringDesc,
 };
+use ferrux_traits::BlockDevice;
 use ferrux_types::Errno;
 
 #[test]
@@ -211,6 +214,34 @@ fn virtio_blk_read_write_flush_and_readonly() -> Result<(), Errno> {
 }
 
 #[test]
+fn virtio_blk_implements_dyn_block_device_trait() -> Result<(), Errno> {
+    let mut blk = VirtioBlk::<4, 8>::new(false)?;
+    blk.init(blk.offered_features())?;
+
+    let dev: &mut dyn BlockDevice = &mut blk;
+    assert_eq!(dev.sector_size(), 512);
+    assert_eq!(dev.capacity_sectors(), 8);
+
+    let pattern = [0xc3u8; BLOCK_SECTOR_SIZE];
+    assert_eq!(dev.write_sectors(3, &pattern)?, BLOCK_SECTOR_SIZE);
+    dev.flush()?;
+
+    let mut readback = [0u8; BLOCK_SECTOR_SIZE];
+    assert_eq!(dev.read_sectors(3, &mut readback)?, BLOCK_SECTOR_SIZE);
+    assert_eq!(readback, pattern);
+
+    // Out-of-range and unaligned accesses propagate errors through the trait object.
+    assert_eq!(dev.read_sectors(8, &mut readback), Err(Errno::Erange));
+    let mut short_buf = [0u8; 128];
+    assert_eq!(dev.write_sectors(0, &short_buf), Err(Errno::Einval));
+    assert_eq!(dev.read_sectors(0, &mut short_buf), Err(Errno::Einval));
+
+    blk.verify_invariants()?;
+    assert!(blk.is_flushed());
+    Ok(())
+}
+
+#[test]
 fn virtio_net_loopback_and_determinism() -> Result<(), Errno> {
     let mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
     let mut net_a = VirtioNet::<4, 1514>::new(mac)?;
@@ -370,5 +401,181 @@ fn virtqueue_rolls_back_in_flight_on_ebusy_and_validates_indirect_len() -> Resul
         Some(dma),
     )?;
     vq.verify_invariants()?;
+    Ok(())
+}
+
+// ============================================================================
+// Wire-format transport SplitVirtqueue tests (folded from ferrux-virtio)
+// ============================================================================
+
+#[test]
+fn desc_and_used_elem_le_roundtrips() -> Result<(), Errno> {
+    let desc = VirtqDesc {
+        addr: 0x0000_0001_2345_6789,
+        len: 4096,
+        flags: VRING_DESC_F_NEXT | VRING_DESC_F_WRITE,
+        next: 7,
+    };
+    let encoded = desc.encode();
+    assert_eq!(encoded.len(), 16);
+    assert_eq!(VirtqDesc::decode(&encoded), Ok(desc));
+    assert!(desc.has_next());
+    assert!(desc.is_write());
+    assert!(!desc.is_indirect());
+    let truncated_desc = encoded.get(..15).ok_or(Errno::Einval)?;
+    assert_eq!(VirtqDesc::decode(truncated_desc), Err(Errno::Einval));
+
+    let indirect = VirtqDesc {
+        addr: 0x2000,
+        len: 32,
+        flags: VRING_DESC_F_INDIRECT,
+        next: 0,
+    };
+    assert!(indirect.is_indirect());
+
+    let used = VirtqUsedElem { id: 3, len: 512 };
+    let used_bytes = used.encode();
+    assert_eq!(used_bytes.len(), 8);
+    assert_eq!(VirtqUsedElem::decode(&used_bytes), Ok(used));
+    let truncated_used = used_bytes.get(..7).ok_or(Errno::Einval)?;
+    assert_eq!(VirtqUsedElem::decode(truncated_used), Err(Errno::Einval));
+    Ok(())
+}
+
+#[test]
+fn chained_descriptor_walk_and_cycle_rejection() -> Result<(), Errno> {
+    let mut vq: SplitVirtqueue<4> = SplitVirtqueue::new();
+
+    vq.set_desc(
+        0,
+        VirtqDesc {
+            addr: 0x1000,
+            len: 512,
+            flags: VRING_DESC_F_NEXT,
+            next: 1,
+        },
+    )?;
+    vq.set_desc(
+        1,
+        VirtqDesc {
+            addr: 0x2000,
+            len: 1024,
+            flags: VRING_DESC_F_WRITE,
+            next: 0,
+        },
+    )?;
+
+    assert_eq!(vq.validate_chain(0), Ok((2, 1536)));
+    assert_eq!(vq.validate_chain(4), Err(Errno::Einval));
+
+    // Create a 2-node cycle: 2 -> 3 -> 2.
+    vq.set_desc(
+        2,
+        VirtqDesc {
+            addr: 0x3000,
+            len: 64,
+            flags: VRING_DESC_F_NEXT,
+            next: 3,
+        },
+    )?;
+    vq.set_desc(
+        3,
+        VirtqDesc {
+            addr: 0x4000,
+            len: 64,
+            flags: VRING_DESC_F_NEXT,
+            next: 2,
+        },
+    )?;
+
+    assert_eq!(vq.validate_chain(2), Err(Errno::Einval));
+    assert_eq!(vq.push_avail(2), Err(Errno::Einval));
+
+    // Out-of-bounds `next` pointer rejected.
+    vq.set_desc(
+        2,
+        VirtqDesc {
+            addr: 0x3000,
+            len: 64,
+            flags: VRING_DESC_F_NEXT,
+            next: 9,
+        },
+    )?;
+    assert_eq!(vq.validate_chain(2), Err(Errno::Einval));
+    Ok(())
+}
+
+#[test]
+fn avail_and_used_ring_wraparound_and_limits() -> Result<(), Errno> {
+    let mut vq: SplitVirtqueue<2> = SplitVirtqueue::new();
+    vq.set_desc(
+        0,
+        VirtqDesc {
+            addr: 0x1000,
+            len: 64,
+            flags: 0,
+            next: 0,
+        },
+    )?;
+    vq.set_desc(
+        1,
+        VirtqDesc {
+            addr: 0x2000,
+            len: 128,
+            flags: 0,
+            next: 0,
+        },
+    )?;
+
+    assert_eq!(vq.pop_avail(), Err(Errno::Eagain));
+    assert_eq!(vq.pop_used(), Err(Errno::Eagain));
+
+    // Fill, overflow (ENOSPC), drain, and wrap around multiple times.
+    for _ in 0..3 {
+        assert_eq!(vq.push_avail(0), Ok(()));
+        assert_eq!(vq.push_avail(1), Ok(()));
+        assert_eq!(vq.push_avail(0), Err(Errno::Enospc));
+        assert_eq!(vq.pop_avail(), Ok(0));
+        assert_eq!(vq.pop_avail(), Ok(1));
+        assert_eq!(vq.pop_avail(), Err(Errno::Eagain));
+
+        assert_eq!(vq.push_used(VirtqUsedElem { id: 0, len: 64 }), Ok(()));
+        assert_eq!(vq.push_used(VirtqUsedElem { id: 1, len: 128 }), Ok(()));
+        assert_eq!(
+            vq.push_used(VirtqUsedElem { id: 0, len: 0 }),
+            Err(Errno::Enospc)
+        );
+        assert_eq!(vq.pop_used(), Ok(VirtqUsedElem { id: 0, len: 64 }));
+        assert_eq!(vq.pop_used(), Ok(VirtqUsedElem { id: 1, len: 128 }));
+        assert_eq!(vq.pop_used(), Err(Errno::Eagain));
+    }
+
+    // Invalid used element id rejected.
+    assert_eq!(
+        vq.push_used(VirtqUsedElem { id: 2, len: 0 }),
+        Err(Errno::Einval)
+    );
+    Ok(())
+}
+
+#[test]
+fn deterministic_hash_state_matches_identical_queues() -> Result<(), Errno> {
+    let mut a: SplitVirtqueue<4> = SplitVirtqueue::new();
+    let mut b: SplitVirtqueue<4> = SplitVirtqueue::new();
+    assert_eq!(a.hash_state(), b.hash_state());
+
+    let d = VirtqDesc {
+        addr: 0x5000,
+        len: 256,
+        flags: 0,
+        next: 0,
+    };
+    a.set_desc(0, d)?;
+    a.push_avail(0)?;
+    assert_ne!(a.hash_state(), b.hash_state());
+
+    b.set_desc(0, d)?;
+    b.push_avail(0)?;
+    assert_eq!(a.hash_state(), b.hash_state());
     Ok(())
 }
