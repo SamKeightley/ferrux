@@ -15,6 +15,9 @@ pub const MAX_FILTER_INSNS: usize = 128;
 /// Maximum number of stacked filters allowed in a [`SeccompStack`].
 pub const MAX_STACK_FILTERS: usize = 16;
 
+/// Maximum cumulative classic-BPF instructions allowed across a [`SeccompStack`].
+pub const MAX_TOTAL_STACK_INSNS: usize = 1024;
+
 /// Number of 32-bit scratch memory slots in classic BPF (`BPF_MEMWORDS`).
 pub const BPF_MEMWORDS: usize = 16;
 
@@ -127,6 +130,12 @@ pub enum SeccompError {
     DivisionByZero { index: usize },
     /// Evaluation exceeded the instruction execution cap.
     StepLimitExceeded,
+    /// Cumulative instructions across the filter stack exceed [`MAX_TOTAL_STACK_INSNS`].
+    TotalInstructionLimitExceeded,
+    /// Installing a BPF filter requires `PR_SET_NO_NEW_PRIVS` or `CAP_SYS_ADMIN`.
+    NoNewPrivsRequired,
+    /// Filter stack internal state is inconsistent (fail-closed).
+    InvalidStackState,
 }
 
 /// Linux `struct seccomp_data` passed to seccomp-bpf filters.
@@ -942,6 +951,8 @@ pub struct SeccompStack {
     strict: StrictSyscalls,
     filters: [Option<SeccompFilter>; MAX_STACK_FILTERS],
     count: usize,
+    total_insns: usize,
+    no_new_privs: bool,
 }
 
 impl Default for SeccompStack {
@@ -965,6 +976,8 @@ impl SeccompStack {
             strict,
             filters: [None; MAX_STACK_FILTERS],
             count: 0,
+            total_insns: 0,
+            no_new_privs: false,
         }
     }
 
@@ -980,6 +993,88 @@ impl SeccompStack {
         self.count
     }
 
+    /// Cumulative instruction count across all installed filters.
+    #[must_use]
+    pub const fn total_instructions(&self) -> usize {
+        self.total_insns
+    }
+
+    /// Returns `true` if `PR_SET_NO_NEW_PRIVS` has been latched on this stack.
+    #[must_use]
+    pub const fn no_new_privs(&self) -> bool {
+        self.no_new_privs
+    }
+
+    /// Irreversibly enables `PR_SET_NO_NEW_PRIVS` for filter installation checks.
+    pub fn set_no_new_privs(&mut self) {
+        self.no_new_privs = true;
+    }
+
+    /// Verifies structural invariants of the seccomp stack.
+    #[must_use]
+    pub fn verify_invariants(&self) -> bool {
+        if self.count > MAX_STACK_FILTERS || self.total_insns > MAX_TOTAL_STACK_INSNS {
+            return false;
+        }
+        match self.mode {
+            SeccompMode::Disabled | SeccompMode::Strict => {
+                if self.count != 0 || self.total_insns != 0 {
+                    return false;
+                }
+            }
+            SeccompMode::Filter => {
+                if self.count == 0 {
+                    return false;
+                }
+            }
+        }
+        let mut sum: usize = 0;
+        let mut i: usize = 0;
+        while i < self.count {
+            match self.filters.get(i) {
+                Some(Some(filter)) => {
+                    sum = sum.saturating_add(filter.len());
+                }
+                _ => return false,
+            }
+            i = i.saturating_add(1);
+        }
+        sum == self.total_insns
+    }
+
+    /// Computes a deterministic FNV-1a 64-bit hash over mode, flags, and filters.
+    #[must_use]
+    pub fn hash_state(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mode_byte = match self.mode {
+            SeccompMode::Disabled => 0u8,
+            SeccompMode::Strict => 1u8,
+            SeccompMode::Filter => 2u8,
+        };
+        h = fnv1a_byte(h, mode_byte);
+        h = fnv1a_byte(h, u8::from(self.no_new_privs));
+        h = fnv1a_u64(h, self.count as u64);
+        h = fnv1a_u64(h, self.total_insns as u64);
+        let mut i = 0usize;
+        while i < self.count {
+            if let Some(Some(filter)) = self.filters.get(i) {
+                h = fnv1a_u64(h, filter.len() as u64);
+                let mut j = 0usize;
+                while j < filter.len() {
+                    if let Some(insn) = filter.insns.get(j) {
+                        h = fnv1a_u64(h, u64::from(insn.code));
+                        h = fnv1a_byte(h, insn.jt);
+                        h = fnv1a_byte(h, insn.jf);
+                        h = fnv1a_u64(h, u64::from(insn.k));
+                    }
+                    j = j.saturating_add(1);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        h
+    }
+
     /// Enable strict mode (only `read`, `write`, `exit`, `sigreturn` allowed).
     pub fn enable_strict(&mut self) -> Result<(), SeccompError> {
         match self.mode {
@@ -991,7 +1086,22 @@ impl SeccompStack {
         }
     }
 
+    /// Push a validated classic-BPF filter after enforcing Linux's
+    /// `PR_SET_NO_NEW_PRIVS` or `CAP_SYS_ADMIN` installation requirement.
+    pub fn push_filter_checked(
+        &mut self,
+        filter: SeccompFilter,
+        has_cap_sys_admin: bool,
+    ) -> Result<(), SeccompError> {
+        if !self.no_new_privs && !has_cap_sys_admin {
+            return Err(SeccompError::NoNewPrivsRequired);
+        }
+        self.push_filter(filter)
+    }
+
     /// Push a validated classic-BPF filter onto the stack, entering filter mode if disabled.
+    ///
+    /// Enforces [`MAX_STACK_FILTERS`] and the cumulative [`MAX_TOTAL_STACK_INSNS`] budget.
     pub fn push_filter(&mut self, filter: SeccompFilter) -> Result<(), SeccompError> {
         if self.mode == SeccompMode::Strict {
             return Err(SeccompError::InvalidModeTransition);
@@ -999,9 +1109,17 @@ impl SeccompStack {
         if self.count >= MAX_STACK_FILTERS {
             return Err(SeccompError::FilterStackFull);
         }
+        let next_total = self
+            .total_insns
+            .checked_add(filter.len())
+            .ok_or(SeccompError::TotalInstructionLimitExceeded)?;
+        if next_total > MAX_TOTAL_STACK_INSNS {
+            return Err(SeccompError::TotalInstructionLimitExceeded);
+        }
         if let Some(slot) = self.filters.get_mut(self.count) {
             *slot = Some(filter);
             self.count = self.count.saturating_add(1);
+            self.total_insns = next_total;
             self.mode = SeccompMode::Filter;
             Ok(())
         } else {
@@ -1012,18 +1130,25 @@ impl SeccompStack {
     /// Evaluate the active policy against `data`.
     ///
     /// In filter mode, every installed filter is evaluated and the most restrictive
-    /// [`SeccompAction`] is returned.
+    /// [`SeccompAction`] is returned. Inconsistent filter stacks fail closed with
+    /// [`SeccompError::InvalidStackState`].
     pub fn evaluate(&self, data: &SeccompData) -> Result<SeccompAction, SeccompError> {
         match self.mode {
             SeccompMode::Disabled => Ok(SeccompAction::Allow),
             SeccompMode::Strict => Ok(self.strict.evaluate(data.nr)),
             SeccompMode::Filter => {
+                if self.count == 0 {
+                    return Err(SeccompError::InvalidStackState);
+                }
                 let mut result = SeccompAction::Allow;
                 let mut i = 0usize;
                 while i < self.count {
-                    if let Some(Some(filter)) = self.filters.get(i) {
-                        let action = filter.evaluate(data)?;
-                        result = result.most_restrictive(action);
+                    match self.filters.get(i) {
+                        Some(Some(filter)) => {
+                            let action = filter.evaluate(data)?;
+                            result = result.most_restrictive(action);
+                        }
+                        _ => return Err(SeccompError::InvalidStackState),
                     }
                     i = i.saturating_add(1);
                 }
@@ -1031,4 +1156,25 @@ impl SeccompStack {
             }
         }
     }
+
+    /// Evaluate the active policy, failing closed to [`SeccompAction::KillProcess`]
+    /// on any validation, runtime, or stack-state error.
+    #[must_use]
+    pub fn evaluate_fail_closed(&self, data: &SeccompData) -> SeccompAction {
+        match self.evaluate(data) {
+            Ok(action) => action,
+            Err(_) => SeccompAction::KillProcess,
+        }
+    }
+}
+
+const fn fnv1a_byte(h: u64, byte: u8) -> u64 {
+    (h ^ byte as u64).wrapping_mul(0x0100_0000_01b3)
+}
+
+fn fnv1a_u64(mut h: u64, val: u64) -> u64 {
+    for byte in val.to_le_bytes() {
+        h = fnv1a_byte(h, byte);
+    }
+    h
 }
