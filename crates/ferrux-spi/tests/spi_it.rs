@@ -32,13 +32,13 @@ fn full_duplex_loopback_and_register_device() {
     let mut ctrl = SpiController::new();
 
     // Unattached CS returns ENODEV; out-of-range CS returns EINVAL
-    let mut xfer = SpiTransfer::new(b"ping", true).unwrap_or_else(|_| unreachable!());
+    let mut xfer = SpiTransfer::new(b"ping", false).unwrap_or_else(|_| unreachable!());
     assert_eq!(ctrl.transfer(0, &mut xfer), Err(Errno::Enodev));
     assert_eq!(
         ctrl.transfer(u8::try_from(SPI_MAX_CS).unwrap_or(4), &mut xfer),
         Err(Errno::Einval)
     );
-    assert!(SpiTransfer::new(&[0u8; SPI_MAX_TRANSFER_LEN + 1], true).is_err());
+    assert!(SpiTransfer::new(&[0u8; SPI_MAX_TRANSFER_LEN + 1], false).is_err());
 
     // Attach loopback on CS0 (active-low, LSB-first)
     let lb_cfg = SpiConfig {
@@ -71,12 +71,12 @@ fn full_duplex_loopback_and_register_device() {
     );
 
     // Write 0x42, 0x99 starting at register 0x05
-    let mut wr = SpiTransfer::new(&[SPI_REG_WRITE_BIT | 0x05, 0x42, 0x99], true)
+    let mut wr = SpiTransfer::new(&[SPI_REG_WRITE_BIT | 0x05, 0x42, 0x99], false)
         .unwrap_or_else(|_| unreachable!());
     assert_eq!(ctrl.transfer(1, &mut wr), Ok(()));
 
     // Read back registers 0x05, 0x06
-    let mut rd = SpiTransfer::new(&[0x05, 0x00, 0x00], true).unwrap_or_else(|_| unreachable!());
+    let mut rd = SpiTransfer::new(&[0x05, 0x00, 0x00], false).unwrap_or_else(|_| unreachable!());
     assert_eq!(ctrl.transfer(1, &mut rd), Ok(()));
     assert_eq!(rd.rx(), &[0x00, 0x42, 0x99]);
     assert_eq!(ctrl.stats(), (3, 10));
@@ -109,25 +109,49 @@ fn cs_state_transitions_and_cs_change() {
     assert_eq!(ctrl.cs_line_level(1), Ok(false));
     assert_eq!(ctrl.active_cs(), None);
 
-    // Transfer with cs_change = false keeps CS0 asserted (LOW)
-    let mut t1 = SpiTransfer::new(b"a", false).unwrap_or_else(|_| unreachable!());
+    // Linux semantics: cs_change = true keeps CS0 asserted (LOW) after transfer
+    let mut t1 = SpiTransfer::new(b"a", true).unwrap_or_else(|_| unreachable!());
     assert_eq!(ctrl.transfer(0, &mut t1), Ok(()));
     assert_eq!(ctrl.active_cs(), Some(0));
     assert_eq!(ctrl.cs_line_level(0), Ok(false));
 
-    // Switching to CS1 deasserts CS0 (back to HIGH) and asserts CS1 (HIGH)
-    let mut t2 = SpiTransfer::new(b"b", false).unwrap_or_else(|_| unreachable!());
+    // Switching to CS1 deasserts CS0 (back to HIGH) and keeps CS1 asserted (HIGH) with cs_change = true
+    let mut t2 = SpiTransfer::new(b"b", true).unwrap_or_else(|_| unreachable!());
     assert_eq!(ctrl.transfer(1, &mut t2), Ok(()));
     assert_eq!(ctrl.active_cs(), Some(1));
     assert_eq!(ctrl.cs_line_level(0), Ok(true));
     assert_eq!(ctrl.cs_line_level(1), Ok(true));
 
-    // Transfer with cs_change = true deasserts CS1 (back to LOW)
-    let mut t3 = SpiTransfer::new(b"c", true).unwrap_or_else(|_| unreachable!());
+    // Transfer with cs_change = false (default) deasserts CS1 (back to LOW)
+    let mut t3 = SpiTransfer::new(b"c", false).unwrap_or_else(|_| unreachable!());
     assert_eq!(ctrl.transfer(1, &mut t3), Ok(()));
     assert_eq!(ctrl.active_cs(), None);
     assert_eq!(ctrl.cs_line_level(1), Ok(false));
     assert!(ctrl.verify_invariants());
+}
+
+#[test]
+fn lsb_first_register_file_applies_single_bit_order_transform() -> Result<(), Errno> {
+    let mut ctrl = SpiController::new();
+    let cfg = SpiConfig {
+        bit_order: BitOrder::LsbFirst,
+        ..SpiConfig::default()
+    };
+    ctrl.attach_device(0, cfg, SpiDeviceKind::RegisterFile([0u8; SPI_REG_COUNT]))?;
+
+    // Host sends bit-reversed wire bytes so the MSB-first peripheral sees [0x82, 0xA5].
+    let cmd_write = (SPI_REG_WRITE_BIT | 0x02).reverse_bits();
+    let val_wire = 0xA5u8.reverse_bits();
+    let mut wr = SpiTransfer::new(&[cmd_write, val_wire], false)?;
+    ctrl.transfer(0, &mut wr)?;
+
+    // Read register 0x02: peripheral puts 0xA5 on MISO, controller shifts LSB-first -> 0xA5.reverse_bits().
+    let cmd_read = 0x02u8.reverse_bits();
+    let mut rd = SpiTransfer::new(&[cmd_read, 0x00], false)?;
+    ctrl.transfer(0, &mut rd)?;
+    assert_eq!(rd.rx(), &[0x00, 0xA5u8.reverse_bits()]);
+    assert_eq!(ctrl.active_cs(), None);
+    Ok(())
 }
 
 #[test]
@@ -140,7 +164,7 @@ fn hash_state_is_deterministic() {
             SpiDeviceKind::RegisterFile([0u8; SPI_REG_COUNT]),
         );
         let h0 = ctrl.hash_state();
-        let mut wr = SpiTransfer::new(&[SPI_REG_WRITE_BIT | 0x01, 0xAB], false)
+        let mut wr = SpiTransfer::new(&[SPI_REG_WRITE_BIT | 0x01, 0xAB], true)
             .unwrap_or_else(|_| unreachable!());
         let _ = ctrl.transfer(0, &mut wr);
         let h1 = ctrl.hash_state();

@@ -140,10 +140,178 @@ impl ArchRegs {
     }
 }
 
+/// Quarantined physical MMIO range: null page (`0x0000..0x1000`).
+pub const QUARANTINE_NULL_START: u64 = 0x0000_0000;
+/// Exclusive end of the quarantined null page.
+pub const QUARANTINE_NULL_END: u64 = 0x0000_1000;
+/// Quarantined physical MMIO range: I/O APIC (`0xFEC0_0000..0xFEC0_1000`).
+pub const QUARANTINE_IOAPIC_START: u64 = 0xFEC0_0000;
+/// Exclusive end of the quarantined I/O APIC MMIO window.
+pub const QUARANTINE_IOAPIC_END: u64 = 0xFEC0_1000;
+/// Quarantined physical MMIO range: Local APIC (`0xFEE0_0000..0xFEF0_0000`).
+pub const QUARANTINE_LAPIC_START: u64 = 0xFEE0_0000;
+/// Exclusive end of the quarantined Local APIC MMIO window.
+pub const QUARANTINE_LAPIC_END: u64 = 0xFEF0_0000;
+
+/// Returns `true` if `[start, end)` overlaps any quarantined hardware MMIO range
+/// (null page, IOAPIC, or LAPIC).
+#[must_use]
+pub const fn overlaps_quarantined_mmio(start: u64, end: u64) -> bool {
+    const fn overlaps_range(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> bool {
+        a_start < b_end && b_start < a_end
+    }
+    overlaps_range(start, end, QUARANTINE_NULL_START, QUARANTINE_NULL_END)
+        || overlaps_range(start, end, QUARANTINE_IOAPIC_START, QUARANTINE_IOAPIC_END)
+        || overlaps_range(start, end, QUARANTINE_LAPIC_START, QUARANTINE_LAPIC_END)
+}
+
+/// Capability token granting Ring-B hardware substrate code access to quarantined
+/// MMIO windows (null page, IOAPIC, LAPIC) and hardware frame scrubbing.
+///
+/// Ring-A kernel code and unprivileged device drivers must never construct or hold
+/// this grant.
+#[derive(Debug)]
+pub struct RingBSubstrateGrant {
+    _private: (),
+}
+
+impl RingBSubstrateGrant {
+    /// Issues a Ring-B substrate capability grant.
+    ///
+    /// Must only be invoked by trusted Ring-B platform HAL / interrupt-controller code.
+    #[must_use]
+    pub const fn new_ring_b() -> Self {
+        Self { _private: () }
+    }
+}
+
+/// Explicit lifecycle state of an [`UntypedFrame`].
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum FrameState {
+    /// Frame contents may contain stale data from a prior owner and must be zeroized
+    /// before assignment to any user address space.
+    Dirty,
+    /// Frame has been scrubbed to all zeroes and is ready for exclusive assignment.
+    Zeroed,
+    /// Frame is exclusively assigned to `owner` and cannot be reused until released
+    /// after TLB invalidation.
+    Assigned(Pid),
+}
+
+/// Physical 4 KiB frame descriptor with an explicit lifecycle and zeroization contract.
+///
+/// Enforces:
+/// - Page alignment, non-zero address, and disjointness from quarantined MMIO windows.
+/// - Mandatory zeroization (`Dirty -> Zeroed`) before `assign_to_user` (`Zeroed -> Assigned(pid)`).
+/// - Mandatory TLB shootdown verification on `release(tlb_flushed)` (`Assigned -> Dirty`),
+///   requiring fresh zeroization prior to any subsequent reuse.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UntypedFrame {
+    pa: PhysAddr,
+    state: FrameState,
+}
+
+impl UntypedFrame {
+    /// Wraps a validated 4 KiB physical frame in the [`FrameState::Dirty`] state.
+    pub const fn new(pa: PhysAddr) -> Result<Self, Errno> {
+        let page_size = PAGE_MASK.saturating_add(1);
+        if !pa.is_page_aligned() || pa.0 == 0 {
+            return Err(Errno::Einval);
+        }
+        let end = match pa.0.checked_add(page_size) {
+            Some(e) => e,
+            None => return Err(Errno::Eoverflow),
+        };
+        if overlaps_quarantined_mmio(pa.0, end) {
+            return Err(Errno::Eperm);
+        }
+        Ok(Self {
+            pa,
+            state: FrameState::Dirty,
+        })
+    }
+
+    /// Physical base address of this 4 KiB frame.
+    #[must_use]
+    pub const fn phys_addr(&self) -> PhysAddr {
+        self.pa
+    }
+
+    /// Current lifecycle state of this frame.
+    #[must_use]
+    pub const fn state(&self) -> FrameState {
+        self.state
+    }
+
+    /// Returns `true` when this frame is scrubbed and ready for assignment.
+    #[must_use]
+    pub const fn is_zeroed(&self) -> bool {
+        matches!(self.state, FrameState::Zeroed)
+    }
+
+    /// Zeroizes a backing 4 KiB slice for this frame and transitions `Dirty -> Zeroed`.
+    ///
+    /// Returns [`Errno::Ebusy`] if currently assigned, or [`Errno::Einval`] if `backing.len()`
+    /// does not equal one 4 KiB page.
+    pub fn zeroize_with(&mut self, backing: &mut [u8]) -> Result<(), Errno> {
+        if matches!(self.state, FrameState::Assigned(_)) {
+            return Err(Errno::Ebusy);
+        }
+        let page_bytes = usize::try_from(PAGE_MASK.saturating_add(1)).map_err(|_| Errno::Einval)?;
+        if backing.len() != page_bytes {
+            return Err(Errno::Einval);
+        }
+        backing.fill(0);
+        self.state = FrameState::Zeroed;
+        Ok(())
+    }
+
+    /// Marks the frame as zeroed after Ring-B hardware/substrate scrubbing.
+    pub const fn mark_zeroed(&mut self, _grant: &RingBSubstrateGrant) -> Result<(), Errno> {
+        if matches!(self.state, FrameState::Assigned(_)) {
+            return Err(Errno::Ebusy);
+        }
+        self.state = FrameState::Zeroed;
+        Ok(())
+    }
+
+    /// Exclusively assigns a zeroed frame to `pid`, returning its physical address.
+    ///
+    /// Rejects unzeroed (`Dirty`) frames with [`Errno::Eperm`] and already-assigned
+    /// frames with [`Errno::Ebusy`].
+    pub const fn assign_to_user(&mut self, pid: Pid) -> Result<PhysAddr, Errno> {
+        match self.state {
+            FrameState::Zeroed => {
+                self.state = FrameState::Assigned(pid);
+                Ok(self.pa)
+            }
+            FrameState::Dirty => Err(Errno::Eperm),
+            FrameState::Assigned(_) => Err(Errno::Ebusy),
+        }
+    }
+
+    /// Releases an assigned frame back to [`FrameState::Dirty`], requiring confirmed TLB flush.
+    ///
+    /// Returns [`Errno::Einval`] if not assigned and [`Errno::Ebusy`] if `tlb_flushed` is `false`.
+    pub const fn release(&mut self, tlb_flushed: bool) -> Result<(), Errno> {
+        if !matches!(self.state, FrameState::Assigned(_)) {
+            return Err(Errno::Einval);
+        }
+        if !tlb_flushed {
+            return Err(Errno::Ebusy);
+        }
+        self.state = FrameState::Dirty;
+        Ok(())
+    }
+}
+
 /// Validated physical MMIO aperture descriptor for Ring-B device drivers.
 ///
 /// # Verus & Safety Preconditions
 /// - **Bounds & Non-Overflow:** `len` is strictly non-zero and `base + len` does not overflow `u64`.
+/// - **Quarantine:** Unprivileged [`IoMemRegion::new`] rejects null-page, IOAPIC, and LAPIC windows;
+///   only Ring-B code holding a [`RingBSubstrateGrant`] may construct them via
+///   [`IoMemRegion::new_privileged`].
 /// - **Exclusivity:** The backing aperture must be disjoint from usable RAM frames, kernel text,
 ///   page tables, and other devices' exclusive MMIO windows.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -153,8 +321,30 @@ pub struct IoMemRegion {
 }
 
 impl IoMemRegion {
-    /// Constructs a validated MMIO region, rejecting zero length or address overflow.
+    /// Constructs a validated MMIO region, rejecting zero length, address overflow, or
+    /// quarantined ranges (null page, IOAPIC, LAPIC).
     pub const fn new(base: PhysAddr, len: u64) -> Result<Self, Errno> {
+        if len == 0 {
+            return Err(Errno::Einval);
+        }
+        let end = match base.checked_add(len) {
+            Some(e) => e.0,
+            None => return Err(Errno::Eoverflow),
+        };
+        if overlaps_quarantined_mmio(base.0, end) {
+            return Err(Errno::Eperm);
+        }
+        Ok(Self { base, len })
+    }
+
+    /// Constructs a validated MMIO region using a Ring-B substrate grant, permitting
+    /// quarantined hardware windows (LAPIC, IOAPIC, null page) while still enforcing
+    /// non-zero length and overflow safety.
+    pub const fn new_privileged(
+        base: PhysAddr,
+        len: u64,
+        _grant: &RingBSubstrateGrant,
+    ) -> Result<Self, Errno> {
         if len == 0 {
             return Err(Errno::Einval);
         }
@@ -858,30 +1048,121 @@ mod tests {
             Err(Errno::Eoverflow)
         );
 
-        let a = IoMemRegion::new(PhysAddr(0xfec0_0000), PAGE_SIZE);
+        let a = IoMemRegion::new(PhysAddr(0xfed0_0000), PAGE_SIZE);
         assert!(a.is_ok());
         let Ok(region_a) = a else {
             return;
         };
-        assert_eq!(region_a.base(), PhysAddr(0xfec0_0000));
+        assert_eq!(region_a.base(), PhysAddr(0xfed0_0000));
         assert_eq!(region_a.len(), PAGE_SIZE);
         assert!(!region_a.is_empty());
-        assert_eq!(region_a.end(), Some(PhysAddr(0xfec0_1000)));
+        assert_eq!(region_a.end(), Some(PhysAddr(0xfed0_1000)));
         assert!(region_a.is_page_aligned());
         assert_eq!(region_a.checked_offset(0, 0), Err(Errno::Einval));
-        assert_eq!(region_a.checked_offset(0x10, 4), Ok(PhysAddr(0xfec0_0010)));
+        assert_eq!(region_a.checked_offset(0x10, 4), Ok(PhysAddr(0xfed0_0010)));
         assert_eq!(region_a.checked_offset(PAGE_SIZE, 4), Err(Errno::Erange));
         assert_eq!(region_a.checked_offset(u64::MAX, 1), Err(Errno::Eoverflow));
 
-        let Ok(region_b) = IoMemRegion::new(PhysAddr(0xfec0_1000), PAGE_SIZE) else {
+        let Ok(region_b) = IoMemRegion::new(PhysAddr(0xfed0_1000), PAGE_SIZE) else {
             return;
         };
-        let Ok(region_c) = IoMemRegion::new(PhysAddr(0xfec0_0800), PAGE_SIZE) else {
+        let Ok(region_c) = IoMemRegion::new(PhysAddr(0xfed0_0800), PAGE_SIZE) else {
             return;
         };
         assert!(!region_a.overlaps(&region_b));
         assert!(region_a.overlaps(&region_c));
         assert!(!region_c.is_page_aligned());
+    }
+
+    #[test]
+    fn io_mem_region_quarantines_null_ioapic_and_lapic_unless_privileged() {
+        // Null page exact and partial overlaps rejected.
+        assert_eq!(IoMemRegion::new(PhysAddr(0), PAGE_SIZE), Err(Errno::Eperm));
+        assert_eq!(IoMemRegion::new(PhysAddr(0x800), 0x1000), Err(Errno::Eperm));
+        // IOAPIC exact and partial overlaps rejected.
+        assert_eq!(
+            IoMemRegion::new(PhysAddr(0xFEC0_0000), PAGE_SIZE),
+            Err(Errno::Eperm)
+        );
+        assert_eq!(
+            IoMemRegion::new(PhysAddr(0xFEBF_F800), PAGE_SIZE),
+            Err(Errno::Eperm)
+        );
+        // LAPIC exact, interior, and partial overlaps rejected.
+        assert_eq!(
+            IoMemRegion::new(PhysAddr(0xFEE0_0000), PAGE_SIZE),
+            Err(Errno::Eperm)
+        );
+        assert_eq!(
+            IoMemRegion::new(PhysAddr(0xFEEF_F000), PAGE_SIZE),
+            Err(Errno::Eperm)
+        );
+        assert_eq!(
+            IoMemRegion::new(PhysAddr(0xFEE0_0000), 0x10_0000),
+            Err(Errno::Eperm)
+        );
+        // Adjacent non-overlapping regions succeed.
+        assert!(IoMemRegion::new(PhysAddr(0x1000), PAGE_SIZE).is_ok());
+        assert!(IoMemRegion::new(PhysAddr(0xFEC0_1000), PAGE_SIZE).is_ok());
+        assert!(IoMemRegion::new(PhysAddr(0xFEF0_0000), PAGE_SIZE).is_ok());
+
+        // Privileged construction with RingBSubstrateGrant succeeds for quarantined ranges.
+        let grant = RingBSubstrateGrant::new_ring_b();
+        let lapic = IoMemRegion::new_privileged(PhysAddr(0xFEE0_0000), PAGE_SIZE, &grant);
+        assert!(lapic.is_ok());
+        let ioapic = IoMemRegion::new_privileged(PhysAddr(0xFEC0_0000), PAGE_SIZE, &grant);
+        assert!(ioapic.is_ok());
+        let nullp = IoMemRegion::new_privileged(PhysAddr(0), PAGE_SIZE, &grant);
+        assert!(nullp.is_ok());
+        assert_eq!(
+            IoMemRegion::new_privileged(PhysAddr(0xFEE0_0000), 0, &grant),
+            Err(Errno::Einval)
+        );
+    }
+
+    #[test]
+    fn untyped_frame_enforces_zeroization_and_tlb_release_lifecycle() {
+        assert_eq!(UntypedFrame::new(PhysAddr(0)), Err(Errno::Einval));
+        assert_eq!(UntypedFrame::new(PhysAddr(0x1001)), Err(Errno::Einval));
+        assert_eq!(UntypedFrame::new(PhysAddr(0xFEE0_0000)), Err(Errno::Eperm));
+        assert_eq!(UntypedFrame::new(PhysAddr(0xFEC0_0000)), Err(Errno::Eperm));
+
+        let Ok(mut frame) = UntypedFrame::new(PhysAddr(0x0020_0000)) else {
+            return;
+        };
+        assert_eq!(frame.phys_addr(), PhysAddr(0x0020_0000));
+        assert_eq!(frame.state(), FrameState::Dirty);
+        assert!(!frame.is_zeroed());
+
+        // Cannot assign dirty frame to user process.
+        assert_eq!(frame.assign_to_user(Pid(1)), Err(Errno::Eperm));
+        assert_eq!(frame.release(true), Err(Errno::Einval));
+
+        // Wrong buffer size rejected on zeroize_with.
+        let mut short = [0xAAu8; 64];
+        assert_eq!(frame.zeroize_with(&mut short), Err(Errno::Einval));
+
+        // Proper 4 KiB zeroization scrubs memory and enables assignment.
+        let mut page = [0xAAu8; 4096];
+        assert_eq!(frame.zeroize_with(&mut page), Ok(()));
+        assert!(page.iter().all(|&b| b == 0));
+        assert!(frame.is_zeroed());
+
+        assert_eq!(frame.assign_to_user(Pid(7)), Ok(PhysAddr(0x0020_0000)));
+        assert_eq!(frame.state(), FrameState::Assigned(Pid(7)));
+        assert_eq!(frame.assign_to_user(Pid(8)), Err(Errno::Ebusy));
+        assert_eq!(frame.zeroize_with(&mut page), Err(Errno::Ebusy));
+
+        // Release requires confirmed TLB flush and returns frame to Dirty.
+        assert_eq!(frame.release(false), Err(Errno::Ebusy));
+        assert_eq!(frame.release(true), Ok(()));
+        assert_eq!(frame.state(), FrameState::Dirty);
+        assert_eq!(frame.assign_to_user(Pid(8)), Err(Errno::Eperm));
+
+        // Ring-B grant can also mark hardware-scrubbed frame zeroed.
+        let grant = RingBSubstrateGrant::new_ring_b();
+        assert_eq!(frame.mark_zeroed(&grant), Ok(()));
+        assert_eq!(frame.assign_to_user(Pid(8)), Ok(PhysAddr(0x0020_0000)));
     }
 
     #[test]

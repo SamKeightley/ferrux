@@ -235,3 +235,102 @@ fn mock_backend_page_table_contract_and_determinism() {
     a.hash_state(&mut ha2);
     assert_ne!(ha.finish(), ha2.finish());
 }
+
+#[test]
+fn aarch64_prot_none_pxn_pa_exclusivity_gicd_are_ns_and_pl011_txris() {
+    // 1. PROT_NONE must NOT map as El1El0Ro; it must produce an invalid/inaccessible descriptor.
+    let none = ProtFlags {
+        read: false,
+        write: false,
+        exec: false,
+    };
+    let d_none = PageDescriptor::new_from_prot(PhysAddr(0x8000), none, 3, true, false);
+    assert_eq!(d_none, Ok(PageDescriptor::invalid()));
+    if let Ok(d) = d_none {
+        assert!(!d.is_valid());
+        assert!(!d.is_valid_page());
+        assert_eq!(d.to_prot_flags(true), none);
+        assert_eq!(d.verify_invariants(), Ok(()));
+    }
+
+    // 2. PXN enforced on all user-mapped pages (both constructor and verify_invariants).
+    assert_eq!(
+        PageDescriptor::new(
+            PhysAddr(0x8000),
+            AccessPermission::El1El0Ro,
+            Shareability::InnerShareable,
+            3,
+            false,
+            true,
+            true,
+            true,
+        ),
+        Err(Errno::Eperm)
+    );
+    assert_eq!(
+        PageDescriptor::new(
+            PhysAddr(0x8000),
+            AccessPermission::El1El0Rw,
+            Shareability::InnerShareable,
+            3,
+            false,
+            true,
+            true,
+            true,
+        ),
+        Err(Errno::Eperm)
+    );
+    let raw_user_no_pxn = PageDescriptor::new_from_prot(
+        PhysAddr(0x8000),
+        ProtFlags {
+            read: true,
+            write: false,
+            exec: false,
+        },
+        3,
+        true,
+        false,
+    )
+    .map(|d| PageDescriptor::from_raw(d.raw() & !ferrux_hal_aarch64::DESC_PXN));
+    if let Ok(bad) = raw_user_no_pxn {
+        assert_eq!(bad.verify_invariants(), Err(Errno::Eperm));
+    }
+
+    // 3. Physical-address exclusivity enforced across mappings, and PROT_NONE rejected in map_page.
+    let mut backend: Aarch64MockBackend<4> = Aarch64MockBackend::new();
+    let rw = ferrux_abi::ProtFlags {
+        read: true,
+        write: true,
+        exec: false,
+    };
+    let abi_none = ferrux_abi::ProtFlags {
+        read: false,
+        write: false,
+        exec: false,
+    };
+    assert_eq!(
+        backend.map_page(Pid(1), VirtAddr(0x1000), PhysAddr(0x4000), abi_none),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        backend.map_page(Pid(1), VirtAddr(0x1000), PhysAddr(0x4000), rw),
+        Ok(())
+    );
+    assert_eq!(
+        backend.map_page(Pid(2), VirtAddr(0x2000), PhysAddr(0x4000), rw),
+        Err(Errno::Ebusy)
+    );
+    assert_eq!(backend.verify_invariants(), Ok(()));
+
+    // 4. GICD_CTLR_ARE_NS == 1 << 4.
+    assert_eq!(gicd::CTLR_ARE_NS, 1 << 4);
+
+    // 5. PL011 TXRIS polarity: asserted when TX FIFO empty, cleared on write, re-asserted on drain.
+    let mut uart = Pl011Mock::new();
+    uart.set_imsc(pl011::IMSC_TXIM);
+    assert_eq!(uart.mis() & pl011::IMSC_TXIM, pl011::IMSC_TXIM);
+    assert_eq!(uart.write_byte(b'X'), Ok(()));
+    assert_eq!(uart.mis() & pl011::IMSC_TXIM, 0);
+    assert_eq!(uart.pop_tx_byte(), Some(b'X'));
+    assert_eq!(uart.mis() & pl011::IMSC_TXIM, pl011::IMSC_TXIM);
+}

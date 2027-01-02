@@ -95,3 +95,51 @@ fn cycle_rejection_and_hash_state_deterministic() {
     assert_ne!(a0, a1);
     assert_eq!(ar, Ok(6_000_000));
 }
+
+#[test]
+fn reparent_transfers_full_enable_count_not_just_one() -> Result<(), Errno> {
+    let mut tree = ClkTree::new();
+    let p0 = tree.add_fixed_rate(b"p0", 10_000_000)?;
+    let p1 = tree.add_fixed_rate(b"p1", 20_000_000)?;
+    let div = tree.add_divider(b"div", p0, 2)?;
+    let mux = tree.add_mux(b"mux", &[p0, p1], 0)?;
+    let c1 = tree.add_gate(b"c1", div)?;
+    let c2 = tree.add_gate(b"c2", div)?;
+    let c3 = tree.add_gate(b"c3", div)?;
+    let m1 = tree.add_gate(b"m1", mux)?;
+    let m2 = tree.add_gate(b"m2", mux)?;
+
+    // Enable 3 children under div -> div=3, p0=3, p1=0.
+    tree.enable(c1)?;
+    tree.enable(c2)?;
+    tree.enable(c3)?;
+    assert_eq!(tree.enable_count(div), Ok(3));
+    assert_eq!(tree.enable_count(p0), Ok(3));
+    assert_eq!(tree.enable_count(p1), Ok(0));
+
+    // Reparent div from p0 to p1: full count 3 transfers to p1, p0 drops to 0.
+    tree.set_parent(div, p1)?;
+    assert_eq!(tree.enable_count(p0), Ok(0));
+    assert_eq!(tree.enable_count(p1), Ok(3));
+
+    // Disabling all 3 children cleanly brings p1 back to 0 without underflow.
+    tree.disable(c1)?;
+    tree.disable(c2)?;
+    tree.disable(c3)?;
+    assert_eq!(tree.enable_count(div), Ok(0));
+    assert_eq!(tree.enable_count(p1), Ok(0));
+
+    // Same for set_mux_parent with enable_count == 2.
+    tree.enable(m1)?;
+    tree.enable(m2)?;
+    assert_eq!(tree.enable_count(p0), Ok(2));
+    assert_eq!(tree.enable_count(p1), Ok(0));
+    tree.set_mux_parent(mux, 1)?;
+    assert_eq!(tree.enable_count(p0), Ok(0));
+    assert_eq!(tree.enable_count(p1), Ok(2));
+    tree.disable(m1)?;
+    tree.disable(m2)?;
+    assert_eq!(tree.enable_count(p1), Ok(0));
+    assert!(tree.verify_invariants());
+    Ok(())
+}

@@ -11,7 +11,7 @@ fn ownership_and_direction_errors() {
         Err(Errno::Einval)
     );
     assert_eq!(chip.get_value(8), Err(Errno::Einval));
-    assert_eq!(chip.set_value(8, true, 1), Err(Errno::Einval));
+    assert_eq!(chip.set_value(8, 1, true, 1), Err(Errno::Einval));
 
     // Request line 0 as Input; double-request -> EBUSY
     assert_eq!(
@@ -32,7 +32,7 @@ fn ownership_and_direction_errors() {
     );
 
     // Writing an input line -> EPERM
-    assert_eq!(chip.set_value(0, true, 10), Err(Errno::Eperm));
+    assert_eq!(chip.set_value(0, 100, true, 10), Err(Errno::Eperm));
 
     // Wrong owner cannot release; right owner releases cleanly
     assert_eq!(chip.release_line(0, 200), Err(Errno::Eperm));
@@ -61,13 +61,16 @@ fn active_low_polarity_inversion_for_output_and_input() {
     assert_eq!(chip.get_physical_value(1), Ok(false));
     assert_eq!(chip.get_value(1), Ok(true));
 
+    // Wrong owner rejected on set_value
+    assert_eq!(chip.set_value(1, 99, true, 10), Err(Errno::Eperm));
+
     // Setting logical true drives physical low (false)
-    assert_eq!(chip.set_value(1, true, 10), Ok(()));
+    assert_eq!(chip.set_value(1, 7, true, 10), Ok(()));
     assert_eq!(chip.get_physical_value(1), Ok(false));
     assert_eq!(chip.get_value(1), Ok(true));
 
     // Setting logical false drives physical high (true)
-    assert_eq!(chip.set_value(1, false, 20), Ok(()));
+    assert_eq!(chip.set_value(1, 7, false, 20), Ok(()));
     assert_eq!(chip.get_physical_value(1), Ok(true));
     assert_eq!(chip.get_value(1), Ok(false));
 }
@@ -147,7 +150,7 @@ fn hash_state_is_deterministic_and_sensitive_to_changes() {
     };
     for c in [&mut c1, &mut c2] {
         assert_eq!(c.request_line(2, 9, cfg), Ok(()));
-        assert_eq!(c.set_value(2, true, 50), Ok(()));
+        assert_eq!(c.set_value(2, 9, true, 50), Ok(()));
     }
 
     let mut h1 = DeterministicHasher::new();
@@ -161,4 +164,50 @@ fn hash_state_is_deterministic_and_sensitive_to_changes() {
     let mut h3 = DeterministicHasher::new();
     c2.hash_state(&mut h3);
     assert_ne!(h1.finish(), h3.finish());
+}
+
+#[test]
+fn release_resets_direction_and_non_power_of_two_ring_wraps_cleanly() -> Result<(), Errno> {
+    let mut chip: GpioChip<4, 3> = GpioChip::new();
+    chip.request_line(
+        0,
+        42,
+        LineConfig {
+            direction: LineDirection::Output,
+            active_low: true,
+            edge_trigger: EdgeTrigger::Both,
+        },
+    )?;
+    // Owner can write; non-owner rejected.
+    assert_eq!(chip.set_value(0, 99, false, 1), Err(Errno::Eperm));
+    chip.set_value(0, 42, false, 1)?;
+    assert_eq!(
+        chip.pop_event().map(|e| (e.line, e.timestamp_ns)),
+        Some((0, 1))
+    );
+    assert_eq!(chip.event_len(), 0);
+    // Release resets direction to Input and active_low to false; further set_value rejected.
+    chip.release_line(0, 42)?;
+    assert_eq!(chip.set_value(0, 42, true, 2), Err(Errno::Eperm));
+    assert_eq!(chip.get_physical_value(0)?, chip.get_value(0)?);
+
+    // Non-power-of-two ring capacity (3) wraps cleanly across many push/pop cycles.
+    chip.request_line(
+        1,
+        7,
+        LineConfig {
+            direction: LineDirection::Input,
+            active_low: false,
+            edge_trigger: EdgeTrigger::Both,
+        },
+    )?;
+    let mut level = false;
+    for ts in 1u64..=20 {
+        level = !level;
+        chip.drive_physical_input(1, level, ts)?;
+        let ev = chip.pop_event();
+        assert_eq!(ev.map(|e| e.timestamp_ns), Some(ts));
+        assert_eq!(chip.event_len(), 0);
+    }
+    Ok(())
 }

@@ -216,19 +216,23 @@ impl Watchdog {
         Ok(())
     }
 
-    /// Closes the watchdog descriptor.
+    /// Closes the watchdog descriptor (matching Linux `drivers/watchdog/watchdog_dev.c`).
     ///
     /// - Returns [`Errno::Ebadf`] if not currently open.
-    /// - Returns `Ok(true)` if closed cleanly via magic-close (`'V'`) and `nowayout == false`
-    ///   (stopping the timer).
-    /// - Returns `Ok(false)` on unexpected close or when `nowayout == true` (leaving the
-    ///   timer running and incrementing `unexpected_close_count`).
+    /// - Returns `Ok(true)` (stopping the timer) when `nowayout == false` AND either
+    ///   `!supports_magic_close` (`WDIOF_MAGICCLOSE` not required) or magic-close (`'V'`)
+    ///   was armed by the last non-empty write.
+    /// - Returns `Ok(false)` on unexpected close (when `supports_magic_close` is enabled
+    ///   without `'V'`) or when `nowayout == true` (leaving the timer running and
+    ///   incrementing `unexpected_close_count`).
     pub fn close(&mut self) -> Result<bool, Errno> {
         if !self.is_open {
             return Err(Errno::Ebadf);
         }
         self.is_open = false;
-        if !self.config.nowayout && self.magic_close_armed {
+        let allow_stop =
+            !self.config.nowayout && (!self.config.supports_magic_close || self.magic_close_armed);
+        if allow_stop {
             self.running = false;
             self.magic_close_armed = false;
             self.pretimeout_fired = false;

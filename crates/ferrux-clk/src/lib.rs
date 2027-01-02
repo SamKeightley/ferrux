@@ -310,13 +310,14 @@ impl ClkTree {
         )
     }
 
-    /// Reparents a `Gate` or `Divider` clock, rejecting cycles with [`Errno::Einval`].
+    /// Reparents a `Gate` or `Divider` clock, transferring the full `enable_count`
+    /// from `old_parent` to `new_parent` and rejecting cycles with [`Errno::Einval`].
     pub fn set_parent(&mut self, clk_id: ClkId, new_parent: ClkId) -> Result<(), Errno> {
         let _ = self.get_node(new_parent)?;
         let node = self.get_node(clk_id)?;
-        let (old_parent, is_enabled) = match node.kind {
+        let (old_parent, count) = match node.kind {
             ClkKind::Gate { parent } | ClkKind::Divider { parent, .. } => {
-                (parent, node.enable_count > 0)
+                (parent, node.enable_count)
             }
             _ => return Err(Errno::Einval),
         };
@@ -327,8 +328,9 @@ impl ClkTree {
             return Err(Errno::Einval);
         }
 
-        if is_enabled {
-            self.enable(new_parent)?;
+        if count > 0 {
+            self.check_sub_enable_count(old_parent, count)?;
+            self.add_enable_count(new_parent, count)?;
         }
         let idx = self.find_idx(clk_id).ok_or(Errno::Enoent)?;
         if let Some(Some(n)) = self.nodes.get_mut(idx) {
@@ -339,16 +341,17 @@ impl ClkTree {
                 _ => return Err(Errno::Einval),
             }
         }
-        if is_enabled {
-            self.disable(old_parent)?;
+        if count > 0 {
+            self.sub_enable_count(old_parent, count)?;
         }
         Ok(())
     }
 
-    /// Selects a new parent index on a `Mux` clock, rejecting out-of-range indices and cycles.
+    /// Selects a new parent index on a `Mux` clock, transferring the full `enable_count`
+    /// from old parent to new parent and rejecting out-of-range indices and cycles.
     pub fn set_mux_parent(&mut self, clk_id: ClkId, parent_index: usize) -> Result<(), Errno> {
         let node = self.get_node(clk_id)?;
-        let (old_parent, new_parent, is_enabled) = match node.kind {
+        let (old_parent, new_parent, count) = match node.kind {
             ClkKind::Mux {
                 parents,
                 parent_count,
@@ -359,15 +362,16 @@ impl ClkTree {
                 }
                 let old_p = parents.get(selected).copied().ok_or(Errno::Einval)?;
                 let new_p = parents.get(parent_index).copied().ok_or(Errno::Einval)?;
-                (old_p, new_p, node.enable_count > 0)
+                (old_p, new_p, node.enable_count)
             }
             _ => return Err(Errno::Einval),
         };
         if old_parent != new_parent && self.would_create_cycle(clk_id, new_parent) {
             return Err(Errno::Einval);
         }
-        if is_enabled && old_parent != new_parent {
-            self.enable(new_parent)?;
+        if count > 0 && old_parent != new_parent {
+            self.check_sub_enable_count(old_parent, count)?;
+            self.add_enable_count(new_parent, count)?;
         }
         let idx = self.find_idx(clk_id).ok_or(Errno::Enoent)?;
         if let Some(Some(n)) = self.nodes.get_mut(idx)
@@ -375,8 +379,8 @@ impl ClkTree {
         {
             *selected = parent_index;
         }
-        if is_enabled && old_parent != new_parent {
-            self.disable(old_parent)?;
+        if count > 0 && old_parent != new_parent {
+            self.sub_enable_count(old_parent, count)?;
         }
         Ok(())
     }
@@ -424,13 +428,11 @@ impl ClkTree {
         Ok((chain, len))
     }
 
-    /// Increments the enable reference count on `clk_id` and every ancestor up to the root.
-    pub fn enable(&mut self, clk_id: ClkId) -> Result<(), Errno> {
+    fn add_enable_count(&mut self, clk_id: ClkId, delta: u32) -> Result<(), Errno> {
         let (chain, len) = self.collect_chain(clk_id)?;
-        // Check for overflow before mutating any node.
         for &cid in chain.iter().take(len) {
             let node = self.get_node(cid)?;
-            if node.enable_count.checked_add(1).is_none() {
+            if node.enable_count.checked_add(delta).is_none() {
                 return Err(Errno::Eoverflow);
             }
         }
@@ -438,19 +440,28 @@ impl ClkTree {
             if let Some(idx) = self.find_idx(cid)
                 && let Some(Some(node)) = self.nodes.get_mut(idx)
             {
-                node.enable_count = node.enable_count.saturating_add(1);
+                node.enable_count = node.enable_count.saturating_add(delta);
             }
         }
         Ok(())
     }
 
-    /// Decrements the enable reference count on `clk_id` and every ancestor up to the root.
-    pub fn disable(&mut self, clk_id: ClkId) -> Result<(), Errno> {
+    fn check_sub_enable_count(&self, clk_id: ClkId, delta: u32) -> Result<(), Errno> {
         let (chain, len) = self.collect_chain(clk_id)?;
-        // Ensure no node along the chain would underflow.
         for &cid in chain.iter().take(len) {
             let node = self.get_node(cid)?;
-            if node.enable_count == 0 {
+            if node.enable_count < delta {
+                return Err(Errno::Einval);
+            }
+        }
+        Ok(())
+    }
+
+    fn sub_enable_count(&mut self, clk_id: ClkId, delta: u32) -> Result<(), Errno> {
+        let (chain, len) = self.collect_chain(clk_id)?;
+        for &cid in chain.iter().take(len) {
+            let node = self.get_node(cid)?;
+            if node.enable_count < delta {
                 return Err(Errno::Einval);
             }
         }
@@ -458,10 +469,20 @@ impl ClkTree {
             if let Some(idx) = self.find_idx(cid)
                 && let Some(Some(node)) = self.nodes.get_mut(idx)
             {
-                node.enable_count = node.enable_count.saturating_sub(1);
+                node.enable_count = node.enable_count.saturating_sub(delta);
             }
         }
         Ok(())
+    }
+
+    /// Increments the enable reference count on `clk_id` and every ancestor up to the root.
+    pub fn enable(&mut self, clk_id: ClkId) -> Result<(), Errno> {
+        self.add_enable_count(clk_id, 1)
+    }
+
+    /// Decrements the enable reference count on `clk_id` and every ancestor up to the root.
+    pub fn disable(&mut self, clk_id: ClkId) -> Result<(), Errno> {
+        self.sub_enable_count(clk_id, 1)
     }
 
     /// Returns whether `clk_id` currently has a non-zero enable refcount.

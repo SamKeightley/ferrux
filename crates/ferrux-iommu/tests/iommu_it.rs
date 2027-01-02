@@ -158,3 +158,62 @@ fn deterministic_hash_state_is_order_independent() {
     b.attach_device(db, DeviceId(1)).unwrap();
     assert_eq!(a.hash_state(), b.hash_state());
 }
+
+#[test]
+fn translate_range_checks_every_page_and_rejects_cross_domain_pa_aliasing() -> Result<(), Errno> {
+    let mut iommu: Iommu<4, 8, 4, 8> = Iommu::new();
+    let d1 = iommu.create_domain()?;
+    let d2 = iommu.create_domain()?;
+    let dev = DeviceId(1);
+    iommu.attach_device(d1, dev)?;
+
+    let rw = IommuPerms::from_raw(IommuPerms::READ | IommuPerms::WRITE)?;
+    let ro = IommuPerms::from_raw(IommuPerms::READ)?;
+
+    iommu.map(d1, Iova(0x1000), PhysAddr(0x8000_0000), PAGE_SIZE, rw)?;
+    iommu.map(d1, Iova(0x2000), PhysAddr(0x8000_1000), PAGE_SIZE, ro)?;
+
+    // Cross-domain physical-address aliasing (exact or partial overlap) rejected with EBUSY.
+    assert_eq!(
+        iommu.map(d2, Iova(0x9000), PhysAddr(0x8000_0000), PAGE_SIZE, rw),
+        Err(Errno::Ebusy)
+    );
+    assert_eq!(
+        iommu.map(d2, Iova(0xA000), PhysAddr(0x8000_1000), PAGE_SIZE * 2, rw),
+        Err(Errno::Ebusy)
+    );
+
+    // translate_range succeeds across adjacent RW + RO pages for Read.
+    assert_eq!(
+        iommu.translate_range(dev, Iova(0x1800), PAGE_SIZE, IommuAccess::Read),
+        Ok(PhysAddr(0x8000_0800))
+    );
+    // Fails with PermissionDenied when crossing into the RO second page for Write.
+    assert_eq!(
+        iommu.translate_range(dev, Iova(0x1800), PAGE_SIZE, IommuAccess::Write),
+        Err(Errno::Eacces)
+    );
+    assert_eq!(
+        iommu.fault_entry(0).map(|f| (f.iova, f.reason)),
+        Some((Iova(0x2000), FaultReason::PermissionDenied))
+    );
+    // Fails with Unmapped when extending past mapped range into page 0x3000.
+    assert_eq!(
+        iommu.translate_range(dev, Iova(0x1000), PAGE_SIZE * 3, IommuAccess::Read),
+        Err(Errno::Efault)
+    );
+    assert_eq!(
+        iommu.fault_entry(1).map(|f| (f.iova, f.reason)),
+        Some((Iova(0x3000), FaultReason::Unmapped))
+    );
+    // Zero length and overflow rejected.
+    assert_eq!(
+        iommu.translate_range(dev, Iova(0x1000), 0, IommuAccess::Read),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        iommu.translate_range(dev, Iova(u64::MAX - 8), 32, IommuAccess::Read),
+        Err(Errno::Eoverflow)
+    );
+    Ok(())
+}

@@ -132,8 +132,9 @@ pub struct GpioChip<
 > {
     lines: [LineState; NUM_LINES],
     events: [Option<GpioEvent>; EVENT_CAP],
-    event_head: u32,
-    event_tail: u32,
+    event_head: usize,
+    event_tail: usize,
+    event_len: usize,
     overflow_count: u64,
 }
 
@@ -152,6 +153,7 @@ impl<const NUM_LINES: usize, const EVENT_CAP: usize> GpioChip<NUM_LINES, EVENT_C
             events: [const { None }; EVENT_CAP],
             event_head: 0,
             event_tail: 0,
+            event_len: 0,
             overflow_count: 0,
         }
     }
@@ -159,7 +161,7 @@ impl<const NUM_LINES: usize, const EVENT_CAP: usize> GpioChip<NUM_LINES, EVENT_C
     /// Returns the number of queued edge events.
     #[must_use]
     pub const fn event_len(&self) -> usize {
-        self.event_tail.wrapping_sub(self.event_head) as usize
+        self.event_len
     }
 
     /// Returns the number of edge events dropped due to a full ring buffer.
@@ -200,6 +202,8 @@ impl<const NUM_LINES: usize, const EVENT_CAP: usize> GpioChip<NUM_LINES, EVENT_C
         }
         state.requested = false;
         state.owner = 0;
+        state.direction = LineDirection::Input;
+        state.active_low = false;
         state.edge_trigger = EdgeTrigger::None;
         Ok(())
     }
@@ -216,18 +220,21 @@ impl<const NUM_LINES: usize, const EVENT_CAP: usize> GpioChip<NUM_LINES, EVENT_C
         Ok(state.physical_level)
     }
 
-    /// Writes the logical (polarity-adjusted) value of an output `line`.
+    /// Writes the logical (polarity-adjusted) value of an output `line` owned by `owner`.
     ///
-    /// Returns `Errno::Eperm` when `line` is configured as `LineDirection::Input`.
+    /// Returns `Errno::Eperm` when `line` is unrequested, owned by a different caller,
+    /// or configured as `LineDirection::Input`.
     pub fn set_value(
         &mut self,
         line: usize,
+        owner: u32,
         logical_value: bool,
         timestamp_ns: u64,
     ) -> Result<(), Errno> {
         let (old_logical, active_low, trigger) = {
             let state = self.lines.get(line).ok_or(Errno::Einval)?;
-            if state.direction != LineDirection::Output {
+            if !state.requested || state.owner != owner || state.direction != LineDirection::Output
+            {
                 return Err(Errno::Eperm);
             }
             (state.logical_level(), state.active_low, state.edge_trigger)
@@ -283,17 +290,19 @@ impl<const NUM_LINES: usize, const EVENT_CAP: usize> GpioChip<NUM_LINES, EVENT_C
     }
 
     fn push_event(&mut self, event: GpioEvent) {
-        if EVENT_CAP == 0 || self.event_len() >= EVENT_CAP {
+        if EVENT_CAP == 0 || self.event_len >= EVENT_CAP {
             self.overflow_count = self.overflow_count.saturating_add(1);
             return;
         }
-        let Some(idx) = (self.event_tail as usize).checked_rem(EVENT_CAP) else {
-            self.overflow_count = self.overflow_count.saturating_add(1);
-            return;
-        };
+        let idx = self.event_tail;
         if let Some(slot) = self.events.get_mut(idx) {
             *slot = Some(event);
-            self.event_tail = self.event_tail.wrapping_add(1);
+            self.event_tail = self
+                .event_tail
+                .saturating_add(1)
+                .checked_rem(EVENT_CAP)
+                .unwrap_or(0);
+            self.event_len = self.event_len.saturating_add(1);
         } else {
             self.overflow_count = self.overflow_count.saturating_add(1);
         }
@@ -301,13 +310,17 @@ impl<const NUM_LINES: usize, const EVENT_CAP: usize> GpioChip<NUM_LINES, EVENT_C
 
     /// Pops the oldest edge event in FIFO order.
     pub fn pop_event(&mut self) -> Option<GpioEvent> {
-        if self.event_len() == 0 || EVENT_CAP == 0 {
+        if self.event_len == 0 || EVENT_CAP == 0 {
             return None;
         }
-        let idx = (self.event_head as usize).checked_rem(EVENT_CAP)?;
-        let slot = self.events.get_mut(idx)?;
+        let slot = self.events.get_mut(self.event_head)?;
         let event = slot.take();
-        self.event_head = self.event_head.wrapping_add(1);
+        self.event_head = self
+            .event_head
+            .saturating_add(1)
+            .checked_rem(EVENT_CAP)
+            .unwrap_or(0);
+        self.event_len = self.event_len.saturating_sub(1);
         event
     }
 
@@ -324,21 +337,19 @@ impl<const NUM_LINES: usize, const EVENT_CAP: usize> GpioChip<NUM_LINES, EVENT_C
             hasher.write_u32(u32::from(line.physical_level));
         }
 
-        hasher.write_u32(self.event_head);
-        hasher.write_u32(self.event_tail);
+        hasher.write_u64(u64::try_from(self.event_head).unwrap_or(0));
+        hasher.write_u64(u64::try_from(self.event_tail).unwrap_or(0));
+        hasher.write_u64(u64::try_from(self.event_len).unwrap_or(0));
         hasher.write_u64(self.overflow_count);
-        let count = self.event_len();
         let mut cursor = self.event_head;
         let mut seen: usize = 0;
-        while seen < count {
-            if let Some(idx) = (cursor as usize).checked_rem(EVENT_CAP)
-                && let Some(Some(ev)) = self.events.get(idx)
-            {
+        while seen < self.event_len {
+            if let Some(Some(ev)) = self.events.get(cursor) {
                 hasher.write_u64(ev.line as u64);
                 hasher.write_u32(ev.edge.as_u32());
                 hasher.write_u64(ev.timestamp_ns);
             }
-            cursor = cursor.wrapping_add(1);
+            cursor = cursor.saturating_add(1).checked_rem(EVENT_CAP).unwrap_or(0);
             seen = seen.saturating_add(1);
         }
     }

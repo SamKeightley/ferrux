@@ -135,3 +135,33 @@ fn uart_loopback_works_through_console_device_trait() -> Result<(), Errno> {
     );
     Ok(())
 }
+
+#[test]
+fn iir_fifo_bits_lsr_thre_empty_and_overrun_cleared_on_char_read() -> Result<(), Errno> {
+    let mut uart: Uart16550<4> = Uart16550::new();
+    // Enabling FIFOs sets bits 7:6 (0xC0) in IIR.
+    uart.write_reg(REG_IIR_FCR, FCR_FIFO_EN)?;
+    assert_eq!(
+        uart.read_reg(REG_IIR_FCR)? & ferrux_uart::IIR_FIFO_ENABLED,
+        ferrux_uart::IIR_FIFO_ENABLED
+    );
+
+    // LSR_THRE is set ONLY when TX FIFO is completely empty (not merely non-full).
+    assert_ne!(uart.read_reg(REG_LSR)? & LSR_THRE, 0);
+    uart.write_reg(REG_RBR_THR_DLL, b'A')?;
+    assert_eq!(uart.tx_len(), 1);
+    assert_eq!(uart.read_reg(REG_LSR)? & LSR_THRE, 0);
+    assert_eq!(uart.pop_tx(), Some(b'A'));
+    assert_ne!(uart.read_reg(REG_LSR)? & LSR_THRE, 0);
+
+    // Overrun flag is cleared by CharDevice::char_read as well as LSR read.
+    let mut small: Uart16550<1> = Uart16550::new();
+    assert!(small.push_rx(b'X'));
+    assert!(!small.push_rx(b'Y'));
+    assert!(small.is_overrun());
+    let mut out = [0u8; 4];
+    assert_eq!(CharDevice::char_read(&mut small, &mut out)?, 1);
+    assert!(!small.is_overrun());
+    assert_eq!(small.poll_ready() & ferrux_tty::poll::POLLERR, 0);
+    Ok(())
+}

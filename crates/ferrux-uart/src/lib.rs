@@ -61,6 +61,8 @@ pub const FCR_FIFO_EN: u8 = 0x01;
 pub const FCR_CLEAR_RX: u8 = 0x02;
 /// `FCR` clear TX FIFO.
 pub const FCR_CLEAR_TX: u8 = 0x04;
+/// `IIR` bits 7:6 set when 16550A FIFOs are enabled (`FCR_FIFO_EN`).
+pub const IIR_FIFO_ENABLED: u8 = 0xC0;
 
 /// `MCR` Data Terminal Ready.
 pub const MCR_DTR: u8 = 0x01;
@@ -358,7 +360,7 @@ impl<const FIFO_CAP: usize> Uart16550<FIFO_CAP> {
                 }
             }
             REG_IIR_FCR => {
-                if (self.ier & IER_RLSI) != 0 && self.overrun {
+                let mut iir = if (self.ier & IER_RLSI) != 0 && self.overrun {
                     0x06
                 } else if (self.ier & IER_RDI) != 0 && !self.rx_fifo.is_empty() {
                     0x04
@@ -366,7 +368,11 @@ impl<const FIFO_CAP: usize> Uart16550<FIFO_CAP> {
                     0x02
                 } else {
                     0x01
+                };
+                if (self.fcr & FCR_FIFO_EN) != 0 {
+                    iir |= IIR_FIFO_ENABLED;
                 }
+                iir
             }
             REG_LCR => self.lcr,
             REG_MCR => self.mcr,
@@ -379,11 +385,8 @@ impl<const FIFO_CAP: usize> Uart16550<FIFO_CAP> {
                     lsr |= LSR_OE;
                     self.overrun = false;
                 }
-                if !self.tx_fifo.is_full() {
-                    lsr |= LSR_THRE;
-                }
                 if self.tx_fifo.is_empty() {
-                    lsr |= LSR_TEMT;
+                    lsr |= LSR_THRE | LSR_TEMT;
                 }
                 lsr
             }
@@ -419,6 +422,7 @@ impl<const FIFO_CAP: usize> CharDevice for Uart16550<FIFO_CAP> {
         if out.is_empty() {
             return Ok(0);
         }
+        self.overrun = false;
         let mut read = 0usize;
         for slot in out.iter_mut() {
             match self.rx_fifo.pop() {

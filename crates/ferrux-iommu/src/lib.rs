@@ -146,6 +146,16 @@ impl Mapping {
         self.iova < other_end && other_iova < self_end
     }
 
+    fn paddr_overlaps(&self, other_paddr: u64, other_size: u64) -> bool {
+        let Some(self_end) = self.paddr.checked_add(self.size) else {
+            return true;
+        };
+        let Some(other_end) = other_paddr.checked_add(other_size) else {
+            return true;
+        };
+        self.paddr < other_end && other_paddr < self_end
+    }
+
     fn contains(&self, addr: u64) -> bool {
         match self.iova.checked_add(self.size) {
             Some(end) => addr >= self.iova && addr < end,
@@ -363,6 +373,9 @@ impl<
     }
 
     /// Maps a page-aligned IOVA range `[iova, iova + size)` to `[paddr, paddr + size)`.
+    ///
+    /// Rejects overlapping IOVAs within `domain_id` (`Errno::Eexist`) and cross-domain
+    /// physical-address aliasing (`Errno::Ebusy`).
     pub fn map(
         &mut self,
         domain_id: DomainId,
@@ -373,6 +386,20 @@ impl<
     ) -> Result<(), Errno> {
         validate_range(iova, paddr, size)?;
         let didx = self.find_domain_index(domain_id).ok_or(Errno::Enoent)?;
+
+        // Reject cross-domain physical-address aliasing before mutating any domain.
+        for other in self.domains.iter().flatten() {
+            if other.id != domain_id
+                && other
+                    .mappings
+                    .iter()
+                    .flatten()
+                    .any(|m| m.paddr_overlaps(paddr.0, size))
+            {
+                return Err(Errno::Ebusy);
+            }
+        }
+
         let domain = self
             .domains
             .get_mut(didx)
@@ -473,6 +500,81 @@ impl<
         let off = iova.0.checked_sub(mapping.iova).ok_or(Errno::Efault)?;
         let paddr = mapping.paddr.checked_add(off).ok_or(Errno::Efault)?;
         Ok(PhysAddr(paddr))
+    }
+
+    /// Translates and validates every page covering `[iova, iova + len)` for `dev_id`
+    /// under `access`, returning the starting host `PhysAddr` if the entire range is mapped
+    /// and permitted. Records a fault for the first failing page on error.
+    pub fn translate_range(
+        &mut self,
+        dev_id: DeviceId,
+        iova: Iova,
+        len: u64,
+        access: IommuAccess,
+    ) -> Result<PhysAddr, Errno> {
+        if len == 0 {
+            return Err(Errno::Einval);
+        }
+        let end = iova.0.checked_add(len).ok_or(Errno::Eoverflow)?;
+        let Some(domain_id) = self.device_domain(dev_id) else {
+            self.record_fault(dev_id, None, iova, access, FaultReason::UnattachedDevice);
+            return Err(Errno::Enoent);
+        };
+        let Some(didx) = self.find_domain_index(domain_id) else {
+            self.record_fault(
+                dev_id,
+                Some(domain_id),
+                iova,
+                access,
+                FaultReason::UnattachedDevice,
+            );
+            return Err(Errno::Enoent);
+        };
+
+        let mut cursor = iova.0;
+        let mut first_pa: Option<PhysAddr> = None;
+        while cursor < end {
+            let lookup = self
+                .domains
+                .get(didx)
+                .and_then(Option::as_ref)
+                .and_then(|d| d.mappings.iter().flatten().find(|m| m.contains(cursor)))
+                .copied();
+            let Some(mapping) = lookup else {
+                self.record_fault(
+                    dev_id,
+                    Some(domain_id),
+                    Iova(cursor),
+                    access,
+                    FaultReason::Unmapped,
+                );
+                return Err(Errno::Efault);
+            };
+            if !mapping.perms.allows(access) {
+                self.record_fault(
+                    dev_id,
+                    Some(domain_id),
+                    Iova(cursor),
+                    access,
+                    FaultReason::PermissionDenied,
+                );
+                return Err(Errno::Eacces);
+            }
+            if first_pa.is_none() {
+                let off = cursor.checked_sub(mapping.iova).ok_or(Errno::Efault)?;
+                let paddr = mapping.paddr.checked_add(off).ok_or(Errno::Efault)?;
+                first_pa = Some(PhysAddr(paddr));
+            }
+            let map_end = mapping
+                .iova
+                .checked_add(mapping.size)
+                .ok_or(Errno::Efault)?;
+            if map_end <= cursor {
+                return Err(Errno::Efault);
+            }
+            cursor = map_end;
+        }
+        first_pa.ok_or(Errno::Efault)
     }
 
     /// Number of fault entries recorded in the fault log.

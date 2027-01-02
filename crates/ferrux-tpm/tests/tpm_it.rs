@@ -102,11 +102,46 @@ fn locality_access_and_bounds_enforcement() -> Result<(), Errno> {
         Err(Errno::Einval)
     );
 
-    // DRTM PCRs 17..=20 require locality >= 1; 21..=22 require locality >= 2.
+    // TCG PC Client PTP DRTM locality matrix checks across PCRs 16..=23.
+    // PCR 17..=18: extend at localities 2..=4; reset at locality 4 only.
     assert_eq!(bank.extend(17, &d, 0), Err(Errno::Eperm));
-    assert!(bank.extend(17, &d, 1).is_ok());
-    assert_eq!(bank.extend(21, &d, 1), Err(Errno::Eperm));
-    assert!(bank.extend(21, &d, 2).is_ok());
+    assert_eq!(bank.extend(17, &d, 1), Err(Errno::Eperm));
+    assert!(bank.extend(17, &d, 2).is_ok());
+    assert!(bank.extend(18, &d, 4).is_ok());
+    assert_eq!(bank.reset_locality(17, 2), Err(Errno::Eperm));
+    assert_eq!(bank.reset_locality(17, 3), Err(Errno::Eperm));
+    bank.reset_locality(17, 4)?;
+    assert_eq!(bank.read(17)?, [0u8; TPM_DIGEST_SIZE]);
+    assert_eq!(bank.extend_count(17)?, 0);
+
+    // PCR 19: extend at localities 2..=3 only (not 0, 1, or 4); reset at locality 4 only.
+    assert_eq!(bank.extend(19, &d, 1), Err(Errno::Eperm));
+    assert_eq!(bank.extend(19, &d, 4), Err(Errno::Eperm));
+    assert!(bank.extend(19, &d, 2).is_ok());
+    assert!(bank.extend(19, &d, 3).is_ok());
+    assert_eq!(bank.reset_locality(19, 2), Err(Errno::Eperm));
+    bank.reset_locality(19, 4)?;
+
+    // PCR 20: extend at localities 1..=3 only (not 0 or 4); reset at localities 2 or 4.
+    assert_eq!(bank.extend(20, &d, 0), Err(Errno::Eperm));
+    assert_eq!(bank.extend(20, &d, 4), Err(Errno::Eperm));
+    assert!(bank.extend(20, &d, 1).is_ok());
+    assert_eq!(bank.reset_locality(20, 1), Err(Errno::Eperm));
+    assert_eq!(bank.reset_locality(20, 3), Err(Errno::Eperm));
+    bank.reset_locality(20, 2)?;
+    assert!(bank.extend(20, &d, 3).is_ok());
+    bank.reset_locality(20, 4)?;
+
+    // PCR 21..=22: extend and reset at locality 2 ONLY.
+    for pcr in [21usize, 22] {
+        for loc in [0u8, 1, 3, 4] {
+            assert_eq!(bank.extend(pcr, &d, loc), Err(Errno::Eperm));
+            assert_eq!(bank.reset_locality(pcr, loc), Err(Errno::Eperm));
+        }
+        assert!(bank.extend(pcr, &d, 2).is_ok());
+        bank.reset_locality(pcr, 2)?;
+        assert_eq!(bank.read(pcr)?, [0u8; TPM_DIGEST_SIZE]);
+    }
 
     // Static PCR 0 cannot be reset at any locality.
     let _ = bank.extend(0, &d, 0)?;
@@ -114,16 +149,33 @@ fn locality_access_and_bounds_enforcement() -> Result<(), Errno> {
         assert_eq!(bank.reset_locality(0, loc), Err(Errno::Eperm));
     }
 
-    // DRTM PCR 17 resets only at locality 4.
-    assert_eq!(bank.reset_locality(17, 3), Err(Errno::Eperm));
-    bank.reset_locality(17, 4)?;
-    assert_eq!(bank.read(17)?, [0u8; TPM_DIGEST_SIZE]);
-    assert_eq!(bank.extend_count(17)?, 0);
-
-    // Debug PCR 16 resets at locality 0.
-    let _ = bank.extend(16, &d, 0)?;
-    bank.reset_locality(16, 0)?;
+    // Debug PCR 16 and application PCR 23 reset at all localities 0..=4.
+    for loc in 0..=TPM_MAX_LOCALITY {
+        let _ = bank.extend(16, &d, loc)?;
+        bank.reset_locality(16, loc)?;
+        let _ = bank.extend(23, &d, loc)?;
+        bank.reset_locality(23, loc)?;
+    }
     assert_eq!(bank.read(16)?, [0u8; TPM_DIGEST_SIZE]);
+    Ok(())
+}
+
+#[test]
+fn pcr_extend_matches_real_sha256_vector() -> Result<(), Errno> {
+    // Extending zeroed PCR 0 with 32 zero bytes must equal SHA-256([0u8; 64]).
+    // Known NIST SHA-256(64 zero bytes):
+    // f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b
+    let expected: [u8; TPM_DIGEST_SIZE] = [
+        0xf5, 0xa5, 0xfd, 0x42, 0xd1, 0x6a, 0x20, 0x30, 0x27, 0x98, 0xef, 0x6e, 0xd3, 0x09, 0x97,
+        0x9b, 0x43, 0x00, 0x3d, 0x23, 0x20, 0xd9, 0xf0, 0xe8, 0xea, 0x98, 0x31, 0xa9, 0x27, 0x59,
+        0xfb, 0x4b,
+    ];
+    let mut bank = PcrBank::new();
+    let got = bank.extend(0, &[0u8; TPM_DIGEST_SIZE], 0)?;
+    assert_eq!(got, expected);
+    // Extending PCR 1 with the same inputs produces the exact same SHA-256(old || digest).
+    let got1 = bank.extend(1, &[0u8; TPM_DIGEST_SIZE], 0)?;
+    assert_eq!(got1, expected);
     Ok(())
 }
 

@@ -19,6 +19,8 @@ pub const SMBIOS_V2_LEN: usize = 31;
 pub const SMBIOS_V3_LEN: usize = 24;
 /// Minimum SMBIOS formatted structure header size (`type`, `length`, `handle`).
 pub const SMBIOS_HDR_LEN: usize = 4;
+/// SMBIOS Type 127 End-of-Table marker structure type.
+pub const SMBIOS_TYPE_END_OF_TABLE: u8 = 127;
 
 /// Validated SMBIOS 2.1 (32-bit) entry point.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -38,15 +40,16 @@ impl SmbiosV2Entry {
         if ep.get(0x00..0x04) != Some(b"_SM_".as_slice()) {
             return Err(Errno::Einval);
         }
-        let ep_len = *ep.get(0x05).ok_or(Errno::Einval)?;
-        if usize::from(ep_len) < SMBIOS_V2_LEN {
+        let ep_len = usize::from(*ep.get(0x05).ok_or(Errno::Einval)?);
+        if ep_len < SMBIOS_V2_LEN {
             return Err(Errno::Einval);
         }
+        let ep_full = bytes.get(..ep_len).ok_or(Errno::Einval)?;
         if ep.get(0x10..0x15) != Some(b"_DMI_".as_slice()) {
             return Err(Errno::Einval);
         }
-        // Dual byte-sum checksums: entire 31-byte table and 15-byte intermediate DMI table.
-        if byte_sum_mod256(ep) != 0 {
+        // Dual byte-sum checksums: entire `..ep_len` entry point and 15-byte intermediate DMI table.
+        if byte_sum_mod256(ep_full) != 0 {
             return Err(Errno::Einval);
         }
         let dmi = ep.get(0x10..0x1F).ok_or(Errno::Einval)?;
@@ -82,11 +85,12 @@ impl SmbiosV3Entry {
         if ep.get(0x00..0x05) != Some(b"_SM3_".as_slice()) {
             return Err(Errno::Einval);
         }
-        let ep_len = *ep.get(0x06).ok_or(Errno::Einval)?;
-        if usize::from(ep_len) < SMBIOS_V3_LEN {
+        let ep_len = usize::from(*ep.get(0x06).ok_or(Errno::Einval)?);
+        if ep_len < SMBIOS_V3_LEN {
             return Err(Errno::Einval);
         }
-        if byte_sum_mod256(ep) != 0 {
+        let ep_full = bytes.get(..ep_len).ok_or(Errno::Einval)?;
+        if byte_sum_mod256(ep_full) != 0 {
             return Err(Errno::Einval);
         }
 
@@ -277,6 +281,9 @@ impl<'a> Iterator for SmbiosIter<'a> {
             }
         };
         self.offset = self.offset.saturating_add(consumed);
+        if struct_type == SMBIOS_TYPE_END_OF_TABLE {
+            self.done = true;
+        }
 
         Some(Ok(SmbiosStructure {
             struct_type,

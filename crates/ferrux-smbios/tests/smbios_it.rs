@@ -165,3 +165,79 @@ fn structure_iteration_string_lookup_and_truncation_rejection() {
     assert_eq!(bad_res, Err(Errno::Einval));
     assert_eq!(state_hash(&bad_table), Err(Errno::Einval));
 }
+
+#[test]
+fn entry_point_checksums_full_ep_len_and_iter_stops_at_type_127() {
+    // V2 entry point with ep_len = 33 (2 extra trailing bytes): checksum must cover all 33 bytes.
+    let mut v2_ext = [0u8; 33];
+    let base_v2 = make_v2_entry();
+    if let Some(dst) = v2_ext.get_mut(..SMBIOS_V2_LEN) {
+        dst.copy_from_slice(&base_v2);
+    }
+    if let Some(b) = v2_ext.get_mut(0x05) {
+        *b = 33;
+    }
+    if let Some(b) = v2_ext.get_mut(31) {
+        *b = 0x12;
+    }
+    if let Some(b) = v2_ext.get_mut(32) {
+        *b = 0x34;
+    }
+    // Recompute outer checksum over 0..33.
+    if let Some(b) = v2_ext.get_mut(0x04) {
+        *b = 0;
+    }
+    let sum: u8 = v2_ext.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    if let Some(b) = v2_ext.get_mut(0x04) {
+        *b = 0u8.wrapping_sub(sum);
+    }
+    assert!(SmbiosV2Entry::parse(&v2_ext).is_ok());
+    // Truncated buffer shorter than ep_len rejected.
+    assert_eq!(
+        SmbiosV2Entry::parse(v2_ext.get(..SMBIOS_V2_LEN).unwrap_or(&[])),
+        Err(Errno::Einval)
+    );
+    // Corrupting byte 32 (past 31) invalidates the ..ep_len checksum.
+    if let Some(b) = v2_ext.get_mut(32) {
+        *b = b.wrapping_add(1);
+    }
+    assert_eq!(SmbiosV2Entry::parse(&v2_ext), Err(Errno::Einval));
+
+    // V3 entry point with ep_len = 26 (2 extra trailing bytes).
+    let mut v3_ext = [0u8; 26];
+    let base_v3 = make_v3_entry();
+    if let Some(dst) = v3_ext.get_mut(..SMBIOS_V3_LEN) {
+        dst.copy_from_slice(&base_v3);
+    }
+    if let Some(b) = v3_ext.get_mut(0x06) {
+        *b = 26;
+    }
+    if let Some(b) = v3_ext.get_mut(24) {
+        *b = 0x55;
+    }
+    if let Some(b) = v3_ext.get_mut(0x05) {
+        *b = 0;
+    }
+    let sum3: u8 = v3_ext.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    if let Some(b) = v3_ext.get_mut(0x05) {
+        *b = 0u8.wrapping_sub(sum3);
+    }
+    assert!(SmbiosV3Entry::parse(&v3_ext).is_ok());
+    if let Some(b) = v3_ext.get_mut(25) {
+        *b = 0x01;
+    }
+    assert_eq!(SmbiosV3Entry::parse(&v3_ext), Err(Errno::Einval));
+
+    // Table walk stops at Type 127 (End-of-Table), ignoring trailing garbage/padding bytes.
+    let mut table = Vec::new();
+    table.extend_from_slice(&[0, 4, 0x01, 0x00, 0, 0]);
+    table.extend_from_slice(&[127, 4, 0x02, 0x00, 0, 0]);
+    // Trailing malformed bytes after Type 127 must NOT be walked or cause Err.
+    table.extend_from_slice(&[0xFF, 0x01, 0xAA]);
+    let items: Result<Vec<_>, Errno> = SmbiosIter::new(&table).collect();
+    assert!(items.is_ok());
+    if let Ok(list) = items {
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.get(1).map(|s| s.struct_type), Some(127));
+    }
+}

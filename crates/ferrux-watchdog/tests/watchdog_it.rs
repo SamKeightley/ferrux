@@ -141,3 +141,43 @@ fn hash_state_is_deterministic_and_tracks_transitions() {
     assert_eq!(w2.keepalive(LogicalTick(25)), Ok(()));
     assert_ne!(w1.state_hash(), w2.state_hash());
 }
+
+#[test]
+fn non_magic_close_and_overwritten_magic_char_semantics() -> Result<(), Errno> {
+    // 1. When supports_magic_close == false and nowayout == false (Linux watchdog_dev.c:995):
+    // normal close stops the watchdog without requiring 'V'.
+    let cfg_no_magic = WatchdogConfig {
+        min_timeout_ns: 1_000,
+        max_timeout_ns: 60_000,
+        default_timeout_ns: 10_000,
+        nowayout: false,
+        supports_magic_close: false,
+    };
+    let mut wdt = Watchdog::new(cfg_no_magic)?;
+    wdt.open(LogicalTick(0))?;
+    assert_eq!(wdt.close(), Ok(true));
+    assert!(!wdt.is_running());
+    assert_eq!(wdt.unexpected_close_count(), 0);
+
+    // 2. When supports_magic_close == false and nowayout == true: close still keeps running.
+    let cfg_nowayout = WatchdogConfig {
+        nowayout: true,
+        ..cfg_no_magic
+    };
+    let mut wdt_nw = Watchdog::new(cfg_nowayout)?;
+    wdt_nw.open(LogicalTick(0))?;
+    assert_eq!(wdt_nw.close(), Ok(false));
+    assert!(wdt_nw.is_running());
+    assert_eq!(wdt_nw.unexpected_close_count(), 1);
+
+    // 3. When supports_magic_close == true: writing 'V' then another non-'V' byte disarms magic close.
+    let mut wdt_m = Watchdog::new(default_config(false))?;
+    wdt_m.open(LogicalTick(0))?;
+    wdt_m.write_bytes(b"V", LogicalTick(100))?;
+    assert!(wdt_m.magic_close_armed());
+    wdt_m.write_bytes(b"k", LogicalTick(200))?;
+    assert!(!wdt_m.magic_close_armed());
+    assert_eq!(wdt_m.close(), Ok(false));
+    assert!(wdt_m.is_running());
+    Ok(())
+}
