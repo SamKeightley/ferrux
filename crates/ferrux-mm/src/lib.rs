@@ -16,6 +16,8 @@
 use ferrux_abi::ProtFlags;
 use ferrux_types::{Arena, DeterministicHasher, Errno, GenId, PAGE_SIZE, Pid, VirtAddr};
 
+mod vma_split;
+
 pub const MAX_PAGES_PER_VMA: usize = 8;
 pub const MAX_VMAS_PER_PROC: usize = 16;
 pub const MAX_ADDRESS_SPACES: usize = 16;
@@ -243,6 +245,27 @@ impl MemoryManager {
     ) -> Result<(), Errno> {
         let space = self.spaces.get_mut(space_id).ok_or(Errno::Esrch)?;
         space.owner = owner;
+        Ok(())
+    }
+
+    /// Updates `brk_base` and `brk_current` of an address space (used by `execve`).
+    pub fn set_brk_base(
+        &mut self,
+        space_id: GenId<AddressSpace>,
+        brk_base: VirtAddr,
+    ) -> Result<(), Errno> {
+        if !brk_base.is_page_aligned() {
+            return Err(Errno::Einval);
+        }
+        let max_brk = brk_base
+            .checked_add(PAGE_SIZE.saturating_mul(MAX_BRK_PAGES))
+            .ok_or(Errno::Einval)?;
+        if max_brk.0 > VirtAddr::USER_CANONICAL_MAX {
+            return Err(Errno::Einval);
+        }
+        let space = self.spaces.get_mut(space_id).ok_or(Errno::Esrch)?;
+        space.brk_base = brk_base;
+        space.brk_current = brk_base;
         Ok(())
     }
 
@@ -500,7 +523,8 @@ impl MemoryManager {
         Ok(space.brk_current)
     }
 
-    /// Implements anonymous `sys_mmap` with deterministic lowest-gap placement and `Pod` zero frames.
+    /// Implements anonymous `sys_mmap` with deterministic lowest-gap placement, `Pod` zero frames,
+    /// canonical user-space upper-bound enforcement (`USER_CANONICAL_MAX`), and W^X protection.
     pub fn sys_mmap_anon(
         &mut self,
         space_id: GenId<AddressSpace>,
@@ -509,6 +533,12 @@ impl MemoryManager {
         prot: ProtFlags,
     ) -> Result<VirtAddr, Errno> {
         if len == 0 {
+            return Err(Errno::Einval);
+        }
+        if prot.write && prot.exec {
+            return Err(Errno::Eacces);
+        }
+        if hint.0 > VirtAddr::USER_CANONICAL_MAX {
             return Err(Errno::Einval);
         }
         let aligned_len = VirtAddr(len).align_up_page().ok_or(Errno::Einval)?.0;
@@ -562,39 +592,19 @@ impl MemoryManager {
         Err(Errno::Enomem)
     }
 
+    /// Implements Linux `sys_munmap` with partial VMA splitting and POSIX no-op semantics
+    /// (`Ok(())`) when unmapping an already-unmapped canonical range.
     pub fn sys_munmap(
         &mut self,
         space_id: GenId<AddressSpace>,
         addr: VirtAddr,
         len: u64,
     ) -> Result<(), Errno> {
-        if !addr.is_page_aligned() || len == 0 {
-            return Err(Errno::Einval);
-        }
-        let aligned_len = VirtAddr(len).align_up_page().ok_or(Errno::Einval)?.0;
-        let _range_end = addr.checked_add(aligned_len).ok_or(Errno::Einval)?;
-        let space = self.spaces.get_mut(space_id).ok_or(Errno::Esrch)?;
-        for slot in &mut space.vmas {
-            let matches = slot
-                .as_ref()
-                .is_some_and(|v| v.start == addr && v.len == aligned_len);
-            if matches {
-                if let Some(removed) = slot.take() {
-                    self.release_frames(removed.frames);
-                }
-                return Ok(());
-            }
-        }
-        Err(Errno::Einval)
+        vma_split::sys_munmap_impl(self, space_id, addr, len)
     }
 
-    /// Implements Linux `sys_mprotect` over a page-aligned virtual address range.
-    ///
-    /// Performs full two-phase validation (alignment, overflow/bounds, W^X policy,
-    /// full contiguous VMA coverage with no partial overlaps or unmapped gaps) before
-    /// updating any VMA protection flags, guaranteeing no partial mutations on error.
-    /// When enabling write access on a VMA with shared frames (`refcount > 1`), those
-    /// pages are marked CoW so subsequent writes never mutate sibling address spaces.
+    /// Implements Linux `sys_mprotect` over a page-aligned virtual address range with
+    /// atomic partial VMA splitting, W^X policy enforcement, and CoW write-protection.
     pub fn sys_mprotect(
         &mut self,
         space_id: GenId<AddressSpace>,
@@ -603,87 +613,7 @@ impl MemoryManager {
         prot: ProtFlags,
         policy: MprotectPolicy,
     ) -> Result<(), Errno> {
-        if !addr.is_page_aligned() || len == 0 {
-            return Err(Errno::Einval);
-        }
-        let aligned_len = VirtAddr(len).align_up_page().ok_or(Errno::Einval)?.0;
-        if aligned_len == 0 {
-            return Err(Errno::Einval);
-        }
-        let range_end = addr.checked_add(aligned_len).ok_or(Errno::Einval)?;
-        if matches!(policy, MprotectPolicy::EnforceWx) && prot.write && prot.exec {
-            return Err(Errno::Eacces);
-        }
-
-        // Phase 1: Validate full range coverage before mutating any VMA.
-        {
-            let space = self.spaces.get(space_id).ok_or(Errno::Esrch)?;
-            let mut covered_bytes: u64 = 0;
-            for vma in space.vmas.iter().flatten() {
-                if !vma.overlaps(addr, aligned_len) {
-                    continue;
-                }
-                let vma_end = vma.end().ok_or(Errno::Einval)?;
-                if vma.start.0 < addr.0 || vma_end.0 > range_end.0 {
-                    return Err(Errno::Einval);
-                }
-                covered_bytes = covered_bytes.checked_add(vma.len).ok_or(Errno::Einval)?;
-            }
-
-            if covered_bytes != aligned_len {
-                return Err(Errno::Enomem);
-            }
-        }
-
-        // Snapshot shared frame flags before taking mutable borrow on `self.spaces`.
-        let mut shared_mask = [[false; MAX_PAGES_PER_VMA]; MAX_VMAS_PER_PROC];
-        if prot.write
-            && let Some(space) = self.spaces.get(space_id)
-        {
-            for (vma_idx, vma_opt) in space.vmas.iter().enumerate() {
-                let Some(vma) = vma_opt else {
-                    continue;
-                };
-                let Some(vma_end) = vma.end() else {
-                    continue;
-                };
-                if vma.start.0 >= addr.0 && vma_end.0 <= range_end.0 {
-                    for page_idx in 0..vma.page_count {
-                        if let Some(fid) = vma.frames.get(page_idx).copied().flatten()
-                            && self.frame_refcount(fid).unwrap_or(0) > 1
-                            && let Some(row) = shared_mask.get_mut(vma_idx)
-                            && let Some(cell) = row.get_mut(page_idx)
-                        {
-                            *cell = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Phase 2: Commit protection updates (infallible once Phase 1 succeeds).
-        let space = self.spaces.get_mut(space_id).ok_or(Errno::Esrch)?;
-        for (vma_idx, vma_opt) in space.vmas.iter_mut().enumerate() {
-            let Some(vma) = vma_opt else {
-                continue;
-            };
-            let Some(vma_end) = vma.end() else {
-                continue;
-            };
-            if vma.start.0 >= addr.0 && vma_end.0 <= range_end.0 {
-                vma.prot = prot;
-                if prot.write
-                    && let Some(row) = shared_mask.get(vma_idx)
-                {
-                    for page_idx in 0..vma.page_count {
-                        if row.get(page_idx).copied().unwrap_or(false) {
-                            vma.set_page_cow(page_idx, true);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
+        vma_split::sys_mprotect_impl(self, space_id, addr, len, prot, policy)
     }
 
     fn alloc_frame(&mut self, frame: SafeFrame) -> Result<GenId<SafeFrame>, Errno> {
@@ -713,7 +643,10 @@ impl MemoryManager {
         Ok(())
     }
 
-    fn release_frame(&mut self, fid: GenId<SafeFrame>) {
+    pub(crate) fn release_frame(&mut self, fid: GenId<SafeFrame>) {
+        if self.frames.get(fid).is_none() {
+            return;
+        }
         let Ok(idx) = usize::try_from(fid.index()) else {
             return;
         };
@@ -784,6 +717,10 @@ impl MemoryManager {
     ) -> Result<VirtAddr, Errno> {
         let mut cursor = base;
         for _step in 0..64u32 {
+            let end = cursor.checked_add(aligned_len).ok_or(Errno::Enomem)?;
+            if end.0 > VirtAddr::USER_CANONICAL_MAX {
+                return Err(Errno::Enomem);
+            }
             let collides = space
                 .vmas
                 .iter()
@@ -792,7 +729,7 @@ impl MemoryManager {
             if !collides {
                 return Ok(cursor);
             }
-            cursor = cursor.checked_add(aligned_len).ok_or(Errno::Enomem)?;
+            cursor = end;
         }
         Err(Errno::Enomem)
     }
@@ -817,10 +754,13 @@ impl MemoryManager {
 
             for (i, vma_opt) in space.vmas.iter().enumerate() {
                 if let Some(vma) = vma_opt {
+                    let Some(vma_end) = vma.end() else {
+                        return Err(Errno::Einval);
+                    };
                     if !vma.start.is_page_aligned()
                         || vma.len == 0
                         || vma.len.checked_rem(PAGE_SIZE) != Some(0)
-                        || vma.end().is_none()
+                        || vma_end.0 > VirtAddr::USER_CANONICAL_MAX
                     {
                         return Err(Errno::Einval);
                     }
@@ -1076,11 +1016,6 @@ mod tests {
             ),
             Err(Errno::Einval)
         );
-        // Partial overlap into a 2-page VMA
-        assert_eq!(
-            mm.sys_mprotect(space, a1, PAGE_SIZE, PROT_R, MprotectPolicy::EnforceWx),
-            Err(Errno::Einval)
-        );
         // Span across unmapped gap (must not mutate a1 or a2)
         assert_eq!(
             mm.sys_mprotect(
@@ -1096,6 +1031,46 @@ mod tests {
         assert_eq!(vma_prot_at(&mm, space, a1), Some(PROT_RW));
         assert_eq!(vma_prot_at(&mm, space, a2), Some(PROT_RW));
         assert_eq!(mm.verify_invariants(), Ok(()));
+
+        // Partial mprotect on first page of 2-page VMA splits cleanly.
+        assert_eq!(
+            mm.sys_mprotect(space, a1, PAGE_SIZE, PROT_R, MprotectPolicy::EnforceWx),
+            Ok(())
+        );
+        assert_eq!(vma_prot_at(&mm, space, a1), Some(PROT_R));
+        assert_eq!(
+            vma_prot_at(&mm, space, VirtAddr(a1.0.saturating_add(PAGE_SIZE))),
+            Some(PROT_RW)
+        );
+        assert_eq!(mm.verify_invariants(), Ok(()));
+    }
+
+    #[test]
+    fn release_frame_ignores_stale_generation_handle() {
+        let mut mm = MemoryManager::new();
+        let Ok(fid_gen1) = mm.alloc_frame(SafeFrame::default()) else {
+            return;
+        };
+        // Release gen 1 -> slot freed.
+        mm.release_frame(fid_gen1);
+        assert_eq!(mm.used_frames(), 0);
+
+        // Allocate gen 2 into the same slot.
+        let Ok(fid_gen2) = mm.alloc_frame(SafeFrame::default()) else {
+            return;
+        };
+        assert_eq!(fid_gen1.index(), fid_gen2.index());
+        assert_ne!(fid_gen1.generation(), fid_gen2.generation());
+        assert_eq!(mm.frame_refcount(fid_gen2), Some(1));
+
+        // Stale release of gen 1 MUST NOT decrement or free gen 2!
+        mm.release_frame(fid_gen1);
+        assert_eq!(mm.used_frames(), 1);
+        assert_eq!(mm.frame_refcount(fid_gen2), Some(1));
+
+        // Releasing live gen 2 frees it cleanly.
+        mm.release_frame(fid_gen2);
+        assert_eq!(mm.used_frames(), 0);
     }
 
     #[test]

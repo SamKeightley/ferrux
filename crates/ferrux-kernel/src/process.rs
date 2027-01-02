@@ -67,12 +67,34 @@ impl CloneFlags {
     /// Standard `fork(2)` flags (no shared resources).
     pub const FORK: Self = Self(0);
 
-    /// Decodes raw `clone(2)` flags, rejecting unsupported bits with [`Errno::Einval`].
+    /// Decodes raw `clone(2)` flags, rejecting unsupported bits and invalid Linux flag
+    /// combinations (`CLONE_SIGHAND` requires `CLONE_VM`; `CLONE_THREAD` requires `CLONE_SIGHAND`)
+    /// with [`Errno::Einval`].
     pub const fn decode(raw: u64) -> Result<Self, Errno> {
         if (raw & !SUPPORTED_CLONE_FLAGS) != 0 {
             return Err(Errno::Einval);
         }
+        if (raw & CLONE_SIGHAND) != 0 && (raw & CLONE_VM) == 0 {
+            return Err(Errno::Einval);
+        }
+        if (raw & CLONE_THREAD) != 0 && (raw & CLONE_SIGHAND) == 0 {
+            return Err(Errno::Einval);
+        }
         Ok(Self(raw))
+    }
+
+    /// Validates cross-flag dependency invariants (`kernel/fork.c`).
+    pub const fn validate(self) -> Result<(), Errno> {
+        if (self.0 & !SUPPORTED_CLONE_FLAGS) != 0 {
+            return Err(Errno::Einval);
+        }
+        if self.contains(CLONE_SIGHAND) && !self.contains(CLONE_VM) {
+            return Err(Errno::Einval);
+        }
+        if self.contains(CLONE_THREAD) && !self.contains(CLONE_SIGHAND) {
+            return Err(Errno::Einval);
+        }
+        Ok(())
     }
 
     /// Returns the raw bitmask.
@@ -254,6 +276,18 @@ impl ExecImageState {
             env.hash_state(hasher);
         }
         hasher.write_u64(u64::try_from(self.segment_count).unwrap_or(0));
+        for seg in self.segments.iter().flatten() {
+            hasher.write_u64(seg.vaddr.0);
+            hasher.write_u64(seg.memsz);
+            hasher.write_u64(u64::try_from(seg.file_offset).unwrap_or(0));
+            hasher.write_u64(u64::try_from(seg.filesz).unwrap_or(0));
+            hasher.write_u64(seg.align);
+            hasher.write_bytes(&[
+                u8::from(seg.prot.read),
+                u8::from(seg.prot.write),
+                u8::from(seg.prot.exec),
+            ]);
+        }
         hasher.write_u64(u64::from(self.executable_stack));
         hasher.write_u64(u64::try_from(self.auxv.len()).unwrap_or(0));
         for entry in self.auxv.as_slice() {
@@ -345,31 +379,126 @@ impl ProcessState {
         Err(Errno::Enomem)
     }
 
-    /// Removes the exact matching VMA descriptor if present.
+    /// Removes or splits VMA descriptors overlapping `[start, start + len)`.
     pub fn remove_vma(&mut self, start: VirtAddr, len: u64) {
+        let Some(end) = start.checked_add(len) else {
+            return;
+        };
+        let mut to_insert: [Option<VmaDescriptor>; MAX_VMA_DESCRIPTORS] =
+            [None; MAX_VMA_DESCRIPTORS];
+        let mut ins_len = 0usize;
         for slot in &mut self.vmas {
-            let matches = slot
-                .as_ref()
-                .is_some_and(|v| v.start == start && v.len == len);
-            if matches {
-                *slot = None;
-                return;
+            let Some(vma) = *slot else {
+                continue;
+            };
+            if !vma.overlaps(start, len) {
+                continue;
             }
+            let Some(v_end) = vma.end() else {
+                *slot = None;
+                continue;
+            };
+            let has_left = vma.start.0 < start.0;
+            let has_right = v_end.0 > end.0;
+            match (has_left, has_right) {
+                (false, false) => *slot = None,
+                (true, false) => {
+                    if let Some(left_len) = start.0.checked_sub(vma.start.0) {
+                        *slot = Some(VmaDescriptor {
+                            start: vma.start,
+                            len: left_len,
+                            prot: vma.prot,
+                        });
+                    }
+                }
+                (false, true) => {
+                    if let Some(right_len) = v_end.0.checked_sub(end.0) {
+                        *slot = Some(VmaDescriptor {
+                            start: end,
+                            len: right_len,
+                            prot: vma.prot,
+                        });
+                    }
+                }
+                (true, true) => {
+                    if let (Some(left_len), Some(right_len)) =
+                        (start.0.checked_sub(vma.start.0), v_end.0.checked_sub(end.0))
+                    {
+                        *slot = Some(VmaDescriptor {
+                            start: vma.start,
+                            len: left_len,
+                            prot: vma.prot,
+                        });
+                        if let Some(dst) = to_insert.get_mut(ins_len) {
+                            *dst = Some(VmaDescriptor {
+                                start: end,
+                                len: right_len,
+                                prot: vma.prot,
+                            });
+                            ins_len = ins_len.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+        for desc in to_insert.iter().take(ins_len).copied().flatten() {
+            let _ = self.record_vma(desc);
         }
     }
 
-    /// Updates protection flags for all VMA descriptors covered by `[start, start + len)`.
+    /// Updates protection flags (splitting partially overlapped descriptors) for `[start, start + len)`.
     pub fn update_vma_prot(&mut self, start: VirtAddr, len: u64, prot: ProtFlags) {
         let Some(end) = start.checked_add(len) else {
             return;
         };
-        for slot in self.vmas.iter_mut().flatten() {
-            if let Some(v_end) = slot.end()
-                && slot.start.0 >= start.0
-                && v_end.0 <= end.0
-            {
-                slot.prot = prot;
+        let mut to_insert: [Option<VmaDescriptor>; MAX_VMA_DESCRIPTORS] =
+            [None; MAX_VMA_DESCRIPTORS];
+        let mut ins_len = 0usize;
+        for slot in &mut self.vmas {
+            let Some(vma) = *slot else {
+                continue;
+            };
+            if !vma.overlaps(start, len) {
+                continue;
             }
+            let Some(v_end) = vma.end() else {
+                continue;
+            };
+            let ov_start = VirtAddr(vma.start.0.max(start.0));
+            let ov_end = VirtAddr(v_end.0.min(end.0));
+            let Some(ov_len) = ov_end.0.checked_sub(ov_start.0) else {
+                continue;
+            };
+            *slot = Some(VmaDescriptor {
+                start: ov_start,
+                len: ov_len,
+                prot,
+            });
+            if vma.start.0 < ov_start.0
+                && let Some(left_len) = ov_start.0.checked_sub(vma.start.0)
+                && let Some(dst) = to_insert.get_mut(ins_len)
+            {
+                *dst = Some(VmaDescriptor {
+                    start: vma.start,
+                    len: left_len,
+                    prot: vma.prot,
+                });
+                ins_len = ins_len.saturating_add(1);
+            }
+            if v_end.0 > ov_end.0
+                && let Some(right_len) = v_end.0.checked_sub(ov_end.0)
+                && let Some(dst) = to_insert.get_mut(ins_len)
+            {
+                *dst = Some(VmaDescriptor {
+                    start: ov_end,
+                    len: right_len,
+                    prot: vma.prot,
+                });
+                ins_len = ins_len.saturating_add(1);
+            }
+        }
+        for desc in to_insert.iter().take(ins_len).copied().flatten() {
+            let _ = self.record_vma(desc);
         }
     }
 
@@ -435,7 +564,13 @@ impl ProcessState {
         hasher.write_u64(self.brk_base.0);
         hasher.write_u64(self.brk_current.0);
         hasher.write_u64(self.signal_mask.raw());
-        hasher.write_u64(self.tls_base.map_or(0, |a| a.0));
+        match self.tls_base {
+            Some(addr) => {
+                hasher.write_u64(1);
+                hasher.write_u64(addr.0);
+            }
+            None => hasher.write_u64(0),
+        }
         for vma in self.vmas.iter().flatten() {
             hasher.write_u64(vma.start.0);
             hasher.write_u64(vma.len);
@@ -448,6 +583,15 @@ impl ProcessState {
             hasher.write_u64(u64::from(desc.cloexec));
             hasher.write_u64(u64::from(desc.flags));
             hasher.write_u64(u64::from(desc.is_pipe));
+            match desc.pipe_id {
+                Some(pid) => {
+                    hasher.write_u32(1);
+                    hasher.write_u32(pid.index());
+                    hasher.write_u32(pid.generation());
+                }
+                None => hasher.write_u32(0),
+            }
+            hasher.write_bytes(&[u8::from(desc.pipe_readable), u8::from(desc.pipe_writable)]);
         }
         if let Some(ref img) = self.exec_image {
             hasher.write_u64(1);
@@ -644,10 +788,11 @@ pub fn build_exec_image_state(
         }
     }
 
+    // Enforce strict W^X non-executable stack regardless of PT_GNU_STACK flags.
     let stack_prot = ProtFlags {
         read: true,
         write: true,
-        exec: image.has_executable_stack(),
+        exec: false,
     };
     let stack_desc = VmaDescriptor {
         start: stack_bottom,
@@ -726,10 +871,284 @@ pub fn build_exec_image_state(
         envp: envp_buf,
         segment_count: image.segment_count,
         segments: image.segments,
-        executable_stack: image.has_executable_stack(),
+        executable_stack: false,
         auxv,
     };
     exec_state.verify_invariants()?;
 
     Ok((exec_state, vmas, brk_base))
+}
+
+impl crate::DeterministicKernel {
+    /// Clones the currently running process with validated `clone(2)` flags, real CoW
+    /// address-space cloning (`mm.clone_space_cow`), and real VFS FD-table cloning
+    /// (`vfs.clone_fd_table`).
+    ///
+    /// On any failure after task insertion, rolls back `sched.remove_task(task_id)` alongside
+    /// signal, proc, VFS, and MM resources cleanly.
+    pub fn sys_clone(
+        &mut self,
+        flags: CloneFlags,
+        child_stack: Option<VirtAddr>,
+        tls: Option<VirtAddr>,
+    ) -> Result<Pid, Errno> {
+        flags.validate()?;
+        if let Some(sp) = child_stack
+            && (sp.0 == 0 || (sp.0 & 0xF) != 0 || sp.0 > VirtAddr::USER_CANONICAL_MAX)
+        {
+            return Err(Errno::Einval);
+        }
+        if flags.contains(CLONE_SETTLS)
+            && let Some(addr) = tls
+            && addr.0 > VirtAddr::USER_CANONICAL_MAX
+        {
+            return Err(Errno::Einval);
+        }
+
+        let (parent_pid, parent_uid, parent_gid, parent_space, parent_fd_table) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (
+                task.pid,
+                task.uid,
+                task.gid,
+                task.address_space,
+                task.fd_table,
+            )
+        };
+
+        let space_id = self.mm.clone_space_cow(parent_space, Pid(0))?;
+        let fd_table = match self.vfs.clone_fd_table(parent_fd_table) {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = self.mm.destroy_space(space_id);
+                return Err(e);
+            }
+        };
+
+        let (child_pid, task_id) = match self
+            .sched
+            .spawn_task(parent_uid, parent_gid, space_id, fd_table)
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                let _ = self.vfs.destroy_fd_table(fd_table);
+                let _ = self.mm.destroy_space(space_id);
+                return Err(e);
+            }
+        };
+
+        if let Err(e) = self.mm.set_space_owner(space_id, child_pid) {
+            let _ = self.sched.remove_task(task_id);
+            let _ = self.vfs.destroy_fd_table(fd_table);
+            let _ = self.mm.destroy_space(space_id);
+            return Err(e);
+        }
+        if let Err(e) = self.signals.register_process(child_pid) {
+            let _ = self.sched.remove_task(task_id);
+            let _ = self.vfs.destroy_fd_table(fd_table);
+            let _ = self.mm.destroy_space(space_id);
+            return Err(e);
+        }
+
+        // Copy signal mask and catchable dispositions; pending signals are never inherited.
+        let parent_mask = if let Some(parent_sig) = self.signals.get(parent_pid) {
+            let mask = parent_sig.blocked;
+            let actions = parent_sig.actions.clone();
+            let _ = self
+                .signals
+                .sigprocmask(child_pid, ferrux_signal::SigHow::SetMask, Some(mask));
+            for sig_num in 1u32..=31u32 {
+                if let Ok(sig) = ferrux_signal::Signal::from_num(sig_num)
+                    && !sig.is_uncatchable()
+                {
+                    let act = actions.get(sig);
+                    let _ = self.signals.sigaction(child_pid, sig, Some(act));
+                }
+            }
+            mask
+        } else {
+            SigSet::EMPTY
+        };
+
+        let mut child_state = self
+            .proc_states
+            .get(parent_pid)
+            .cloned()
+            .unwrap_or_else(|| {
+                ProcessState::new(
+                    child_pid,
+                    parent_pid,
+                    parent_uid,
+                    parent_gid,
+                    VirtAddr(ferrux_mm::DEFAULT_BRK_BASE),
+                )
+            });
+        child_state.pid = child_pid;
+        child_state.ppid = if flags.contains(CLONE_PARENT) {
+            self.proc_states
+                .get(parent_pid)
+                .map_or(parent_pid, |p| p.ppid)
+        } else {
+            parent_pid
+        };
+        child_state.signal_mask = parent_mask;
+        if let Some(sp) = child_stack
+            && let Some(ref mut img) = child_state.exec_image
+        {
+            img.stack_ptr = sp;
+        }
+        if flags.contains(CLONE_SETTLS) && tls.is_some() {
+            child_state.tls_base = tls;
+        }
+
+        if let Err(e) = self.proc_states.insert(child_state) {
+            let _ = self.signals.unregister_process(child_pid);
+            let _ = self.sched.remove_task(task_id);
+            let _ = self.vfs.destroy_fd_table(fd_table);
+            let _ = self.mm.destroy_space(space_id);
+            return Err(e);
+        }
+
+        if self.procs.get(parent_pid).is_some() {
+            let _ = self.procs.spawn_child(parent_pid, child_pid);
+        }
+
+        Ok(child_pid)
+    }
+
+    /// Replaces the current process image (`execve(2)`), recording the resulting
+    /// `HardwareEffect::FlushTlbRange` in `effects`.
+    ///
+    /// Performs real `MemoryManager` address-space replacement with a W^X non-executable stack,
+    /// closes `O_CLOEXEC` FDs (propagating closed pipe ends), preserves `SIG_IGN` per POSIX
+    /// while resetting caught handlers to `SIG_DFL`, and rolls back cleanly on any failure.
+    pub fn sys_execve_with_effects(
+        &mut self,
+        path: &[u8],
+        elf_bytes: &[u8],
+        argv: &[&[u8]],
+        envp: &[&[u8]],
+        effects: &mut ferrux_abi::EffectBatch,
+    ) -> Result<ExecImageState, Errno> {
+        let (curr_pid, uid, gid, fd_table) = {
+            let task = self.sched.current_task().ok_or(Errno::Esrch)?;
+            (task.pid, task.uid, task.gid, task.fd_table)
+        };
+
+        // Phase 1: Validate ELF64 image and allocate replacement address space before committing.
+        let image = ferrux_elf::parse_elf64(elf_bytes)?;
+        let (exec_state, new_vmas, new_brk) =
+            build_exec_image_state(&image, path, argv, envp, uid, gid)?;
+
+        if effects.len() >= ferrux_abi::EFFECT_BATCH_CAPACITY {
+            return Err(Errno::Enospc);
+        }
+
+        let new_space = self.mm.create_space(curr_pid)?;
+        if let Err(e) = self.mm.set_brk_base(new_space, new_brk) {
+            let _ = self.mm.destroy_space(new_space);
+            return Err(e);
+        }
+        let stack_page = VirtAddr(DEFAULT_USER_STACK_TOP.saturating_sub(PAGE_SIZE));
+        let stack_prot = ProtFlags {
+            read: true,
+            write: true,
+            exec: false,
+        };
+        if let Err(e) = self
+            .mm
+            .sys_mmap_anon(new_space, stack_page, PAGE_SIZE, stack_prot)
+        {
+            let _ = self.mm.destroy_space(new_space);
+            return Err(e);
+        }
+
+        // Phase 2: Commit transition atomically on the active process.
+        let old_space = match self.sched.replace_current_address_space(new_space) {
+            Ok(old) => old,
+            Err(e) => {
+                let _ = self.mm.destroy_space(new_space);
+                return Err(e);
+            }
+        };
+        let _ = self.mm.destroy_space(old_space);
+
+        effects.push(ferrux_abi::HardwareEffect::FlushTlbRange {
+            pid: curr_pid,
+            start: VirtAddr(0),
+            len: VirtAddr::USER_CANONICAL_MAX,
+        })?;
+
+        // Close per-FD O_CLOEXEC descriptors in VFS and propagate closed pipe ends.
+        let closed_pipes = self.vfs.close_cloexec_fds(fd_table)?;
+        for &(pipe_id, readable, writable) in closed_pipes.iter() {
+            self.close_pipe_end(pipe_id, readable, writable);
+        }
+
+        if let Some(state) = self.proc_states.get_mut(curr_pid) {
+            for slot in &mut state.fds {
+                if let Some(desc) = slot
+                    && desc.cloexec
+                {
+                    *slot = None;
+                }
+            }
+            state.vmas = new_vmas;
+            state.brk_base = new_brk;
+            state.brk_current = new_brk;
+            state.tls_base = None;
+            state.exec_image = Some(exec_state.clone());
+        } else {
+            let mut fresh = ProcessState::new(curr_pid, Pid(0), uid, gid, new_brk);
+            fresh.vmas = new_vmas;
+            fresh.exec_image = Some(exec_state.clone());
+            self.proc_states.insert(fresh)?;
+        }
+
+        // POSIX execve(2): preserve SIG_IGN and blocked mask; reset caught handlers to SIG_DFL.
+        if let Some(proc_sig) = self.signals.get(curr_pid) {
+            let mut to_reset = [None; 32];
+            let mut count = 0usize;
+            for sig_num in 1u32..=31u32 {
+                if let Ok(sig) = ferrux_signal::Signal::from_num(sig_num)
+                    && !sig.is_uncatchable()
+                    && matches!(
+                        proc_sig.actions.get(sig).disposition,
+                        ferrux_signal::SigDisposition::Handler(_)
+                    )
+                    && let Some(slot) = to_reset.get_mut(count)
+                {
+                    *slot = Some(sig);
+                    count = count.saturating_add(1);
+                }
+            }
+            for sig in to_reset.into_iter().flatten() {
+                let _ = self.signals.sigaction(
+                    curr_pid,
+                    sig,
+                    Some(ferrux_signal::SigAction::new_default()),
+                );
+            }
+        }
+
+        Ok(exec_state)
+    }
+
+    /// Replaces the current process image (`execve(2)`), queuing `FlushTlbRange` into
+    /// pending kernel hardware effects (drained by [`Self::step`] or [`Self::take_pending_effects`]).
+    pub fn sys_execve(
+        &mut self,
+        path: &[u8],
+        elf_bytes: &[u8],
+        argv: &[&[u8]],
+        envp: &[&[u8]],
+    ) -> Result<ExecImageState, Errno> {
+        let mut local_effects = ferrux_abi::EffectBatch::new();
+        let exec_state =
+            self.sys_execve_with_effects(path, elf_bytes, argv, envp, &mut local_effects)?;
+        for eff in local_effects.iter().cloned() {
+            let _ = self.pending_effects.push(eff);
+        }
+        Ok(exec_state)
+    }
 }

@@ -27,8 +27,14 @@ pub const MS_REMOUNT: u32 = 1 << 5;
 pub const MS_BIND: u32 = 1 << 12;
 pub const MS_REC: u32 = 1 << 14;
 
-/// Bitmask of per-mount restriction flags propagated from parent/bind sources.
+/// Bitmask of per-mount restriction flags propagated from bind sources.
 pub const MS_PER_MOUNT_MASK: u32 = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC;
+
+/// Bitmask of non-`MS_RDONLY` security restriction flags inherited from a parent mount.
+///
+/// Per Linux VFS semantics, mounting a writable child filesystem under a read-only parent
+/// does NOT inherit `MS_RDONLY` from the parent mount.
+pub const MS_PARENT_INHERITED_MASK: u32 = MS_NOSUID | MS_NODEV | MS_NOEXEC;
 
 /// Bitmask of all mount flags recognized by this crate.
 pub const MS_KNOWN_MASK: u32 = MS_PER_MOUNT_MASK | MS_REMOUNT | MS_BIND | MS_REC;
@@ -83,6 +89,13 @@ impl MountFlags {
     pub const fn merge_effective(self, inherited: Self) -> Self {
         Self((self.0 | inherited.0) & MS_PER_MOUNT_MASK)
     }
+
+    /// Merges non-`MS_RDONLY` parent security flags without propagating parent `MS_RDONLY`
+    /// onto an independent child mount.
+    #[must_use]
+    pub const fn merge_parent_effective(self, parent_eff: Self) -> Self {
+        Self((self.0 | (parent_eff.0 & MS_PARENT_INHERITED_MASK)) & MS_PER_MOUNT_MASK)
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -130,32 +143,74 @@ impl<const MAX_PATH: usize> MountEntry<MAX_PATH> {
     }
 }
 
-/// Normalizes an absolute mount path by stripping trailing slashes while keeping
-/// root `"/"` intact.
-fn normalize_mount_path(path: &str) -> Result<&[u8], Errno> {
+/// Maximum internal scratch buffer size for canonicalizing lookup paths.
+const CANON_SCRATCH_CAP: usize = 256;
+
+/// Canonicalizes an absolute POSIX path into `out`, collapsing repeated `/`, resolving `.`
+/// and `..` (clamped at `/`), and rejecting relative paths or embedded NUL (`\0`) bytes.
+fn canonicalize_path(path: &str, out: &mut [u8]) -> Result<usize, Errno> {
     let bytes = path.as_bytes();
-    if bytes.first() != Some(&b'/') {
+    if bytes.first() != Some(&b'/') || bytes.contains(&0) {
         return Err(Errno::Einval);
     }
-    let mut len = bytes.len();
-    while len > 1 {
-        let prev = len.saturating_sub(1);
-        if bytes.get(prev) == Some(&b'/') {
-            len = prev;
-        } else {
-            break;
+    let Some(first_slot) = out.first_mut() else {
+        return Err(Errno::Enametoolong);
+    };
+    *first_slot = b'/';
+    let mut len: usize = 1;
+
+    for comp in path.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
         }
+        if comp == ".." {
+            if len > 1 {
+                // Trim back to previous '/' (or root '/').
+                let mut pos = len;
+                while pos > 1 {
+                    pos = pos.saturating_sub(1);
+                    if out.get(pos) == Some(&b'/') {
+                        break;
+                    }
+                }
+                len = if pos == 0 { 1 } else { pos };
+            }
+            continue;
+        }
+        let comp_bytes = comp.as_bytes();
+        let need_sep = usize::from(len > 1);
+        let next_len = len
+            .checked_add(need_sep)
+            .and_then(|v| v.checked_add(comp_bytes.len()))
+            .ok_or(Errno::Enametoolong)?;
+        if next_len > out.len() {
+            return Err(Errno::Enametoolong);
+        }
+        if need_sep == 1 {
+            if let Some(slot) = out.get_mut(len) {
+                *slot = b'/';
+            }
+            len = len.saturating_add(1);
+        }
+        let end = len
+            .checked_add(comp_bytes.len())
+            .ok_or(Errno::Enametoolong)?;
+        if let Some(dst) = out.get_mut(len..end) {
+            dst.copy_from_slice(comp_bytes);
+        } else {
+            return Err(Errno::Enametoolong);
+        }
+        len = end;
     }
-    bytes.get(..len).ok_or(Errno::Einval)
+    Ok(len)
 }
 
-/// Checks whether `mount_path` is a path-boundary prefix of `full_path` and
-/// returns the relative remainder (without a leading slash).
-fn match_mount_prefix<'a>(mount_path: &[u8], full_path: &'a str) -> Option<&'a str> {
-    let full = full_path.as_bytes();
+/// Checks whether `mount_path` is a path-boundary prefix of canonical `full_path` bytes and
+/// returns the byte offset of the relative remainder (without a leading slash).
+fn match_mount_prefix_bytes(mount_path: &[u8], full: &[u8]) -> Option<usize> {
     if mount_path == b"/" {
         if full.first() == Some(&b'/') {
-            return full_path.get(1..);
+            return Some(1);
         }
         return None;
     }
@@ -164,10 +219,17 @@ fn match_mount_prefix<'a>(mount_path: &[u8], full_path: &'a str) -> Option<&'a s
         return None;
     }
     match full.get(mlen) {
-        None => Some(""),
-        Some(&b'/') => full_path.get(mlen.saturating_add(1)..),
+        None => Some(full.len()),
+        Some(&b'/') => Some(mlen.saturating_add(1)),
         Some(_) => None,
     }
+}
+
+/// Checks whether `mount_path` is a path-boundary prefix of `full_path` and
+/// returns the relative remainder (without a leading slash).
+fn match_mount_prefix<'a>(mount_path: &[u8], full_path: &'a str) -> Option<&'a str> {
+    let off = match_mount_prefix_bytes(mount_path, full_path.as_bytes())?;
+    full_path.get(off..)
 }
 
 /// Deterministic, fixed-capacity VFS mount table.
@@ -232,7 +294,7 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
             .position(|slot| matches!(slot, Some(e) if e.id == id))
     }
 
-    fn find_longest_prefix_index(&self, path: &str) -> Option<(usize, usize)> {
+    fn find_longest_prefix_index_bytes(&self, canon_path: &[u8]) -> Option<(usize, usize)> {
         let mut best: Option<(usize, usize)> = None;
         for (idx, slot) in self.entries.iter().enumerate() {
             let Some(entry) = slot.as_ref() else {
@@ -241,7 +303,7 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
             if entry.detached {
                 continue;
             }
-            if match_mount_prefix(entry.target_bytes(), path).is_some() {
+            if match_mount_prefix_bytes(entry.target_bytes(), canon_path).is_some() {
                 let mlen = entry.target_len;
                 let replace = match best {
                     None => true,
@@ -311,22 +373,24 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
         if flags.contains(MS_REMOUNT) || flags.contains(MS_BIND) {
             return Err(Errno::Einval);
         }
-        let norm = normalize_mount_path(target)?;
-        let (parent_id, parent_eff) = match self.find_longest_prefix_index(target) {
+        let mut canon_buf = [0u8; MAX_PATH];
+        let canon_len = canonicalize_path(target, &mut canon_buf)?;
+        let norm = canon_buf.get(..canon_len).ok_or(Errno::Einval)?;
+        let (parent_id, parent_eff) = match self.find_longest_prefix_index_bytes(norm) {
             Some((pidx, _)) => match self.entries.get(pidx).and_then(Option::as_ref) {
                 Some(parent) => (Some(parent.id), parent.effective_flags),
                 None => (None, MountFlags::EMPTY),
             },
             None => (None, MountFlags::EMPTY),
         };
-        let eff = flags.merge_effective(parent_eff);
+        let eff = flags.merge_parent_effective(parent_eff);
         self.insert_entry(fs_id, norm, parent_id, None, flags, eff)
     }
 
     /// Creates a bind mount at `target` referencing the active mount covering `source`.
     ///
-    /// Effective flags monotonically inherit from both the bind source and the
-    /// destination parent mount.
+    /// Effective flags inherit per-mount flags (including `MS_RDONLY`) from the bind source
+    /// and non-`MS_RDONLY` security flags from the destination parent mount.
     pub fn bind_mount(
         &mut self,
         source: &str,
@@ -336,18 +400,23 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
         if flags.contains(MS_REMOUNT) {
             return Err(Errno::Einval);
         }
-        let _src_norm = normalize_mount_path(source)?;
-        let norm = normalize_mount_path(target)?;
+        let mut src_buf = [0u8; CANON_SCRATCH_CAP];
+        let src_len = canonicalize_path(source, &mut src_buf)?;
+        let src_norm = src_buf.get(..src_len).ok_or(Errno::Einval)?;
+
+        let mut dst_buf = [0u8; MAX_PATH];
+        let dst_len = canonicalize_path(target, &mut dst_buf)?;
+        let norm = dst_buf.get(..dst_len).ok_or(Errno::Einval)?;
 
         let (src_idx, _) = self
-            .find_longest_prefix_index(source)
+            .find_longest_prefix_index_bytes(src_norm)
             .ok_or(Errno::Enoent)?;
         let (src_id, src_fs, src_eff) = match self.entries.get(src_idx).and_then(Option::as_ref) {
             Some(src) => (src.id, src.fs_id, src.effective_flags),
             None => return Err(Errno::Enoent),
         };
 
-        let (parent_id, parent_eff) = match self.find_longest_prefix_index(target) {
+        let (parent_id, parent_eff) = match self.find_longest_prefix_index_bytes(norm) {
             Some((pidx, _)) => match self.entries.get(pidx).and_then(Option::as_ref) {
                 Some(parent) => (Some(parent.id), parent.effective_flags),
                 None => (None, MountFlags::EMPTY),
@@ -355,7 +424,9 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
             None => (None, MountFlags::EMPTY),
         };
 
-        let eff = flags.merge_effective(src_eff).merge_effective(parent_eff);
+        let eff = flags
+            .merge_effective(src_eff)
+            .merge_parent_effective(parent_eff);
         self.insert_entry(src_fs, norm, parent_id, Some(src_id), flags, eff)
     }
 
@@ -367,7 +438,9 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
         if !flags.contains(MS_REMOUNT) {
             return Err(Errno::Einval);
         }
-        let norm = normalize_mount_path(target)?;
+        let mut canon_buf = [0u8; MAX_PATH];
+        let canon_len = canonicalize_path(target, &mut canon_buf)?;
+        let norm = canon_buf.get(..canon_len).ok_or(Errno::Einval)?;
         let idx = self.find_active_exact(norm).ok_or(Errno::Enoent)?;
         let target_id = {
             let entry = self
@@ -383,7 +456,7 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
     }
 
     /// Recomputes `effective_flags` for all entries to a fixed point so parent
-    /// and bind-source restrictions propagate deterministically.
+    /// non-`MS_RDONLY` restrictions and bind-source flags propagate deterministically.
     fn recompute_effective_flags(&mut self) {
         let mut changed = true;
         let mut guard = 0usize;
@@ -400,7 +473,7 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
                     && let Some(pidx) = self.find_by_id(pid)
                     && let Some(Some(parent)) = self.entries.get(pidx)
                 {
-                    eff = eff.merge_effective(parent.effective_flags);
+                    eff = eff.merge_parent_effective(parent.effective_flags);
                 }
                 if let Some(bid) = bind_id
                     && let Some(bidx) = self.find_by_id(bid)
@@ -420,15 +493,17 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
 
     /// Unmounts the active mount at `target`.
     ///
-    /// With `flags == 0`, returns `Errno::Ebusy` if child mounts or active
-    /// references exist. With `MNT_DETACH`, lazily detaches the mount (and its
-    /// active descendants), immediately reclaiming any slots whose reference
-    /// count is zero.
+    /// With `flags == 0`, returns `Errno::Ebusy` if child mounts, active bind-mount
+    /// dependents referencing `target` as their source, or active references exist.
+    /// With `MNT_DETACH`, lazily detaches the mount (and its active descendants),
+    /// immediately reclaiming any slots whose reference count is zero.
     pub fn umount(&mut self, target: &str, flags: u32) -> Result<(), Errno> {
         if (flags & !MNT_DETACH) != 0 {
             return Err(Errno::Einval);
         }
-        let norm = normalize_mount_path(target)?;
+        let mut canon_buf = [0u8; MAX_PATH];
+        let canon_len = canonicalize_path(target, &mut canon_buf)?;
+        let norm = canon_buf.get(..canon_len).ok_or(Errno::Einval)?;
         let idx = self.find_active_exact(norm).ok_or(Errno::Enoent)?;
         let (target_id, ref_count) = match self.entries.get(idx).and_then(Option::as_ref) {
             Some(e) => (e.id, e.ref_count),
@@ -439,9 +514,14 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
             .iter()
             .flatten()
             .any(|e| !e.detached && e.parent_id == Some(target_id));
+        let has_bind_dependents = self
+            .entries
+            .iter()
+            .flatten()
+            .any(|e| !e.detached && e.bind_source_id == Some(target_id));
 
         if (flags & MNT_DETACH) == 0 {
-            if has_children || ref_count > 0 {
+            if has_children || has_bind_dependents || ref_count > 0 {
                 return Err(Errno::Ebusy);
             }
             if let Some(slot) = self.entries.get_mut(idx) {
@@ -497,20 +577,60 @@ impl<const MAX_MOUNTS: usize, const MAX_PATH: usize> MountTable<MAX_MOUNTS, MAX_
         Ok(())
     }
 
-    /// Resolves `path` against all active mounts using longest path-boundary
-    /// prefix matching, returning `(mount_id, relative_path)`.
+    /// Resolves `path` against all active mounts after canonicalizing `//`, `.`, and `..`
+    /// and rejecting embedded NUL (`\0`) bytes, returning `(mount_id, relative_path)`.
     pub fn resolve<'a>(&self, path: &'a str) -> Result<(MountId, &'a str), Errno> {
-        if path.as_bytes().first() != Some(&b'/') {
-            return Err(Errno::Einval);
-        }
-        let (idx, _) = self.find_longest_prefix_index(path).ok_or(Errno::Enoent)?;
+        let mut canon_buf = [0u8; CANON_SCRATCH_CAP];
+        let canon_len = canonicalize_path(path, &mut canon_buf)?;
+        let canon = canon_buf.get(..canon_len).ok_or(Errno::Einval)?;
+        let (idx, _) = self
+            .find_longest_prefix_index_bytes(canon)
+            .ok_or(Errno::Enoent)?;
         let entry = self
             .entries
             .get(idx)
             .and_then(Option::as_ref)
             .ok_or(Errno::Enoent)?;
-        let rel = match_mount_prefix(entry.target_bytes(), path).ok_or(Errno::Enoent)?;
+        let rel_off = match_mount_prefix_bytes(entry.target_bytes(), canon).ok_or(Errno::Enoent)?;
+        let canon_rel = canon.get(rel_off..).unwrap_or(&[]);
+        if canon_rel.is_empty() {
+            return Ok((entry.id, ""));
+        }
+        if let Ok(canon_rel_str) = core::str::from_utf8(canon_rel) {
+            // Trim trailing slashes from input when checking for a direct suffix borrow.
+            let trimmed_in = path.trim_end_matches('/');
+            if let Some(prefix) = trimmed_in.strip_suffix(canon_rel_str)
+                && (prefix.is_empty() || prefix.ends_with('/'))
+            {
+                let start = prefix.len();
+                if let Some(borrowed) = trimmed_in.get(start..) {
+                    return Ok((entry.id, borrowed));
+                }
+            }
+        }
+        let rel = match_mount_prefix(entry.target_bytes(), path).unwrap_or("");
         Ok((entry.id, rel))
+    }
+
+    /// Canonicalizes `path` (resolving `//`, `.`, `..`, rejecting `\0`) and writes the
+    /// canonical relative path under the matched mount into `out`.
+    pub fn resolve_canonical(&self, path: &str, out: &mut [u8]) -> Result<(MountId, usize), Errno> {
+        let mut canon_buf = [0u8; CANON_SCRATCH_CAP];
+        let canon_len = canonicalize_path(path, &mut canon_buf)?;
+        let canon = canon_buf.get(..canon_len).ok_or(Errno::Einval)?;
+        let (idx, _) = self
+            .find_longest_prefix_index_bytes(canon)
+            .ok_or(Errno::Enoent)?;
+        let entry = self
+            .entries
+            .get(idx)
+            .and_then(Option::as_ref)
+            .ok_or(Errno::Enoent)?;
+        let rel_off = match_mount_prefix_bytes(entry.target_bytes(), canon).ok_or(Errno::Enoent)?;
+        let canon_rel = canon.get(rel_off..).unwrap_or(&[]);
+        let dst = out.get_mut(..canon_rel.len()).ok_or(Errno::Enametoolong)?;
+        dst.copy_from_slice(canon_rel);
+        Ok((entry.id, canon_rel.len()))
     }
 
     /// Increments the active reference count for `id`.

@@ -11,6 +11,8 @@ pub const XATTR_REPLACE: u32 = 0x2;
 /// Mask of all valid `setxattr` flags.
 const XATTR_VALID_FLAGS: u32 = XATTR_CREATE | XATTR_REPLACE;
 
+/// Linux UAPI `EPERM` error code (1).
+pub const EPERM: i32 = 1;
 /// Linux UAPI `ENODATA` / `ENOATTR` error code (61).
 pub const ENODATA: i32 = 61;
 /// Linux UAPI `ENAMETOOLONG` error code (36).
@@ -25,6 +27,8 @@ pub const EINVAL: i32 = 22;
 pub const ENOSPC: i32 = 28;
 /// Linux UAPI `ERANGE` error code (34).
 pub const ERANGE: i32 = 34;
+/// Linux UAPI `EOPNOTSUPP` error code (95).
+pub const EOPNOTSUPP: i32 = 95;
 
 /// Default maximum attribute name length in bytes (Linux `XATTR_NAME_MAX`).
 pub const XATTR_NAME_MAX: usize = 255;
@@ -72,9 +76,93 @@ impl XattrNamespace {
     }
 }
 
+/// Inode type used for Linux `user.*` extended attribute eligibility checks (`fs/xattr.c`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum XattrInodeKind {
+    Regular,
+    Directory,
+    Symlink,
+    CharDevice,
+    BlockDevice,
+    Fifo,
+    Socket,
+}
+
+impl XattrInodeKind {
+    /// Returns `true` if Linux allows `user.*` xattrs on this inode kind (regular files and directories).
+    #[must_use]
+    pub const fn allows_user_xattr(self) -> bool {
+        matches!(self, Self::Regular | Self::Directory)
+    }
+}
+
+/// Caller security and target inode context for Linux `xattr_permission` checks (`fs/xattr.c`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct XattrContext {
+    pub inode_kind: XattrInodeKind,
+    pub cap_sys_admin: bool,
+}
+
+impl XattrContext {
+    /// Creates an unprivileged context targeting `inode_kind`.
+    #[must_use]
+    pub const fn unprivileged(inode_kind: XattrInodeKind) -> Self {
+        Self {
+            inode_kind,
+            cap_sys_admin: false,
+        }
+    }
+
+    /// Creates a privileged (`CAP_SYS_ADMIN`) context targeting `inode_kind`.
+    #[must_use]
+    pub const fn privileged(inode_kind: XattrInodeKind) -> Self {
+        Self {
+            inode_kind,
+            cap_sys_admin: true,
+        }
+    }
+}
+
+/// Enforces Linux `fs/xattr.c` namespace permission rules:
+/// - `trusted.*` requires `CAP_SYS_ADMIN` (`EPERM` on write/remove, `ENODATA` on read).
+/// - `user.*` is only permitted on regular files and directories (`EPERM` on write/remove,
+///   `ENODATA` on read).
+pub const fn check_namespace_access(
+    ns: XattrNamespace,
+    ctx: XattrContext,
+    is_write: bool,
+) -> Result<(), XattrError> {
+    match ns {
+        XattrNamespace::Trusted => {
+            if !ctx.cap_sys_admin {
+                return Err(if is_write {
+                    XattrError::PermissionDenied
+                } else {
+                    XattrError::NoData
+                });
+            }
+            Ok(())
+        }
+        XattrNamespace::User => {
+            if !ctx.inode_kind.allows_user_xattr() {
+                return Err(if is_write {
+                    XattrError::PermissionDenied
+                } else {
+                    XattrError::NoData
+                });
+            }
+            Ok(())
+        }
+        XattrNamespace::Security | XattrNamespace::System => Ok(()),
+    }
+}
+
 /// Errors produced by extended attribute operations.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum XattrError {
+    /// Caller lacks required capability (e.g. `CAP_SYS_ADMIN` for `trusted.*`) or target inode
+    /// kind does not allow `user.*` mutations (`EPERM`).
+    PermissionDenied,
     /// Invalid namespace, empty suffix, embedded NUL, or invalid flag combination (`EINVAL`).
     InvalidArgument,
     /// Attribute name exceeds configured `NAME_CAP` (`ENAMETOOLONG`).
@@ -96,6 +184,7 @@ impl XattrError {
     #[must_use]
     pub const fn to_kernel_ret(self) -> isize {
         match self {
+            Self::PermissionDenied => -1,
             Self::InvalidArgument => -22,
             Self::NameTooLong => -36,
             Self::ValueTooLong => -7,
@@ -110,6 +199,7 @@ impl XattrError {
     #[must_use]
     pub const fn errno(self) -> i32 {
         match self {
+            Self::PermissionDenied => EPERM,
             Self::InvalidArgument => EINVAL,
             Self::NameTooLong => ENAMETOOLONG,
             Self::ValueTooLong => E2BIG,
@@ -284,6 +374,125 @@ impl<
             }
         }
         None
+    }
+
+    /// Sets, creates, or replaces an extended attribute on `inode`, enforcing Linux
+    /// `CAP_SYS_ADMIN` (`trusted.*`) and regular/directory inode-kind (`user.*`) checks.
+    pub fn setxattr_checked(
+        &mut self,
+        inode: u64,
+        ctx: XattrContext,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+    ) -> Result<(), XattrError> {
+        validate_flags(flags)?;
+        let ns = validate_name(name, NAME_CAP)?;
+        check_namespace_access(ns, ctx, true)?;
+        self.setxattr(inode, name, value, flags)
+    }
+
+    /// Reads an extended attribute value into `buf`, enforcing Linux `CAP_SYS_ADMIN`
+    /// (`trusted.*`) and regular/directory inode-kind (`user.*`) checks.
+    pub fn getxattr_checked(
+        &self,
+        inode: u64,
+        ctx: XattrContext,
+        name: &str,
+        buf: &mut [u8],
+    ) -> Result<usize, XattrError> {
+        let ns = validate_name(name, NAME_CAP)?;
+        check_namespace_access(ns, ctx, false)?;
+        self.getxattr(inode, name, buf)
+    }
+
+    /// Removes an extended attribute from `inode`, enforcing Linux `CAP_SYS_ADMIN`
+    /// (`trusted.*`) and regular/directory inode-kind (`user.*`) checks.
+    pub fn removexattr_checked(
+        &mut self,
+        inode: u64,
+        ctx: XattrContext,
+        name: &str,
+    ) -> Result<(), XattrError> {
+        let ns = validate_name(name, NAME_CAP)?;
+        check_namespace_access(ns, ctx, true)?;
+        self.removexattr(inode, name)
+    }
+
+    /// Lists visible extended attribute names for `inode` into `buf` in canonical sorted order,
+    /// filtering out `trusted.*` when `!ctx.cap_sys_admin` and `user.*` on non-regular/non-dir
+    /// inodes per Linux `fs/xattr.c`.
+    pub fn listxattr_checked(
+        &self,
+        inode: u64,
+        ctx: XattrContext,
+        buf: &mut [u8],
+    ) -> Result<usize, XattrError> {
+        let is_visible = |name_bytes: &[u8]| -> bool {
+            let Ok(name_str) = core::str::from_utf8(name_bytes) else {
+                return false;
+            };
+            let Ok(ns) = XattrNamespace::from_name(name_str) else {
+                return false;
+            };
+            check_namespace_access(ns, ctx, false).is_ok()
+        };
+
+        let mut total_len: usize = 0;
+        for entry in self.entries.iter().flatten() {
+            if entry.inode == inode && is_visible(entry.name_bytes()) {
+                let with_nul = entry.name_len.checked_add(1).ok_or(XattrError::Range)?;
+                total_len = total_len.checked_add(with_nul).ok_or(XattrError::Range)?;
+            }
+        }
+        if buf.is_empty() {
+            return Ok(total_len);
+        }
+        if buf.len() < total_len {
+            return Err(XattrError::Range);
+        }
+
+        let mut cursor: usize = 0;
+        let mut last_name: Option<&[u8]> = None;
+        loop {
+            let mut next_best: Option<&[u8]> = None;
+            for entry in self.entries.iter().flatten() {
+                if entry.inode != inode || !is_visible(entry.name_bytes()) {
+                    continue;
+                }
+                let candidate = entry.name_bytes();
+                let after_last = match last_name {
+                    None => true,
+                    Some(prev) => candidate.cmp(prev) == Ordering::Greater,
+                };
+                if !after_last {
+                    continue;
+                }
+                let is_better = match next_best {
+                    None => true,
+                    Some(best) => candidate.cmp(best) == Ordering::Less,
+                };
+                if is_better {
+                    next_best = Some(candidate);
+                }
+            }
+            let Some(name_bytes) = next_best else {
+                break;
+            };
+            let end = cursor
+                .checked_add(name_bytes.len())
+                .ok_or(XattrError::Range)?;
+            let name_dst = buf.get_mut(cursor..end).ok_or(XattrError::Range)?;
+            name_dst.copy_from_slice(name_bytes);
+            if let Some(nul_slot) = buf.get_mut(end) {
+                *nul_slot = 0;
+            } else {
+                return Err(XattrError::Range);
+            }
+            cursor = end.checked_add(1).ok_or(XattrError::Range)?;
+            last_name = Some(name_bytes);
+        }
+        Ok(total_len)
     }
 
     /// Sets, creates, or replaces an extended attribute on `inode`.

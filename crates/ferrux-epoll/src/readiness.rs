@@ -58,6 +58,16 @@ impl ReadinessSnapshot {
         )
     }
 
+    /// Builds a readiness snapshot specifically for a pipe write-end, emitting `EPOLLERR`
+    /// when all readers are closed (broken pipe).
+    #[must_use]
+    pub const fn pipe_write_end(has_space: bool, readers_closed: bool, has_error: bool) -> Self {
+        Self::new(
+            ReadinessSourceKind::Pipe,
+            pipe_write_end_readiness(has_space, readers_closed, has_error),
+        )
+    }
+
     /// Builds a readiness snapshot for a socket descriptor.
     #[must_use]
     pub const fn socket(
@@ -99,6 +109,9 @@ impl ReadinessSnapshot {
 }
 
 /// Computes canonical `epoll` readiness bits for a pipe endpoint.
+///
+/// Matches Linux `fs/pipe.c` (`pipe_poll`): a broken pipe write-end (`writable && !readable`
+/// with `peer_closed`) emits `EPOLLERR`, while a read-end whose writers closed emits `EPOLLHUP`.
 #[must_use]
 pub const fn pipe_readiness(
     readable: bool,
@@ -114,9 +127,33 @@ pub const fn pipe_readiness(
         bits |= EpollFlags::EPOLLOUT.bits();
     }
     if peer_closed {
-        bits |= EpollFlags::EPOLLHUP.bits();
+        if writable && !readable {
+            bits |= EpollFlags::EPOLLERR.bits();
+        } else {
+            bits |= EpollFlags::EPOLLHUP.bits();
+        }
     }
     if has_error {
+        bits |= EpollFlags::EPOLLERR.bits();
+    }
+    EpollFlags::from_bits_truncate(bits)
+}
+
+/// Computes canonical `epoll` readiness bits specifically for a pipe write-end (`fs/pipe.c`).
+///
+/// Always emits `EPOLLERR` when all readers are closed (`readers_closed`), even when the pipe
+/// buffer is full (`!has_space`).
+#[must_use]
+pub const fn pipe_write_end_readiness(
+    has_space: bool,
+    readers_closed: bool,
+    has_error: bool,
+) -> EpollFlags {
+    let mut bits = 0u32;
+    if has_space {
+        bits |= EpollFlags::EPOLLOUT.bits();
+    }
+    if readers_closed || has_error {
         bits |= EpollFlags::EPOLLERR.bits();
     }
     EpollFlags::from_bits_truncate(bits)

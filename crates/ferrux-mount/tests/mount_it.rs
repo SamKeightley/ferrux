@@ -75,15 +75,18 @@ fn remount_updates_flags_and_propagates_to_children() {
     assert!(new_root_eff.contains(MS_RDONLY));
     assert_eq!(tbl.effective_flags_of(root), Ok(new_root_eff));
 
-    // Child inherits MS_RDONLY monotonically while keeping MS_NODEV.
+    // Independent child mount does NOT inherit MS_RDONLY from parent, while keeping MS_NODEV.
     let child_eff = tbl.effective_flags_of(child).unwrap();
-    assert!(child_eff.contains(MS_RDONLY));
+    assert!(!child_eff.contains(MS_RDONLY));
     assert!(child_eff.contains(MS_NODEV));
 
-    // Clearing MS_RDONLY on root clears it from child too.
+    // Parent security flags (MS_NOSUID) DO propagate to children, and clearing clears them.
+    tbl.remount("/", MountFlags::from_raw(MS_REMOUNT | MS_NOSUID).unwrap())
+        .unwrap();
+    assert!(tbl.effective_flags_of(child).unwrap().contains(MS_NOSUID));
     tbl.remount("/", MountFlags::from_raw(MS_REMOUNT).unwrap())
         .unwrap();
-    assert!(!tbl.effective_flags_of(child).unwrap().contains(MS_RDONLY));
+    assert!(!tbl.effective_flags_of(child).unwrap().contains(MS_NOSUID));
     assert!(tbl.effective_flags_of(child).unwrap().contains(MS_NODEV));
 }
 

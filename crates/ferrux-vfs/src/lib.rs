@@ -3,7 +3,9 @@
 
 use ferrux_abi::{EffectBatch, HardwareEffect, OpenFlags, Whence};
 use ferrux_ipc::Pipe;
-use ferrux_types::{Arena, DeterministicHasher, Errno, Fd, GenId};
+use ferrux_types::{Arena, DeterministicHasher, DevId, Errno, Fd, GenId};
+
+mod fd_ops;
 
 pub const MAX_INODES: usize = 32;
 pub const MAX_OPEN_FILES: usize = 64;
@@ -23,18 +25,65 @@ pub const O_CLOEXEC: u32 = 0o2_000_000;
 
 /// Supported `fcntl(2)` command codes (`include/uapi/asm-generic/fcntl.h`).
 pub const F_DUPFD: u32 = 0;
+pub const F_GETFD: u32 = 1;
+pub const F_SETFD: u32 = 2;
 pub const F_GETFL: u32 = 3;
 pub const F_SETFL: u32 = 4;
+pub const F_DUPFD_CLOEXEC: u32 = 1030;
+/// `FD_CLOEXEC` descriptor flag bit (`include/uapi/asm-generic/fcntl.h`).
+pub const FD_CLOEXEC: u32 = 1;
 
-/// Encodes Linux major/minor character device numbers deterministically.
+/// Closed pipe-end notification: `(pipe_id, readable_end_closed, writable_end_closed)`.
+pub type ClosedPipeEnd = (GenId<Pipe>, bool, bool);
+
+/// Fixed-capacity inline batch of closed pipe-end notifications returned when multiple
+/// descriptors are closed (e.g. `destroy_fd_table` or `close_cloexec_fds`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClosedPipeBatch {
+    items: [Option<ClosedPipeEnd>; MAX_FDS_PER_PROC],
+    len: usize,
+}
+
+impl ClosedPipeBatch {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            items: [None; MAX_FDS_PER_PROC],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, item: ClosedPipeEnd) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = Some(item);
+            self.len = self.len.saturating_add(1);
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ClosedPipeEnd> {
+        self.items.iter().take(self.len).filter_map(Option::as_ref)
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Encodes Linux major/minor character device numbers using `ferrux_types::DevId::makedev`.
 #[inline]
-const fn makedev(major: u64, minor: u64) -> u64 {
-    (major << 8) | minor
+const fn makedev(major: u32, minor: u32) -> u64 {
+    DevId::makedev(major, minor).raw()
 }
 
 /// Encodes the POSIX status flags exposed by `fcntl(F_GETFL)`.
 #[inline]
-const fn encode_status_flags(flags: OpenFlags) -> u32 {
+pub(crate) const fn encode_status_flags(flags: OpenFlags) -> u32 {
     let mut raw = if flags.readable && flags.writable {
         OpenFlags::O_RDWR
     } else if flags.writable {
@@ -64,8 +113,11 @@ pub struct FileStat {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FcntlCmd {
     DupFd(Fd),
+    GetFd,
+    SetFd(u32),
     GetFl,
     SetFl(u32),
+    DupFdCloexec(Fd),
 }
 
 impl FcntlCmd {
@@ -73,8 +125,11 @@ impl FcntlCmd {
     pub const fn decode(cmd: u32, arg: u32) -> Result<Self, Errno> {
         match cmd {
             F_DUPFD => Ok(Self::DupFd(Fd(arg))),
+            F_GETFD => Ok(Self::GetFd),
+            F_SETFD => Ok(Self::SetFd(arg)),
             F_GETFL => Ok(Self::GetFl),
             F_SETFL => Ok(Self::SetFl(arg)),
+            F_DUPFD_CLOEXEC => Ok(Self::DupFdCloexec(Fd(arg))),
             _ => Err(Errno::Einval),
         }
     }
@@ -123,6 +178,7 @@ pub struct OpenFile {
 #[derive(Debug)]
 pub struct FdTable {
     pub slots: [Option<GenId<OpenFile>>; MAX_FDS_PER_PROC],
+    pub cloexec: [bool; MAX_FDS_PER_PROC],
 }
 
 /// Deterministic Virtual Filesystem (`fs/`) with pre-mounted RamFS and character devices.
@@ -164,7 +220,7 @@ impl VfsState {
     }
 
     pub fn create_inode(&mut self, path: &[u8], kind: InodeKind) -> Result<GenId<Inode>, Errno> {
-        if path.is_empty() || path.len() > MAX_PATH_LEN {
+        if path.is_empty() || path.len() > MAX_PATH_LEN || path.contains(&0) {
             return Err(Errno::Einval);
         }
         if self.find_inode(path).is_some() {
@@ -203,9 +259,10 @@ impl VfsState {
     }
 
     /// Allocates a new process FD table pre-populated with POSIX `stdin` (0), `stdout` (1), `stderr` (2)
-    /// bound to `/dev/console`.
+    /// bound to `/dev/console`. Rolls back all tentative `OpenFile` allocations cleanly on OOM.
     pub fn create_fd_table(&mut self) -> Result<GenId<FdTable>, Errno> {
         let mut slots: [Option<GenId<OpenFile>>; MAX_FDS_PER_PROC] = [None; MAX_FDS_PER_PROC];
+        let mut created: (Option<GenId<OpenFile>>, Option<GenId<OpenFile>>) = (None, None);
         if let Some(console) = self.console_id {
             let stdin_file = self.open_files.insert(OpenFile {
                 inode: console,
@@ -219,7 +276,7 @@ impl VfsState {
                 offset: 0,
                 ref_count: 1,
             })?;
-            let stdout_file = self.open_files.insert(OpenFile {
+            let stdout_file = match self.open_files.insert(OpenFile {
                 inode: console,
                 flags: OpenFlags {
                     readable: false,
@@ -230,7 +287,14 @@ impl VfsState {
                 },
                 offset: 0,
                 ref_count: 2,
-            })?;
+            }) {
+                Ok(id) => id,
+                Err(e) => {
+                    let _ = self.open_files.remove(stdin_file);
+                    return Err(e);
+                }
+            };
+            created = (Some(stdin_file), Some(stdout_file));
             if let Some(s0) = slots.get_mut(0) {
                 *s0 = Some(stdin_file);
             }
@@ -241,20 +305,26 @@ impl VfsState {
                 *s2 = Some(stdout_file);
             }
         }
-        self.fd_tables.insert(FdTable { slots })
-    }
-
-    pub fn destroy_fd_table(&mut self, table_id: GenId<FdTable>) -> Result<(), Errno> {
-        let table = self.fd_tables.remove(table_id).ok_or(Errno::Ebadf)?;
-        for file_id in table.slots.into_iter().flatten() {
-            self.decrement_open_file(file_id);
+        match self.fd_tables.insert(FdTable {
+            slots,
+            cloexec: [false; MAX_FDS_PER_PROC],
+        }) {
+            Ok(tid) => Ok(tid),
+            Err(e) => {
+                if let Some(stdout_id) = created.1 {
+                    let _ = self.open_files.remove(stdout_id);
+                }
+                if let Some(stdin_id) = created.0 {
+                    let _ = self.open_files.remove(stdin_id);
+                }
+                Err(e)
+            }
         }
-        Ok(())
     }
 
     #[must_use]
     pub fn find_inode(&self, path: &[u8]) -> Option<GenId<Inode>> {
-        if path.is_empty() {
+        if path.is_empty() || path.contains(&0) {
             return None;
         }
         self.inodes
@@ -270,6 +340,9 @@ impl VfsState {
         path: &[u8],
         flags: OpenFlags,
     ) -> Result<Fd, Errno> {
+        if path.is_empty() || path.contains(&0) {
+            return Err(Errno::Einval);
+        }
         let has_free_slot = self
             .fd_tables
             .get(table_id)
@@ -310,6 +383,9 @@ impl VfsState {
                 if slot.is_none() {
                     if let Ok(fd_u32) = u32::try_from(idx) {
                         *slot = Some(open_id);
+                        if let Some(c) = table.cloexec.get_mut(idx) {
+                            *c = false;
+                        }
                         assigned_fd = Some(Fd(fd_u32));
                     }
                     break;
@@ -431,8 +507,14 @@ impl VfsState {
             if let Some(s) = table.slots.get_mut(read_idx) {
                 *s = Some(read_open);
             }
+            if let Some(c) = table.cloexec.get_mut(read_idx) {
+                *c = false;
+            }
             if let Some(s) = table.slots.get_mut(write_idx) {
                 *s = Some(write_open);
+            }
+            if let Some(c) = table.cloexec.get_mut(write_idx) {
+                *c = false;
             }
         } else {
             let _ = self.open_files.remove(write_open);
@@ -481,7 +563,11 @@ impl VfsState {
         let file_id = {
             let table = self.fd_tables.get_mut(table_id).ok_or(Errno::Ebadf)?;
             let slot = table.slots.get_mut(idx).ok_or(Errno::Ebadf)?;
-            slot.take().ok_or(Errno::Ebadf)?
+            let fid = slot.take().ok_or(Errno::Ebadf)?;
+            if let Some(c) = table.cloexec.get_mut(idx) {
+                *c = false;
+            }
+            fid
         };
         Ok(self.decrement_open_file(file_id))
     }
@@ -529,119 +615,6 @@ impl VfsState {
             blksize,
             blocks,
         })
-    }
-
-    /// Duplicates `oldfd` onto `newfd` (`dup3(2)`), rejecting `oldfd == newfd` with `EINVAL`
-    /// and atomically closing any previous `OpenFile` in `newfd` before replacing it.
-    pub fn sys_dup3(
-        &mut self,
-        table_id: GenId<FdTable>,
-        oldfd: Fd,
-        newfd: Fd,
-        flags: u32,
-    ) -> Result<Fd, Errno> {
-        if (flags & !O_CLOEXEC) != 0 {
-            return Err(Errno::Einval);
-        }
-        if oldfd == newfd {
-            return Err(Errno::Einval);
-        }
-        let old_idx = usize::try_from(oldfd.0).map_err(|_| Errno::Ebadf)?;
-        let new_idx = usize::try_from(newfd.0).map_err(|_| Errno::Ebadf)?;
-        if new_idx >= MAX_FDS_PER_PROC {
-            return Err(Errno::Ebadf);
-        }
-
-        let old_file_id = self
-            .fd_tables
-            .get(table_id)
-            .ok_or(Errno::Ebadf)?
-            .slots
-            .get(old_idx)
-            .and_then(|s| *s)
-            .ok_or(Errno::Ebadf)?;
-
-        // Pre-validate ref_count increment so slot replacement cannot fail afterward.
-        let new_ref_count = {
-            let of = self.open_files.get(old_file_id).ok_or(Errno::Ebadf)?;
-            of.ref_count.checked_add(1).ok_or(Errno::Eoverflow)?
-        };
-
-        let prev_file_id = {
-            let table = self.fd_tables.get_mut(table_id).ok_or(Errno::Ebadf)?;
-            let slot = table.slots.get_mut(new_idx).ok_or(Errno::Ebadf)?;
-            slot.replace(old_file_id)
-        };
-
-        if let Some(of) = self.open_files.get_mut(old_file_id) {
-            of.ref_count = new_ref_count;
-        }
-        if let Some(prev) = prev_file_id {
-            self.decrement_open_file(prev);
-        }
-        Ok(newfd)
-    }
-
-    /// Subset of POSIX `fcntl(2)` supporting `F_DUPFD`, `F_GETFL`, and `F_SETFL`.
-    pub fn sys_fcntl(
-        &mut self,
-        table_id: GenId<FdTable>,
-        fd: Fd,
-        cmd: FcntlCmd,
-    ) -> Result<u32, Errno> {
-        let idx = usize::try_from(fd.0).map_err(|_| Errno::Ebadf)?;
-        let file_id = self
-            .fd_tables
-            .get(table_id)
-            .ok_or(Errno::Ebadf)?
-            .slots
-            .get(idx)
-            .and_then(|s| *s)
-            .ok_or(Errno::Ebadf)?;
-
-        match cmd {
-            FcntlCmd::GetFl => {
-                let of = self.open_files.get(file_id).ok_or(Errno::Ebadf)?;
-                Ok(encode_status_flags(of.flags))
-            }
-            FcntlCmd::SetFl(raw) => {
-                let of = self.open_files.get_mut(file_id).ok_or(Errno::Ebadf)?;
-                // Per POSIX fcntl(2), F_SETFL updates only status flags (O_APPEND here);
-                // access mode and creation flags are ignored.
-                of.flags.append = (raw & OpenFlags::O_APPEND) != 0;
-                Ok(0)
-            }
-            FcntlCmd::DupFd(min_fd) => {
-                let min_idx = usize::try_from(min_fd.0).map_err(|_| Errno::Einval)?;
-                if min_idx >= MAX_FDS_PER_PROC {
-                    return Err(Errno::Einval);
-                }
-                let new_ref_count = {
-                    let of = self.open_files.get(file_id).ok_or(Errno::Ebadf)?;
-                    of.ref_count.checked_add(1).ok_or(Errno::Eoverflow)?
-                };
-                let target_idx = {
-                    let table = self.fd_tables.get(table_id).ok_or(Errno::Ebadf)?;
-                    table
-                        .slots
-                        .iter()
-                        .enumerate()
-                        .skip(min_idx)
-                        .find_map(|(slot_idx, slot)| slot.is_none().then_some(slot_idx))
-                        .ok_or(Errno::Emfile)?
-                };
-                let new_fd_u32 = u32::try_from(target_idx).map_err(|_| Errno::Emfile)?;
-                {
-                    let table = self.fd_tables.get_mut(table_id).ok_or(Errno::Ebadf)?;
-                    let slot = table.slots.get_mut(target_idx).ok_or(Errno::Emfile)?;
-                    *slot = Some(file_id);
-                }
-                if let Some(of) = self.open_files.get_mut(file_id) {
-                    of.ref_count = new_ref_count;
-                }
-                Ok(new_fd_u32)
-            }
-        }
     }
 
     pub fn sys_read(
@@ -821,7 +794,7 @@ impl VfsState {
         Ok(target_u64)
     }
 
-    fn decrement_open_file(
+    pub(crate) fn decrement_open_file(
         &mut self,
         file_id: GenId<OpenFile>,
     ) -> Option<(GenId<Pipe>, bool, bool)> {
@@ -856,7 +829,14 @@ impl VfsState {
         let mut observed_refs = [0u32; MAX_OPEN_FILES];
 
         for (_tid, table) in self.fd_tables.iter() {
-            for file_id in table.slots.iter().flatten() {
+            for (slot_idx, slot) in table.slots.iter().enumerate() {
+                let is_cloexec = table.cloexec.get(slot_idx).copied().unwrap_or(false);
+                let Some(file_id) = slot else {
+                    if is_cloexec {
+                        return Err(Errno::Einval);
+                    }
+                    continue;
+                };
                 let of = self.open_files.get(*file_id).ok_or(Errno::Ebadf)?;
                 if of.ref_count == 0 {
                     return Err(Errno::Einval);
@@ -935,6 +915,8 @@ impl VfsState {
                     hasher.write_u32(u32::try_from(slot_idx).unwrap_or(0));
                     hasher.write_u32(file_id.index());
                     hasher.write_u32(file_id.generation());
+                    let c = table.cloexec.get(slot_idx).copied().unwrap_or(false);
+                    hasher.write_u32(u32::from(c));
                 } else {
                     hasher.write_u32(u32::MAX);
                 }
