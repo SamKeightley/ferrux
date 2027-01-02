@@ -75,6 +75,10 @@ pub const EXT2_DIR_NAME_MAX: usize = 255;
 
 /// Incompatible feature flag: directory entries contain file type byte.
 pub const EXT2_FEATURE_INCOMPAT_FILETYPE: u32 = 0x0002;
+/// Bitmask of `s_feature_incompat` flags supported by this driver.
+pub const EXT2_FEATURE_INCOMPAT_SUPP: u32 = EXT2_FEATURE_INCOMPAT_FILETYPE;
+/// Maximum logical directory blocks scanned during a single `lookup_in_dir` (prevents sparse-dir DoS).
+pub const EXT2_MAX_DIR_BLOCKS: u32 = 1024;
 
 /// Inode mode bitmask for file type (`S_IFMT`).
 pub const S_IFMT: u16 = 0xF000;
@@ -430,6 +434,10 @@ impl Superblock {
         let block_size = self.block_size()?;
         let expected_first_data_block = if block_size == 1024 { 1 } else { 0 };
         if self.first_data_block != expected_first_data_block {
+            return Err(Ext2Error::InvalidSuperblock);
+        }
+
+        if (self.feature_incompat & !EXT2_FEATURE_INCOMPAT_SUPP) != 0 {
             return Err(Ext2Error::InvalidSuperblock);
         }
 
@@ -1234,6 +1242,10 @@ impl<'a> Ext2Fs<'a> {
             .ok_or(Ext2Error::ArithmeticOverflow)?;
         let num_blocks =
             u32::try_from(num_blocks_u64).map_err(|_| Ext2Error::ArithmeticOverflow)?;
+        let max_blocks = self.sb.blocks_count.min(EXT2_MAX_DIR_BLOCKS);
+        if num_blocks > max_blocks {
+            return Err(Ext2Error::InvalidDirEntry);
+        }
 
         for lb in 0..num_blocks {
             for entry_res in self.dir_entries(dir_inode, lb)? {

@@ -242,6 +242,9 @@ impl PageDescriptor {
         if !pa.is_page_aligned() || pa.0 > MAX_PA_48 || attr_index >= 8 {
             return Err(Errno::Einval);
         }
+        if matches!(ap, AccessPermission::El1El0Rw | AccessPermission::El1El0Ro) && !pxn {
+            return Err(Errno::Eperm);
+        }
         let mut raw = (pa.0 & OA_MASK_4K) | DESC_TABLE_OR_PAGE | DESC_VALID;
         raw |= (attr_index as u64) << DESC_ATTR_IDX_SHIFT;
         raw |= (ap as u64) << DESC_AP_SHIFT;
@@ -262,6 +265,9 @@ impl PageDescriptor {
     }
 
     /// Builds a valid L3 4 KiB page descriptor from Linux-style [`ProtFlags`], enforcing W^X.
+    ///
+    /// Returns [`PageDescriptor::invalid`] for `PROT_NONE` (no read, write, or exec) so
+    /// inaccessible pages are never exposed as `El1El0Ro`.
     pub const fn new_from_prot(
         pa: PhysAddr,
         prot: ProtFlags,
@@ -269,8 +275,14 @@ impl PageDescriptor {
         user: bool,
         global: bool,
     ) -> Result<Self, Errno> {
-        if prot.is_wx() {
+        if !pa.is_page_aligned() || pa.0 > MAX_PA_48 || attr_index >= 8 {
             return Err(Errno::Einval);
+        }
+        if prot.is_wx() || (prot.write && !prot.read) {
+            return Err(Errno::Einval);
+        }
+        if !prot.read && !prot.write && !prot.exec {
+            return Ok(Self::invalid());
         }
         let ap = match (user, prot.write) {
             (true, true) => AccessPermission::El1El0Rw,
@@ -406,9 +418,11 @@ impl PageDescriptor {
             return Err(Errno::Einval);
         }
         let ap = self.access_permission();
+        let user_missing_pxn =
+            matches!(ap, AccessPermission::El1El0Rw | AccessPermission::El1El0Ro) && !self.is_pxn();
         let user_wx = matches!(ap, AccessPermission::El1El0Rw) && !self.is_uxn();
         let kern_wx = matches!(ap, AccessPermission::El1Rw) && !self.is_pxn();
-        if user_wx || kern_wx {
+        if user_missing_pxn || user_wx || kern_wx {
             return Err(Errno::Eperm);
         }
         Ok(())
@@ -1049,7 +1063,7 @@ pub mod gicd {
     pub const CTLR_ENABLE_GRP1_NS: u32 = 1 << 1;
     pub const CTLR_ENABLE_GRP1_S: u32 = 1 << 2;
     pub const CTLR_ARE_S: u32 = 1 << 4;
-    pub const CTLR_ARE_NS: u32 = 1 << 5;
+    pub const CTLR_ARE_NS: u32 = 1 << 4;
     pub const CTLR_DS: u32 = 1 << 6;
     pub const CTLR_RWP: u32 = 1 << 31;
 }
@@ -1461,7 +1475,7 @@ impl Pl011Mock {
             cr: pl011::CR_UARTEN | pl011::CR_TXE | pl011::CR_RXE,
             lcr_h: pl011::LCR_H_WLEN_8 | pl011::LCR_H_FEN,
             imsc: 0,
-            ris: 0,
+            ris: pl011::IMSC_TXIM,
             rx: ByteFifo::new(),
             tx: ByteFifo::new(),
         }
@@ -1492,7 +1506,7 @@ impl Pl011Mock {
             return Err(Errno::Enodev);
         }
         self.tx.push(byte)?;
-        self.ris |= pl011::IMSC_TXIM;
+        self.ris &= !pl011::IMSC_TXIM;
         Ok(())
     }
 
@@ -1519,7 +1533,7 @@ impl Pl011Mock {
     pub fn pop_tx_byte(&mut self) -> Option<u8> {
         let b = self.tx.pop();
         if self.tx.is_empty() {
-            self.ris &= !pl011::IMSC_TXIM;
+            self.ris |= pl011::IMSC_TXIM;
         }
         b
     }
@@ -1686,12 +1700,12 @@ impl<const MAX_MAPPINGS: usize> Aarch64MockBackend<MAX_MAPPINGS> {
                     .checked_add(1)
                     .and_then(|start| self.mappings.get(start..))
                 {
-                    for other_slot in rest {
-                        if let Some(other) = other_slot
-                            && other.pid == entry.pid
-                            && other.va == entry.va
-                        {
+                    for other in rest.iter().flatten() {
+                        if other.pid == entry.pid && other.va == entry.va {
                             return Err(Errno::Eexist);
+                        }
+                        if other.pa == entry.pa {
+                            return Err(Errno::Ebusy);
                         }
                     }
                 }
@@ -1753,12 +1767,18 @@ impl<const MAX_MAPPINGS: usize> PageTableContract for Aarch64MockBackend<MAX_MAP
         // Build L3 descriptor with MAIR slot 3 (Normal WB R/W-Allocate), user EL0, non-global.
         // Rejects W^X combinations automatically.
         let desc = PageDescriptor::new_from_prot(pa, prot, 3, true, false)?;
+        if !desc.is_valid_page() {
+            return Err(Errno::Einval);
+        }
 
         let mut free_idx: Option<usize> = None;
         for (idx, slot) in self.mappings.iter().enumerate() {
             match slot {
                 Some(entry) if entry.pid == pid && entry.va == va => {
                     return Err(Errno::Eexist);
+                }
+                Some(entry) if entry.pa == pa => {
+                    return Err(Errno::Ebusy);
                 }
                 None if free_idx.is_none() => {
                     free_idx = Some(idx);

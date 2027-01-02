@@ -81,12 +81,16 @@ impl<'a> Ext2Fs<'a> {
         let mut current_ino = EXT2_ROOT_INO;
         let mut current_inode = self.read_inode(current_ino)?;
 
+        let trailing_slash = validated.ends_with('/');
         for component in validated.split('/') {
-            if component.is_empty() || component == "." {
+            if component.is_empty() {
                 continue;
             }
             if !current_inode.is_dir() {
                 return Err(Ext2Error::NotADirectory);
+            }
+            if component == "." {
+                continue;
             }
             if component == ".." {
                 if current_ino == EXT2_ROOT_INO {
@@ -104,6 +108,10 @@ impl<'a> Ext2Fs<'a> {
                 .ok_or(Ext2Error::NotFound)?;
             current_ino = next_ino;
             current_inode = self.read_inode(current_ino)?;
+        }
+
+        if trailing_slash && !current_inode.is_dir() {
+            return Err(Ext2Error::NotADirectory);
         }
 
         Ok((current_ino, current_inode))

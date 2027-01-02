@@ -330,10 +330,68 @@ impl<const MAX_MARKS: usize, const MAX_QUEUE: usize, const MAX_PENDING: usize>
         }
     }
 
+    /// Evicts the oldest non-permission notification in the queue to make room for a
+    /// permission event (`FAN_OPEN_PERM` / `FAN_ACCESS_PERM`). Returns `true` if a
+    /// non-permission entry was evicted (recording `overflow_pending`).
+    fn evict_oldest_non_perm(&mut self) -> bool {
+        if MAX_QUEUE == 0 || self.queue_len == 0 {
+            return false;
+        }
+        let mut target_pos: Option<usize> = None;
+        for pos in 0..self.queue_len {
+            let phys = self
+                .queue_head
+                .saturating_add(pos)
+                .checked_rem(MAX_QUEUE)
+                .unwrap_or(0);
+            if let Some(Some(ev)) = self.queue.get(phys)
+                && !ev.is_permission()
+            {
+                target_pos = Some(pos);
+                break;
+            }
+        }
+        let Some(evict_pos) = target_pos else {
+            return false;
+        };
+        let last_pos = self.queue_len.saturating_sub(1);
+        for pos in evict_pos..last_pos {
+            let dst_phys = self
+                .queue_head
+                .saturating_add(pos)
+                .checked_rem(MAX_QUEUE)
+                .unwrap_or(0);
+            let src_phys = self
+                .queue_head
+                .saturating_add(pos.saturating_add(1))
+                .checked_rem(MAX_QUEUE)
+                .unwrap_or(0);
+            let moved = self.queue.get(src_phys).copied().flatten();
+            if let Some(dst) = self.queue.get_mut(dst_phys) {
+                *dst = moved;
+            }
+        }
+        let tail_phys = self
+            .queue_head
+            .saturating_add(last_pos)
+            .checked_rem(MAX_QUEUE)
+            .unwrap_or(0);
+        if let Some(slot) = self.queue.get_mut(tail_phys) {
+            *slot = None;
+        }
+        self.queue_len = last_pos;
+        self.queue_tail = tail_phys;
+        self.overflow_pending = true;
+        true
+    }
+
     /// Emits a filesystem event on `inode` if matched by an active mark.
     ///
-    /// Returns `Ok(Some(seq))` when queued, `Ok(None)` when filtered out or when the
-    /// bounded queue overflows (setting the deduplicated `FAN_Q_OVERFLOW` flag).
+    /// Regular async notifications overflow cleanly (recording `FAN_Q_OVERFLOW` and
+    /// returning `Ok(None)`). Permission events (`FAN_OPEN_PERM` / `FAN_ACCESS_PERM`)
+    /// are NEVER silently dropped on queue flood: the oldest non-permission notification
+    /// is evicted first, and if the queue or pending table is saturated with permission
+    /// events, `notify` fails closed with `Err(Errno::Enospc)`.
     pub fn notify(&mut self, inode: u64, event_mask: u64, pid: Pid) -> Result<Option<u64>, Errno> {
         let Some(mark_idx) = self.find_mark_slot(inode) else {
             return Ok(None);
@@ -346,12 +404,6 @@ impl<const MAX_MARKS: usize, const MAX_QUEUE: usize, const MAX_PENDING: usize>
             return Ok(None);
         }
 
-        if self.queue_len >= MAX_QUEUE || MAX_QUEUE == 0 {
-            self.overflow_pending = true;
-            return Ok(None);
-        }
-
-        let seq = self.next_seq;
         let is_perm = (matched & FAN_PERM_MASK) != 0;
         let pending_idx = if is_perm {
             Some(self.find_free_pending_slot().ok_or(Errno::Enospc)?)
@@ -359,6 +411,17 @@ impl<const MAX_MARKS: usize, const MAX_QUEUE: usize, const MAX_PENDING: usize>
             None
         };
 
+        if self.queue_len >= MAX_QUEUE || MAX_QUEUE == 0 {
+            if !is_perm {
+                self.overflow_pending = true;
+                return Ok(None);
+            }
+            if !self.evict_oldest_non_perm() {
+                return Err(Errno::Enospc);
+            }
+        }
+
+        let seq = self.next_seq;
         let next_seq = self.next_seq.checked_add(1).ok_or(Errno::Eoverflow)?;
         let event = FanotifyEvent {
             inode,
@@ -377,6 +440,9 @@ impl<const MAX_MARKS: usize, const MAX_QUEUE: usize, const MAX_PENDING: usize>
             self.queue_len = self.queue_len.saturating_add(1);
             self.next_seq = next_seq;
         } else {
+            if is_perm {
+                return Err(Errno::Enospc);
+            }
             self.overflow_pending = true;
             return Ok(None);
         }

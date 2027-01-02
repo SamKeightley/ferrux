@@ -148,8 +148,8 @@ fn write_timespec(
 
 fn write_rtc_str(out: &mut Writer<'_>, tm: Tm, fmt: TimeFmt) {
     if fmt.have_d {
-        let year = tm.tm_year + if fmt.raw { 0 } else { 1900 };
-        let mon = tm.tm_mon + if fmt.raw { 0 } else { 1 };
+        let year = tm.tm_year.wrapping_add(if fmt.raw { 0 } else { 1900 });
+        let mon = tm.tm_mon.wrapping_add(if fmt.raw { 0 } else { 1 });
         write_u32_pad(out, year as u32, 4);
         out.push(b'-');
         write_u32_pad(out, mon as u32, 2);

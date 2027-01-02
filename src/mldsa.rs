@@ -6,6 +6,7 @@
 //! well-formed signature that does not match returns `EKEYREJECTED`.
 
 use crate::errno::Errno;
+use crate::memneq::crypto_memneq;
 use crate::sha3::{
     SHAKE128_BLOCK_SIZE, ShakeCtx, shake_squeeze, shake_update, shake128_init, shake256,
     shake256_init,
@@ -422,7 +423,7 @@ pub fn mldsa_verify(alg: i32, sig: &[u8], msg: &[u8], pk: &[u8]) -> Result<(), E
     }
 
     shake_squeeze(&mut shake, &mut ctildeprime[..params.ctilde_len]);
-    if ctildeprime[..params.ctilde_len] != ctilde[..] {
+    if crypto_memneq(&ctildeprime[..params.ctilde_len], ctilde, params.ctilde_len) != 0 {
         return Err(Errno::Keyrejected);
     }
     Ok(())

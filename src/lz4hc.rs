@@ -54,18 +54,15 @@ fn pos_of(index: u32) -> usize {
 }
 
 fn insert(hc: &mut Hc, src: &[u8], ip: usize) {
-    let target = INDEX_BASE + ip as u32;
+    let target = INDEX_BASE.saturating_add(ip as u32);
     let mut idx = hc.next_to_update;
     while idx < target {
         let at = pos_of(idx);
-        if at + 4 > src.len() {
+        if src.len().saturating_sub(at) < 4 {
             break;
         }
         let h = hash_ptr(src, at);
-        let mut delta = idx - hc.hash[h];
-        if delta > MAX_DISTANCE {
-            delta = MAX_DISTANCE;
-        }
+        let delta = idx.saturating_sub(hc.hash[h]).min(MAX_DISTANCE);
         hc.chain[(idx as u16) as usize] = delta as u16;
         hc.hash[h] = idx;
         idx += 1;
@@ -118,7 +115,11 @@ fn find_best_match(
                 }
             }
         }
-        match_index -= u32::from(hc.chain[(match_index as u16) as usize]);
+        let step = u32::from(hc.chain[(match_index as u16) as usize]);
+        if step == 0 {
+            break;
+        }
+        match_index = match_index.saturating_sub(step);
     }
     (ml, match_pos)
 }
@@ -175,7 +176,11 @@ fn find_wider_match(
                 }
             }
         }
-        match_index -= u32::from(hc.chain[(match_index as u16) as usize]);
+        let step = u32::from(hc.chain[(match_index as u16) as usize]);
+        if step == 0 {
+            break;
+        }
+        match_index = match_index.saturating_sub(step);
     }
     (best, match_pos, start_pos)
 }
@@ -205,8 +210,14 @@ fn encode_sequence(
     match_len: usize,
     match_pos: usize,
 ) -> bool {
-    let lit_len = *ip - *anchor;
-    if out.limited && out.op + (lit_len >> 8) + lit_len + (2 + 1 + LASTLITERALS) > out.dst.len() {
+    let lit_len = match ip.checked_sub(*anchor) {
+        Some(n) => n,
+        None => return false,
+    };
+    let lit_need = lit_len
+        .checked_add(lit_len >> 8)
+        .and_then(|n| n.checked_add(2 + 1 + LASTLITERALS));
+    if out.limited && lit_need.is_none_or(|need| need > out.dst.len().saturating_sub(out.op)) {
         return false;
     }
     if lit_len >= RUN_MASK {
@@ -233,21 +244,27 @@ fn encode_sequence(
         } else {
             0
         };
-    if out.op + lit_len > out.dst.len() {
+    if lit_len > out.dst.len().saturating_sub(out.op) {
         return false;
     }
     out.dst[out.op..out.op + lit_len].copy_from_slice(&src[*anchor..*anchor + lit_len]);
     out.op += lit_len;
 
-    let offset = (*ip - match_pos) as u16;
-    if out.op + 2 > out.dst.len() {
+    let Some(off) = ip.checked_sub(match_pos) else {
+        return false;
+    };
+    let offset = off as u16;
+    if out.dst.len().saturating_sub(out.op) < 2 {
         return false;
     }
     out.dst[out.op..out.op + 2].copy_from_slice(&offset.to_le_bytes());
     out.op += 2;
 
-    let mut length = match_len - MINMATCH;
-    if out.limited && out.op + (length >> 8) + (1 + LASTLITERALS) > out.dst.len() {
+    let Some(mut length) = match_len.checked_sub(MINMATCH) else {
+        return false;
+    };
+    let ml_need = (length >> 8).saturating_add(1 + LASTLITERALS);
+    if out.limited && ml_need > out.dst.len().saturating_sub(out.op) {
         return false;
     }
     if length >= ML_MASK {
@@ -277,10 +294,15 @@ fn encode_sequence(
 }
 
 fn finish(src: &[u8], out: &mut Out<'_>, anchor: usize) -> usize {
-    let mut last_run = src.len() - anchor;
+    let mut last_run = src.len().saturating_sub(anchor);
     if out.limited {
-        let extra = (last_run + 255 - RUN_MASK) / 255;
-        if out.op + last_run + 1 + extra > out.dst.len() {
+        let extra = if last_run >= RUN_MASK {
+            (last_run + 255 - RUN_MASK) / 255
+        } else {
+            0
+        };
+        let need = last_run.saturating_add(1).saturating_add(extra);
+        if need > out.dst.len().saturating_sub(out.op) {
             return 0;
         }
     }
@@ -301,8 +323,8 @@ fn finish(src: &[u8], out: &mut Out<'_>, anchor: usize) -> usize {
     } else if !out.push((last_run as u8) << 4) {
         return 0;
     }
-    let tail = src.len() - anchor;
-    if out.op + tail > out.dst.len() {
+    let tail = src.len().saturating_sub(anchor);
+    if tail > out.dst.len().saturating_sub(out.op) {
         return 0;
     }
     out.dst[out.op..out.op + tail].copy_from_slice(&src[anchor..]);
@@ -517,5 +539,18 @@ mod tests {
         let mut round = [0u8; 255];
         assert_eq!(lz4_decompress_safe(&compressed[..written], &mut round), 255);
         assert_eq!(&round, PLAIN);
+    }
+
+    #[test]
+    fn lz4hc_handles_short_input_and_undersized_dst() {
+        let mut out = [0u8; 16];
+        let n = lz4_compress_hc(b"hello", &mut out, 9);
+        assert!(n > 0);
+        let mut dec = [0u8; 5];
+        assert_eq!(lz4_decompress_safe(&out[..n], &mut dec), 5);
+        assert_eq!(&dec, b"hello");
+
+        let mut tiny = [0u8; 4];
+        assert_eq!(lz4_compress_hc(PLAIN, &mut tiny, 9), 0);
     }
 }

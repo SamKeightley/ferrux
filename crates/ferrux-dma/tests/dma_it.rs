@@ -112,3 +112,32 @@ fn scatter_gather_coalescing_and_overflow_checks() {
     tiny.push(0x3000, 64).unwrap();
     assert_eq!(tiny.push(0x5000, 64), Err(Errno::Enospc));
 }
+
+#[test]
+fn unmap_with_full_free_list_preserves_mapping_and_invariants() -> Result<(), Errno> {
+    // Pool with MAX_FREE = 1: allocate 3 contiguous blocks [0..64), [64..128), [128..192).
+    let mut pool: DmaPool<4, 1> = DmaPool::new(0x1000, 192)?;
+    let (h1, _m1) = pool.map(64, 64, DmaDir::ToDevice)?;
+    let (h2, _m2) = pool.map(64, 64, DmaDir::ToDevice)?;
+    let (h3, _m3) = pool.map(64, 64, DmaDir::ToDevice)?;
+    assert_eq!(pool.free_range_count(), 0);
+
+    // Unmap h1 -> fills the single free-range slot [0x1000..0x1040).
+    let _ = pool.unmap(h1)?;
+    assert_eq!(pool.free_range_count(), 1);
+
+    // Unmap h3 ([0x1080..0x10C0)) is non-adjacent to [0x1000..0x1040) -> MAX_FREE exceeded!
+    // Must fail with ENOSPC WITHOUT removing h3 or violating space conservation.
+    assert_eq!(pool.unmap(h3), Err(Errno::Enospc));
+    assert!(pool.get(h3).is_some());
+    assert_eq!(pool.active_count(), 2);
+    assert_eq!(pool.verify_invariants(), Ok(()));
+
+    // Unmap h2 (adjacent to h1) coalesces cleanly, then h3 succeeds too!
+    let _ = pool.unmap(h2)?;
+    let _ = pool.unmap(h3)?;
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(pool.free_range_count(), 1);
+    assert_eq!(pool.verify_invariants(), Ok(()));
+    Ok(())
+}

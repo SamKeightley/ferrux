@@ -576,9 +576,11 @@ fn build_tree(state: &mut TreeState, kind: TreeKind, statics: &StaticTrees) {
         state.heap[state.heap_len as usize] = node;
         tree_of_mut(state, kind)[node as usize].freq = 1;
         state.depth[node as usize] = 0;
-        state.opt_len -= 1;
+        state.opt_len = state.opt_len.wrapping_sub(1);
         if let Some(stree) = stree {
-            state.static_len -= u32::from(stree[node as usize].len);
+            state.static_len = state
+                .static_len
+                .wrapping_sub(u32::from(stree[node as usize].len));
         }
     }
     match kind {
@@ -653,9 +655,13 @@ fn gen_bitlen(
                 xbits = extra[n - base as usize];
             }
             let freq = u32::from(tree_of(state, kind)[n].freq);
-            state.opt_len += freq * (bits as u32 + xbits as u32);
+            state.opt_len = state
+                .opt_len
+                .wrapping_add(freq.wrapping_mul(bits as u32 + xbits as u32));
             if let Some(stree) = stree {
-                state.static_len += freq * (u32::from(stree[n].len) + xbits as u32);
+                state.static_len = state
+                    .static_len
+                    .wrapping_add(freq.wrapping_mul(u32::from(stree[n].len) + xbits as u32));
             }
         }
         h += 1;
@@ -686,7 +692,7 @@ fn gen_bitlen(
                 if i32::from(tree_of(state, kind)[m as usize].len) != bits {
                     let old = i32::from(tree_of(state, kind)[m as usize].len);
                     let freq = i32::from(tree_of(state, kind)[m as usize].freq);
-                    state.opt_len = (state.opt_len as i32 + (bits - old) * freq) as u32;
+                    state.opt_len = state.opt_len.wrapping_add(((bits - old) * freq) as u32);
                     tree_of_mut(state, kind)[m as usize].len = bits as u16;
                 }
                 n -= 1;

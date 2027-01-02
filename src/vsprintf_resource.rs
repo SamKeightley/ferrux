@@ -47,8 +47,8 @@ pub(super) fn write_range(
     let mut text = [0u8; 64];
     let mut at = push(&mut text, 0, b"[range ");
     at = push_hex_range(&mut text, at, start, end, 16);
-    text[at] = b']';
-    write_str(out, &text[..at + 1], spec);
+    at = push_byte(&mut text, at, b']');
+    write_str(out, &text[..at], spec);
     Ok(())
 }
 
@@ -83,9 +83,7 @@ fn next_u64(args: &[PrintfArg<'_>], arg: &mut usize) -> Result<u64, u8> {
 }
 
 fn format_resource(start: u64, end: u64, flags: u64, mut decode: bool, out: &mut [u8]) -> usize {
-    let mut at = 0usize;
-    out[at] = b'[';
-    at += 1;
+    let mut at = push_byte(out, 0, b'[');
     let kind = if flags & IORESOURCE_IO != 0 {
         at = push(out, at, b"io  ");
         HexKind::Io
@@ -129,8 +127,7 @@ fn format_resource(start: u64, end: u64, flags: u64, mut decode: bool, out: &mut
         at = push(out, at, b" flags ");
         at = push_hex_unpadded(out, at, flags);
     }
-    out[at] = b']';
-    at + 1
+    push_byte(out, at, b']')
 }
 
 #[derive(Clone, Copy)]
@@ -180,17 +177,22 @@ fn push_hex_unpadded(out: &mut [u8], mut at: usize, value: u64) -> usize {
         let nibble = ((value >> (shift * 4)) & 0xf) as u8;
         if nibble != 0 || started || shift == 0 {
             started = true;
-            out[at] = hex_nibble(nibble);
-            at += 1;
+            at = push_byte(out, at, hex_nibble(nibble));
         }
     }
     at
 }
 
-fn push_hex_digits(out: &mut [u8], mut at: usize, value: u64, digits: usize) -> usize {
+fn push_hex_digits(out: &mut [u8], mut at: usize, value: u64, min_digits: usize) -> usize {
+    let needed = if value == 0 {
+        1
+    } else {
+        (64 - value.leading_zeros() as usize).div_ceil(4)
+    };
+    let digits = needed.max(min_digits);
     for i in (0..digits).rev() {
-        out[at] = hex_nibble(((value >> (i * 4)) & 0xf) as u8);
-        at += 1;
+        let byte = hex_nibble(((value >> (i * 4)) & 0xf) as u8);
+        at = push_byte(out, at, byte);
     }
     at
 }
@@ -208,16 +210,23 @@ fn push_dec(out: &mut [u8], mut at: usize, mut value: u64) -> usize {
     }
     while n > 0 {
         n -= 1;
-        out[at] = digits[n];
-        at += 1;
+        at = push_byte(out, at, digits[n]);
     }
     at
 }
 
+fn push_byte(out: &mut [u8], at: usize, byte: u8) -> usize {
+    if at < out.len() {
+        out[at] = byte;
+        at + 1
+    } else {
+        at
+    }
+}
+
 fn push(out: &mut [u8], mut at: usize, text: &[u8]) -> usize {
     for byte in text {
-        out[at] = *byte;
-        at += 1;
+        at = push_byte(out, at, *byte);
     }
     at
 }

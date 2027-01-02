@@ -4,6 +4,10 @@
 //! Blocks are 64 bytes. Keys are 32 bytes. The IV is a 32-bit counter followed
 //! by a 96-bit nonce. Linux allows 20 or 12 rounds.
 
+use core::fmt;
+
+use crate::memneq::{memzero_explicit, memzero_explicit_u32};
+
 /// Linux `CHACHA_IV_SIZE`.
 pub const CHACHA_IV_SIZE: usize = 16;
 /// Linux `CHACHA_KEY_SIZE`.
@@ -29,16 +33,30 @@ const CHACHA_CONSTANT_2_BY: u32 = 0x7962_2d32;
 const CHACHA_CONSTANT_TE_K: u32 = 0x6b20_6574;
 
 /// Linux `chacha_state`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct ChaChaState {
     /// Linux `chacha_state.x`.
     pub x: [u32; CHACHA_STATE_WORDS],
 }
 
+impl fmt::Debug for ChaChaState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChaChaState")
+            .field("x", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for ChaChaState {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl ChaChaState {
     /// Linux `chacha_zeroize_state`.
     pub fn zeroize(&mut self) {
-        self.x = [0; CHACHA_STATE_WORDS];
+        memzero_explicit_u32(&mut self.x);
     }
 }
 
@@ -168,6 +186,7 @@ pub fn chacha_init_bytes(
         *word = le32_at(key, i * 4);
     }
     chacha_init(state, &words, iv);
+    memzero_explicit_u32(&mut words);
 }
 
 /// Linux `chacha_block_generic`.
@@ -176,7 +195,7 @@ pub fn chacha_block_generic(
     out: &mut [u8; CHACHA_BLOCK_SIZE],
     nrounds: u32,
 ) {
-    let mut permuted = *state;
+    let mut permuted = state.clone();
     chacha_permute(&mut permuted, nrounds);
     for i in 0..CHACHA_STATE_WORDS {
         put_le32(out, i * 4, permuted.x[i].wrapping_add(state.x[i]));
@@ -196,7 +215,7 @@ pub fn hchacha_block_generic(
     out: &mut [u32; HCHACHA_OUT_WORDS],
     nrounds: u32,
 ) {
-    let mut permuted = *state;
+    let mut permuted = state.clone();
     chacha_permute(&mut permuted, nrounds);
     out[..4].copy_from_slice(&permuted.x[..4]);
     out[4..].copy_from_slice(&permuted.x[12..]);
@@ -225,7 +244,7 @@ pub fn xchacha_init(
     state.x[13] = 0;
     state.x[14] = le32_at(nonce, 16);
     state.x[15] = le32_at(nonce, 20);
-    subkey.fill(0);
+    memzero_explicit_u32(&mut subkey);
 }
 
 fn xor_keystream(dst: &mut [u8], src: &[u8], stream: &[u8]) {
@@ -234,11 +253,11 @@ fn xor_keystream(dst: &mut [u8], src: &[u8], stream: &[u8]) {
     }
 }
 
-/// Linux `chacha_crypt`. `dst` and `src` must have the same length.
+/// Linux `chacha_crypt`. Processes `dst.len().min(src.len())` bytes.
 pub fn chacha_crypt(state: &mut ChaChaState, dst: &mut [u8], src: &[u8], nrounds: u32) {
     let mut stream = [0u8; CHACHA_BLOCK_SIZE];
     let mut offset = 0;
-    let mut bytes = dst.len();
+    let mut bytes = dst.len().min(src.len());
     while bytes >= CHACHA_BLOCK_SIZE {
         chacha_block_generic(state, &mut stream, nrounds);
         xor_keystream(
@@ -251,9 +270,13 @@ pub fn chacha_crypt(state: &mut ChaChaState, dst: &mut [u8], src: &[u8], nrounds
     }
     if bytes != 0 {
         chacha_block_generic(state, &mut stream, nrounds);
-        xor_keystream(&mut dst[offset..], &src[offset..], &stream[..bytes]);
+        xor_keystream(
+            &mut dst[offset..offset + bytes],
+            &src[offset..offset + bytes],
+            &stream[..bytes],
+        );
     }
-    stream.fill(0);
+    memzero_explicit(&mut stream);
 }
 
 /// In-place Linux `chacha_crypt`.
@@ -275,7 +298,7 @@ pub fn chacha_crypt_in_place(state: &mut ChaChaState, buf: &mut [u8], nrounds: u
             buf[offset + i] ^= stream[i];
         }
     }
-    stream.fill(0);
+    memzero_explicit(&mut stream);
 }
 
 /// Linux `chacha20_crypt`.

@@ -958,12 +958,17 @@ impl<const MAX_FILTERS: usize, const MAX_INSNS: usize> SeccompState<MAX_FILTERS,
     }
 
     /// Evaluates all installed filters against `data`, returning the highest-severity action.
+    ///
+    /// Matches Linux `kernel/seccomp.c`: traverses newest to oldest so the newest
+    /// filter wins on equal severity.
     pub fn eval(&self, data: &SeccompData) -> Result<SeccompAction, Errno> {
         if self.count > MAX_FILTERS {
             return Err(Errno::Einval);
         }
         let mut combined = SeccompAction::Allow;
-        for idx in 0..self.count {
+        let mut idx = self.count;
+        while idx > 0 {
+            idx = idx.saturating_sub(1);
             let filter = self.filters.get(idx).ok_or(Errno::Einval)?;
             let action = filter.eval(data)?;
             combined = combined.combine(action);

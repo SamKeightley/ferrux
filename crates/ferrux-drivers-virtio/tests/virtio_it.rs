@@ -304,3 +304,71 @@ fn virtio_console_ring_wraparound_and_invariants() -> Result<(), Errno> {
     con.verify_invariants()?;
     Ok(())
 }
+
+#[test]
+fn virtqueue_rolls_back_in_flight_on_ebusy_and_validates_indirect_len() -> Result<(), Errno> {
+    let dma = DmaWindow {
+        base: DmaAddr(0x10_0000),
+        len: 0x4000,
+    };
+    let mut vq = Virtqueue::<4>::new()?;
+
+    // Indirect descriptor table length must be a positive multiple of 16 bytes.
+    let bad_indirect = VringDesc {
+        addr: DmaAddr(0x10_0000),
+        len: 20,
+        flags: VIRTIO_DESC_F_INDIRECT,
+        next: 0,
+    };
+    assert_eq!(vq.set_desc(0, bad_indirect, Some(dma)), Err(Errno::Einval));
+    let good_indirect = VringDesc {
+        addr: DmaAddr(0x10_0000),
+        len: 32,
+        flags: VIRTIO_DESC_F_INDIRECT,
+        next: 0,
+    };
+    assert_eq!(vq.set_desc(0, good_indirect, Some(dma)), Ok(()));
+
+    // Roll back set_chain_in_flight cleanly when a later descriptor in the chain is already in-flight.
+    vq.reset();
+    vq.set_desc(
+        1,
+        VringDesc {
+            addr: DmaAddr(0x10_0100),
+            len: 64,
+            flags: VIRTIO_DESC_F_WRITE,
+            next: 0,
+        },
+        Some(dma),
+    )?;
+    // Publish descriptor 1 alone so slot 1 is in-flight.
+    assert_eq!(vq.push_avail(1, Some(dma))?, 0);
+    assert_eq!(vq.in_flight_count(), 1);
+
+    // Program descriptor 0 -> 1 and attempt to publish head 0: must fail EBUSY and leave slot 0 NOT in-flight.
+    vq.set_desc(
+        0,
+        VringDesc {
+            addr: DmaAddr(0x10_0000),
+            len: 64,
+            flags: VIRTIO_DESC_F_NEXT,
+            next: 1,
+        },
+        Some(dma),
+    )?;
+    assert_eq!(vq.push_avail(0, Some(dma)), Err(Errno::Ebusy));
+    assert_eq!(vq.in_flight_count(), 1);
+    // Slot 0 must remain modifiable (not leaked as in-flight).
+    vq.set_desc(
+        0,
+        VringDesc {
+            addr: DmaAddr(0x10_0200),
+            len: 64,
+            flags: 0,
+            next: 0,
+        },
+        Some(dma),
+    )?;
+    vq.verify_invariants()?;
+    Ok(())
+}

@@ -207,7 +207,10 @@ fn fcntl_decode_accepts_supported_cmds_and_rejects_unknown() {
         FcntlCmd::decode(F_SETFL, OpenFlags::O_APPEND),
         Ok(FcntlCmd::SetFl(OpenFlags::O_APPEND))
     );
-    assert_eq!(FcntlCmd::decode(1, 0), Err(Errno::Einval));
+    assert_eq!(FcntlCmd::decode(1, 0), Ok(FcntlCmd::GetFd));
+    assert_eq!(FcntlCmd::decode(2, 1), Ok(FcntlCmd::SetFd(1)));
+    assert_eq!(FcntlCmd::decode(1030, 5), Ok(FcntlCmd::DupFdCloexec(Fd(5))));
+    assert_eq!(FcntlCmd::decode(5, 0), Err(Errno::Einval));
     assert_eq!(FcntlCmd::decode(999, 0), Err(Errno::Einval));
 }
 
@@ -649,7 +652,7 @@ fn refcount_conservation_recovers_open_file_and_fd_table_capacity() -> Result<()
         let d2 = Fd(vfs.sys_fcntl(table, d1, FcntlCmd::DupFd(Fd(10)))?);
         assert_eq!(vfs.sys_dup3(table, d2, Fd(1), 0), Ok(Fd(1)));
         assert_eq!(vfs.verify_invariants(), Ok(()));
-        assert_eq!(vfs.destroy_fd_table(table), Ok(()));
+        assert!(vfs.destroy_fd_table(table)?.is_empty());
         assert_eq!(vfs.verify_invariants(), Ok(()));
     }
 
@@ -675,7 +678,7 @@ fn refcount_conservation_recovers_open_file_and_fd_table_capacity() -> Result<()
     assert_eq!(vfs.verify_invariants(), Ok(()));
 
     for t in tables {
-        assert_eq!(vfs.destroy_fd_table(t), Ok(()));
+        assert!(vfs.destroy_fd_table(t)?.is_empty());
     }
     assert_eq!(vfs.verify_invariants(), Ok(()));
     Ok(())

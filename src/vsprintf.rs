@@ -61,6 +61,8 @@ pub enum PrintfArg<'a> {
 }
 
 const PTR_WIDTH: i32 = 16;
+const FIELD_WIDTH_MAX: i32 = (1 << 23) - 1;
+const PRECISION_MAX: i32 = (1 << 15) - 1;
 const MAX_ERRNO: u64 = 4095;
 const DEFAULT_PTR_KEY: SiphashKey = SiphashKey::new(0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908);
 
@@ -130,11 +132,12 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
             i += 1;
         }
         if i < fmt.len() && fmt[i] == b'*' {
-            let width = next_int(args, &mut arg)? as i32;
-            spec.width = width;
-            if spec.width < 0 {
-                spec.width = -spec.width;
+            let width = (next_int(args, &mut arg)? as i32).clamp(-FIELD_WIDTH_MAX, FIELD_WIDTH_MAX);
+            if width < 0 {
+                spec.width = -width;
                 spec.flags |= LEFT;
+            } else {
+                spec.width = width;
             }
             i += 1;
         } else if i < fmt.len() && fmt[i].is_ascii_digit() {
@@ -143,14 +146,15 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                 spec.width = spec
                     .width
                     .saturating_mul(10)
-                    .saturating_add(i32::from(fmt[i] - b'0'));
+                    .saturating_add(i32::from(fmt[i] - b'0'))
+                    .min(FIELD_WIDTH_MAX);
                 i += 1;
             }
         }
         if i < fmt.len() && fmt[i] == b'.' {
             i += 1;
             if i < fmt.len() && fmt[i] == b'*' {
-                spec.precision = (next_int(args, &mut arg)? as i32).max(0);
+                spec.precision = (next_int(args, &mut arg)? as i32).clamp(0, PRECISION_MAX);
                 i += 1;
             } else if i < fmt.len() && fmt[i].is_ascii_digit() {
                 spec.precision = 0;
@@ -158,7 +162,8 @@ pub fn vsnprintf(buf: &mut [u8], fmt: &[u8], args: &[PrintfArg<'_>]) -> Result<u
                     spec.precision = spec
                         .precision
                         .saturating_mul(10)
-                        .saturating_add(i32::from(fmt[i] - b'0'));
+                        .saturating_add(i32::from(fmt[i] - b'0'))
+                        .min(PRECISION_MAX);
                     i += 1;
                 }
             }
@@ -448,7 +453,7 @@ pub(crate) struct Writer<'a> {
 
 impl Writer<'_> {
     pub(crate) fn push(&mut self, byte: u8) {
-        if !self.buf.is_empty() && self.written + 1 < self.buf.len() {
+        if !self.buf.is_empty() && self.written.saturating_add(1) < self.buf.len() {
             self.buf[self.written] = byte;
         }
         self.written = self.written.saturating_add(1);
@@ -1269,6 +1274,8 @@ fn write_escaped(
     flags: u32,
 ) -> Result<(), u8> {
     if spec.width == 0 {
+        let _ = args.get(*arg);
+        *arg += 1;
         return Ok(());
     }
     match args.get(*arg) {
@@ -1408,22 +1415,22 @@ fn write_number(out: &mut Writer<'_>, mut num: u64, spec: Spec) {
         if signed < 0 {
             sign = b'-';
             num = signed.unsigned_abs();
-            width -= 1;
+            width = width.saturating_sub(1);
         } else if flags & PLUS != 0 {
             sign = b'+';
-            width -= 1;
+            width = width.saturating_sub(1);
         } else if flags & SPACE != 0 {
             sign = b' ';
-            width -= 1;
+            width = width.saturating_sub(1);
         }
     }
     let need_prefix = flags & SPECIAL != 0 && spec.base != 10;
     let is_zero = num == 0;
     if need_prefix {
         if spec.base == 16 {
-            width -= 2;
+            width = width.saturating_sub(2);
         } else if !is_zero {
-            width -= 1;
+            width = width.saturating_sub(1);
         }
     }
     let mut digits = [0u8; 32];
@@ -1449,7 +1456,7 @@ fn write_number(out: &mut Writer<'_>, mut num: u64, spec: Spec) {
     if count as i32 > precision {
         precision = count as i32;
     }
-    width -= precision;
+    width = width.saturating_sub(precision);
     if flags & (ZEROPAD | LEFT) == 0 {
         while width > 0 {
             out.push(b' ');

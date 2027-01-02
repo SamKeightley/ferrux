@@ -224,28 +224,24 @@ impl SpiDeviceKind {
                 let mut addr: usize = 0;
                 for (i, &host_byte) in tx.iter().enumerate() {
                     let wire = bit_order.transform_byte(host_byte);
-                    let decoded = bit_order.transform_byte(wire);
-                    if i == 0 {
-                        is_write = (decoded & SPI_REG_WRITE_BIT) != 0;
-                        addr = usize::from(decoded & !SPI_REG_WRITE_BIT);
-                        if let Some(dst) = rx.get_mut(i) {
-                            *dst = 0;
-                        }
+                    let resp = if i == 0 {
+                        is_write = (wire & SPI_REG_WRITE_BIT) != 0;
+                        addr = usize::from(wire & !SPI_REG_WRITE_BIT);
+                        0
                     } else if is_write {
                         let prev = regs.get(addr).copied().unwrap_or(0xff);
                         if let Some(reg) = regs.get_mut(addr) {
-                            *reg = decoded;
-                        }
-                        if let Some(dst) = rx.get_mut(i) {
-                            *dst = prev;
+                            *reg = wire;
                         }
                         addr = addr.saturating_add(1);
+                        prev
                     } else {
                         let val = regs.get(addr).copied().unwrap_or(0xff);
-                        if let Some(dst) = rx.get_mut(i) {
-                            *dst = val;
-                        }
                         addr = addr.saturating_add(1);
+                        val
+                    };
+                    if let Some(dst) = rx.get_mut(i) {
+                        *dst = bit_order.transform_byte(resp);
                     }
                 }
             }
@@ -378,9 +374,10 @@ impl SpiController {
 
     /// Executes a full-duplex SPI transfer on chip-select line `cs`.
     ///
-    /// When `xfer.cs_change` is `true`, CS is deasserted after the transfer;
-    /// when `false`, CS remains asserted for subsequent transfers until
-    /// [`Self::deassert_cs`] or another CS line is selected.
+    /// Matches Linux `spi_transfer.cs_change` semantics for single transfers:
+    /// when `xfer.cs_change` is `false` (default), CS is deasserted after the
+    /// transfer completes; when `true`, CS remains asserted for subsequent
+    /// transfers until [`Self::deassert_cs`] or another CS line is selected.
     pub fn transfer(&mut self, cs: u8, xfer: &mut SpiTransfer) -> Result<(), Errno> {
         let idx = Self::cs_index(cs)?;
         if self.devices.get(idx).and_then(Option::as_ref).is_none() {
@@ -413,7 +410,7 @@ impl SpiController {
             .bytes_transferred
             .saturating_add(u64::try_from(len).unwrap_or(0));
 
-        if xfer.cs_change {
+        if !xfer.cs_change {
             self.deassert_cs();
         }
         Ok(())

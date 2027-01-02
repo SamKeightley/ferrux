@@ -56,11 +56,11 @@ fn validate_for_dispatch_checks_flags_pad_fd_and_buffer() {
 
 #[test]
 fn submit_validated_batch_is_atomic_and_preserves_invariants() -> Result<(), Errno> {
-    let mut ring: IoUring<3, 3> = IoUring::new();
+    let mut ring: IoUring<4, 4> = IoUring::try_new()?;
     assert!(ring.sq_is_empty());
     assert!(ring.cq_is_empty());
-    assert_eq!(ring.sq_capacity(), 3);
-    assert_eq!(ring.cq_capacity(), 3);
+    assert_eq!(ring.sq_capacity(), 4);
+    assert_eq!(ring.cq_capacity(), 4);
     ring.verify_invariants()?;
 
     let good = IoUringSqe::new(IoUringOpcode::Nop, 10);

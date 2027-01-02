@@ -317,3 +317,102 @@ fn capacity_limits_and_deterministic_hash_state() {
     assert_eq!(h1, h2);
     assert_ne!(h1, 0);
 }
+
+#[test]
+fn request_key_does_not_bypass_possession_for_other_users() {
+    let mut tbl: KeyringTable<8> = KeyringTable::new();
+    // Grant search ONLY to possessor + owner (NOT group/other).
+    let kr_perm = KeyPerm::from_raw(KEY_POS_ALL | KEY_USR_ALL).unwrap();
+    let secret_perm = KeyPerm::from_raw(KEY_POS_SEARCH | KEY_USR_SEARCH | KEY_USR_READ).unwrap();
+
+    let kr = tbl
+        .add_key(KeyType::Keyring, "priv", &[], None, kr_perm, owner(), None)
+        .unwrap();
+    let secret = tbl
+        .add_key(
+            KeyType::User,
+            "token",
+            b"supersecret",
+            Some(kr),
+            secret_perm,
+            owner(),
+            None,
+        )
+        .unwrap();
+
+    // Non-possessing other_user MUST be denied EACCES despite KEY_POS_SEARCH being set.
+    assert_eq!(
+        tbl.request_key(KeyType::User, "token", kr, other_user()),
+        Err(KeyError::Eacces)
+    );
+    // Explicit possession allows search via KEY_POS_SEARCH.
+    assert_eq!(
+        tbl.request_key_with_possession(KeyType::User, "token", kr, other_user(), true),
+        Ok(secret)
+    );
+    // Owner can still search without possession via KEY_USR_SEARCH.
+    assert_eq!(
+        tbl.request_key(KeyType::User, "token", kr, owner()),
+        Ok(secret)
+    );
+}
+
+#[test]
+fn multihop_keyring_cycle_detection_and_revoke_zeroization() {
+    let mut tbl: KeyringTable<16> = KeyringTable::new();
+    let perm = KeyPerm::from_raw(KEY_POS_ALL | KEY_USR_ALL).unwrap();
+
+    let a = tbl
+        .add_key(KeyType::Keyring, "a", &[], None, perm, owner(), None)
+        .unwrap();
+    let b = tbl
+        .add_key(KeyType::Keyring, "b", &[], None, perm, owner(), None)
+        .unwrap();
+    let c = tbl
+        .add_key(KeyType::Keyring, "c", &[], None, perm, owner(), None)
+        .unwrap();
+
+    // Self-link rejected with EDEADLK.
+    assert_eq!(tbl.link(a, a, owner(), false), Err(KeyError::Edeadlk));
+    assert_eq!(KeyError::Edeadlk.to_kernel_ret(), -35);
+
+    // Chain a -> b -> c is valid.
+    assert_eq!(tbl.link(b, a, owner(), false), Ok(()));
+    assert_eq!(tbl.link(c, b, owner(), false), Ok(()));
+
+    // Direct 2-hop cycle b -> a rejected.
+    assert_eq!(tbl.link(a, b, owner(), false), Err(KeyError::Edeadlk));
+    // Multi-hop 3-hop cycle c -> a rejected!
+    assert_eq!(tbl.link(a, c, owner(), false), Err(KeyError::Edeadlk));
+
+    // Revoking a key zeroizes its payload (reflected in deterministic state hash equality
+    // between two keys that previously held different secrets).
+    let mut t1: KeyringTable<4> = KeyringTable::new();
+    let mut t2: KeyringTable<4> = KeyringTable::new();
+    let k1 = t1
+        .add_key(
+            KeyType::User,
+            "s",
+            b"secret-alpha",
+            None,
+            perm,
+            owner(),
+            None,
+        )
+        .unwrap();
+    let k2 = t2
+        .add_key(
+            KeyType::User,
+            "s",
+            b"secret-omega-99",
+            None,
+            perm,
+            owner(),
+            None,
+        )
+        .unwrap();
+    assert_ne!(t1.hash_state(), t2.hash_state());
+    t1.revoke(k1, owner(), false).unwrap();
+    t2.revoke(k2, owner(), false).unwrap();
+    assert_eq!(t1.hash_state(), t2.hash_state());
+}

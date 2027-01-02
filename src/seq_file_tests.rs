@@ -631,3 +631,46 @@ fn seq_hlist_percpu_walks_across_cpus() {
     );
     assert_eq!(cpu, 3);
 }
+
+#[test]
+fn seq_file_rejects_negative_ppos_and_guards_read_write_and_hex_edges() {
+    let mut buf = [0u8; 8];
+    let mut seq = SeqFile::new(&mut buf);
+    let mut ops = RecordShow {
+        records: [b"a\n", b"b\n", b"c\n"],
+    };
+    let mut out = [0u8; 8];
+    let mut neg = -5i64;
+    assert_eq!(
+        seq.read_with(&mut out, &mut neg, &mut ops).unwrap_err(),
+        Errno::Inval
+    );
+    assert_eq!(seq.read(&mut out, &mut neg).unwrap_err(), Errno::Inval);
+
+    // Partial read followed by write must never cause OOB slice on subsequent read.
+    let mut buf2 = [0u8; 8];
+    let mut seq2 = SeqFile::new(&mut buf2);
+    seq2.puts(b"hello");
+    let mut pos = 0i64;
+    let mut chunk = [0u8; 3];
+    assert_eq!(seq2.read(&mut chunk, &mut pos).unwrap(), 3);
+    assert_eq!(&chunk, b"hel");
+    assert_eq!(seq2.write(b"12345"), 0);
+    let mut rest = [0u8; 8];
+    let n = seq2.read(&mut rest, &mut pos).unwrap();
+    assert!(n <= 5);
+
+    // put_hex_ll edge cases: width = u32::MAX, empty buffer, exact fit, width > 16.
+    let mut hex_buf = [0u8; 24];
+    let mut seq3 = SeqFile::new(&mut hex_buf);
+    seq3.put_hex_ll(b"", 0x2a, 20);
+    assert_eq!(seq3.written(), b"0000000000000000002a");
+    assert!(!seq3.has_overflowed());
+    seq3.put_hex_ll(b" ", 0x1, u32::MAX);
+    assert!(seq3.has_overflowed());
+
+    let mut zero_buf = [0u8; 0];
+    let mut seq0 = SeqFile::new(&mut zero_buf);
+    seq0.put_hex_ll(b",", 0, 0);
+    assert!(seq0.has_overflowed());
+}

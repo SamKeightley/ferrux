@@ -5,18 +5,21 @@
 //! chaining used by AES-CCM and is not a secure MAC for variable-length
 //! messages. Digests are 16 bytes.
 
+use core::fmt;
+
 use crate::aes::{AES_BLOCK_SIZE, AesEnckey, aes_encrypt, aes_prepareenckey};
 use crate::errno::Errno;
+use crate::memneq::memzero_explicit;
 
 /// Linux `aes_cmac_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesCmacKey {
     aes: AesEnckey,
     k_final: [[u8; AES_BLOCK_SIZE]; 2],
 }
 
 /// Linux `aes_cmac_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesCmacCtx {
     key: AesCmacKey,
     partial_len: usize,
@@ -24,11 +27,58 @@ pub struct AesCmacCtx {
 }
 
 /// Linux `aes_cbcmac_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesCbcmacCtx {
     key: AesEnckey,
     partial_len: usize,
     h: [u8; AES_BLOCK_SIZE],
+}
+
+impl fmt::Debug for AesCmacKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesCmacKey")
+            .field("aes", &"[REDACTED]")
+            .field("k_final", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for AesCmacCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesCmacCtx")
+            .field("key", &"[REDACTED]")
+            .field("partial_len", &self.partial_len)
+            .field("h", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for AesCbcmacCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesCbcmacCtx")
+            .field("key", &"[REDACTED]")
+            .field("partial_len", &self.partial_len)
+            .field("h", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for AesCmacKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for AesCmacCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for AesCbcmacCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl AesCmacKey {
@@ -43,7 +93,25 @@ impl AesCmacKey {
 
     /// Linux `aes_cmac_zeroize_key`.
     pub fn zeroize(&mut self) {
-        *self = Self::new();
+        self.aes.zeroize();
+        memzero_explicit(&mut self.k_final[0]);
+        memzero_explicit(&mut self.k_final[1]);
+    }
+}
+
+impl AesCmacCtx {
+    fn zeroize(&mut self) {
+        self.key.zeroize();
+        self.partial_len = 0;
+        memzero_explicit(&mut self.h);
+    }
+}
+
+impl AesCbcmacCtx {
+    fn zeroize(&mut self) {
+        self.key.zeroize();
+        self.partial_len = 0;
+        memzero_explicit(&mut self.h);
     }
 }
 
@@ -109,7 +177,7 @@ pub fn aes_cmac_preparekey(key: &mut AesCmacKey, in_key: &[u8]) -> Result<(), Er
     let mut hi = be64_at(&key.k_final[0], 0);
     let mut lo = be64_at(&key.k_final[0], 8);
     for slot in &mut key.k_final {
-        let mask = if (hi as i64) < 0 { 0x87 } else { 0 };
+        let mask = (((hi as i64) >> 63) as u64) & 0x87;
         hi = (hi << 1) ^ (lo >> 63);
         lo = (lo << 1) ^ mask;
         slot[..8].copy_from_slice(&hi.to_be_bytes());
@@ -131,7 +199,7 @@ pub fn aes_xcbcmac_preparekey(key: &mut AesCmacKey, in_key: &[u8; AES_BLOCK_SIZE
     aes_encrypt(&key.aes, &mut key.k_final[0], &constants[1]);
     aes_encrypt(&key.aes, &mut key.k_final[1], &constants[2]);
     let _ = aes_prepareenckey(&mut key.aes, &new_aes_key);
-    new_aes_key.fill(0);
+    memzero_explicit(&mut new_aes_key);
 }
 
 /// Linux `aes_cmac_init`.
@@ -188,7 +256,7 @@ pub fn aes_cmac_final(ctx: &mut AesCmacCtx, out: &mut [u8; AES_BLOCK_SIZE]) {
         xor_into(&mut ctx.h, &ctx.key.k_final[1]);
     }
     aes_encrypt(&ctx.key.aes, out, &ctx.h);
-    *ctx = aes_cmac_init(&AesCmacKey::new());
+    ctx.zeroize();
 }
 
 /// Linux `aes_cmac`.
@@ -246,7 +314,7 @@ pub fn aes_cbcmac_final(ctx: &mut AesCbcmacCtx, out: &mut [u8; AES_BLOCK_SIZE]) 
     } else {
         out.copy_from_slice(&ctx.h);
     }
-    *ctx = aes_cbcmac_init(&AesEnckey::new());
+    ctx.zeroize();
 }
 
 #[cfg(test)]

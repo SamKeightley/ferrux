@@ -206,6 +206,7 @@ pub struct PowerManager<const MAX_LOG: usize = 64> {
     transition_count: u64,
     next_seq: u64,
     log: [Option<HookRecord>; MAX_LOG],
+    log_head: usize,
     log_len: usize,
 }
 
@@ -226,6 +227,7 @@ impl<const MAX_LOG: usize> PowerManager<MAX_LOG> {
             transition_count: 0,
             next_seq: 1,
             log: [const { None }; MAX_LOG],
+            log_head: 0,
             log_len: 0,
         }
     }
@@ -260,24 +262,48 @@ impl<const MAX_LOG: usize> PowerManager<MAX_LOG> {
         self.log_len
     }
 
-    /// Fetches the hook record at `index`, if present.
+    /// Fetches the chronological hook record at `index` (`0` = oldest retained), if present.
     #[must_use]
     pub fn log_entry(&self, index: usize) -> Option<HookRecord> {
-        self.log.get(index).and_then(|entry| *entry)
+        if index >= self.log_len || MAX_LOG == 0 {
+            return None;
+        }
+        let slot_idx = self.log_head.checked_add(index)?.checked_rem(MAX_LOG)?;
+        self.log.get(slot_idx).and_then(|entry| *entry)
     }
 
-    fn record_hook(&mut self, kind: HookKind, tick: LogicalTick, code: u32) -> Result<(), Errno> {
-        let slot = self.log.get_mut(self.log_len).ok_or(Errno::Enomem)?;
+    /// Appends a hook record into the bounded ring buffer, overwriting the oldest entry
+    /// when full so power transitions (suspend/resume/reboot) can never be bricked.
+    fn record_hook(&mut self, kind: HookKind, tick: LogicalTick, code: u32) {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        *slot = Some(HookRecord {
+        if MAX_LOG == 0 {
+            return;
+        }
+        let record = HookRecord {
             seq,
             kind,
             tick,
             code,
-        });
-        self.log_len = self.log_len.saturating_add(1);
-        Ok(())
+        };
+        if self.log_len < MAX_LOG {
+            if let Some(write_idx) = self
+                .log_head
+                .checked_add(self.log_len)
+                .and_then(|v| v.checked_rem(MAX_LOG))
+                && let Some(slot) = self.log.get_mut(write_idx)
+            {
+                *slot = Some(record);
+                self.log_len = self.log_len.saturating_add(1);
+            }
+        } else if let Some(slot) = self.log.get_mut(self.log_head) {
+            *slot = Some(record);
+            self.log_head = self
+                .log_head
+                .saturating_add(1)
+                .checked_rem(MAX_LOG)
+                .unwrap_or(0);
+        }
     }
 
     /// Executes a `reboot(2)` syscall transition.
@@ -302,12 +328,12 @@ impl<const MAX_LOG: usize> PowerManager<MAX_LOG> {
         match cmd {
             RebootCmd::CadOn => {
                 self.cad_enabled = true;
-                self.record_hook(HookKind::CadToggle, tick, 1)?;
+                self.record_hook(HookKind::CadToggle, tick, 1);
                 Ok(self.state)
             }
             RebootCmd::CadOff => {
                 self.cad_enabled = false;
-                self.record_hook(HookKind::CadToggle, tick, 0)?;
+                self.record_hook(HookKind::CadToggle, tick, 0);
                 Ok(self.state)
             }
             RebootCmd::Suspend => self.suspend(privileged, SuspendState::Mem, tick),
@@ -324,8 +350,8 @@ impl<const MAX_LOG: usize> PowerManager<MAX_LOG> {
                         return Err(Errno::Einval);
                     }
                 };
-                self.record_hook(HookKind::SyncFilesystems, tick, cmd.code())?;
-                self.record_hook(HookKind::PowerTransition, tick, cmd.code())?;
+                self.record_hook(HookKind::SyncFilesystems, tick, cmd.code());
+                self.record_hook(HookKind::PowerTransition, tick, cmd.code());
                 self.state = next;
                 self.transition_count = self.transition_count.saturating_add(1);
                 Ok(self.state)
@@ -348,10 +374,10 @@ impl<const MAX_LOG: usize> PowerManager<MAX_LOG> {
             return Err(Errno::Ebusy);
         }
         let code = target.tag();
-        self.record_hook(HookKind::SyncFilesystems, tick, code)?;
-        self.record_hook(HookKind::FreezeUserspace, tick, code)?;
-        self.record_hook(HookKind::SuspendDevices, tick, code)?;
-        self.record_hook(HookKind::PowerTransition, tick, code)?;
+        self.record_hook(HookKind::SyncFilesystems, tick, code);
+        self.record_hook(HookKind::FreezeUserspace, tick, code);
+        self.record_hook(HookKind::SuspendDevices, tick, code);
+        self.record_hook(HookKind::PowerTransition, tick, code);
         self.state = SystemPowerState::Suspended(target);
         self.transition_count = self.transition_count.saturating_add(1);
         Ok(self.state)
@@ -374,9 +400,9 @@ impl<const MAX_LOG: usize> PowerManager<MAX_LOG> {
             WakeSource::Timer => 5,
             WakeSource::Other(id) => id,
         };
-        self.record_hook(HookKind::ResumeDevices, tick, wake_code)?;
-        self.record_hook(HookKind::ThawUserspace, tick, wake_code)?;
-        self.record_hook(HookKind::PowerTransition, tick, wake_code)?;
+        self.record_hook(HookKind::ResumeDevices, tick, wake_code);
+        self.record_hook(HookKind::ThawUserspace, tick, wake_code);
+        self.record_hook(HookKind::PowerTransition, tick, wake_code);
         self.last_wake = Some(wake);
         self.state = SystemPowerState::Running;
         self.transition_count = self.transition_count.saturating_add(1);
@@ -400,8 +426,10 @@ impl<const MAX_LOG: usize> PowerManager<MAX_LOG> {
         h.write_u64(self.transition_count);
         h.write_u64(self.next_seq);
         h.write_u64(u64::try_from(self.log_len).unwrap_or(u64::MAX));
-        for entry in self.log.iter().flatten() {
-            entry.write_hash(&mut h);
+        for idx in 0..self.log_len {
+            if let Some(entry) = self.log_entry(idx) {
+                entry.write_hash(&mut h);
+            }
         }
         h.finish()
     }

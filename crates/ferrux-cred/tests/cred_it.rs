@@ -194,3 +194,66 @@ fn verify_invariants_detects_invalid_cap_subsets() {
     cred.caps.ambient = bind;
     assert!(!cred.verify_invariants());
 }
+
+#[test]
+fn execve_unconditionally_syncs_suid_and_sgid_to_effective_ids() {
+    // Regression: stale saved UID/GID must never survive execve when setuid/setgid is None
+    // or when PR_SET_NO_NEW_PRIVS is latched.
+    let mut cred: Cred = Cred::root();
+    cred.setresgid(Some(Gid(1000)), Some(Gid(1000)), Some(Gid(0)))
+        .unwrap();
+    cred.setresuid(Some(Uid(1000)), Some(Uid(1000)), Some(Uid(0)))
+        .unwrap();
+    assert_eq!(cred.suid, Uid(0));
+    assert_eq!(cred.sgid, Gid(0));
+
+    // Plain execve (no setuid/setgid binary) must clear suid/sgid to euid/egid.
+    cred.execve_transition(FileCaps::NONE, None, None);
+    assert_eq!(cred.euid, Uid(1000));
+    assert_eq!(cred.suid, Uid(1000));
+    assert_eq!(cred.fsuid, Uid(1000));
+    assert_eq!(cred.egid, Gid(1000));
+    assert_eq!(cred.sgid, Gid(1000));
+    assert_eq!(cred.fsgid, Gid(1000));
+    assert!(cred.verify_invariants());
+
+    // Even with no_new_privs latched and setuid(0) suppressed, suid/sgid still sync to euid/egid.
+    let mut nnp_cred: Cred = Cred::root();
+    nnp_cred
+        .setresgid(Some(Gid(2000)), Some(Gid(2000)), Some(Gid(0)))
+        .unwrap();
+    nnp_cred
+        .setresuid(Some(Uid(2000)), Some(Uid(2000)), Some(Uid(0)))
+        .unwrap();
+    nnp_cred.set_no_new_privs();
+    nnp_cred.execve_transition(FileCaps::NONE, Some(Uid(0)), Some(Gid(0)));
+    assert_eq!(nnp_cred.euid, Uid(2000));
+    assert_eq!(nnp_cred.suid, Uid(2000));
+    assert_eq!(nnp_cred.egid, Gid(2000));
+    assert_eq!(nnp_cred.sgid, Gid(2000));
+}
+
+#[test]
+fn capability_bit_bounds_enforced_at_cap_last_cap() {
+    use ferrux_cred::{CAP_LAST_CAP, CAP_VALID_MASK};
+
+    assert_eq!(CAP_LAST_CAP, 40);
+    assert_eq!(CapSet::FULL.0, CAP_VALID_MASK);
+    assert!(CapSet::from_bit(CAP_LAST_CAP).is_ok());
+    assert_eq!(CapSet::from_bit(CAP_LAST_CAP + 1), Err(Errno::Einval));
+    assert_eq!(CapSet::EMPTY.with_bit(41), Err(Errno::Einval));
+    assert!(!CapSet(u64::MAX).has_bit(41));
+
+    let mut cred: Cred = Cred::root();
+    assert_eq!(cred.drop_bounding_cap(41), Err(Errno::Einval));
+    assert_eq!(cred.raise_ambient_cap(41), Err(Errno::Einval));
+    assert_eq!(cred.lower_ambient_cap(41), Err(Errno::Einval));
+    assert_eq!(
+        cred.capset(CapSet(1u64 << 41), CapSet::FULL, CapSet::EMPTY),
+        Err(Errno::Einval)
+    );
+
+    // Invalid bit in Cred::caps fails verify_invariants.
+    cred.caps.bounding = CapSet(1u64 << 41);
+    assert!(!cred.verify_invariants());
+}

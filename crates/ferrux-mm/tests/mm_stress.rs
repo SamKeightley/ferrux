@@ -186,15 +186,15 @@ fn vma_mixed_size_fragmentation_and_invalid_munmap_atomicity() {
     assert!(big.0 >= a4_end);
     check_invariants(&mm);
 
-    // Invalid munmap calls must return Errno::Einval and leave state untouched.
+    // Invalid munmap calls must return Errno::Einval and leave state untouched;
+    // unmapping an already-unmapped canonical range is a POSIX no-op (`Ok(())`).
     let snapshot = state_hash(&mm);
     assert_eq!(
         mm.sys_munmap(space, VirtAddr(a2.0.saturating_add(1)), pages(2)),
         Err(Errno::Einval)
     );
     assert_eq!(mm.sys_munmap(space, a2, 0), Err(Errno::Einval));
-    assert_eq!(mm.sys_munmap(space, a2, pages(1)), Err(Errno::Einval));
-    assert_eq!(mm.sys_munmap(space, a1, pages(1)), Err(Errno::Einval));
+    assert_eq!(mm.sys_munmap(space, a1, pages(1)), Ok(()));
     assert_eq!(mm.sys_munmap(space, big, u64::MAX), Err(Errno::Einval));
     assert_eq!(state_hash(&mm), snapshot);
     check_invariants(&mm);
@@ -508,34 +508,7 @@ fn mprotect_partial_overlap_and_gap_atomicity() {
 
     let snapshot = state_hash(&mm);
 
-    // Leading partial overlap of a1 (first page only).
-    assert_eq!(
-        mm.sys_mprotect(space, a1, pages(1), PROT_R, MprotectPolicy::EnforceWx),
-        Err(Errno::Einval)
-    );
-    // Trailing partial overlap of a1 (second page only).
-    assert_eq!(
-        mm.sys_mprotect(
-            space,
-            VirtAddr(a1.0.saturating_add(PAGE_SIZE)),
-            pages(1),
-            PROT_R,
-            MprotectPolicy::EnforceWx,
-        ),
-        Err(Errno::Einval)
-    );
-    // Full a2 plus trailing page of a1.
-    assert_eq!(
-        mm.sys_mprotect(
-            space,
-            VirtAddr(a1.0.saturating_add(PAGE_SIZE)),
-            pages(2),
-            PROT_R,
-            MprotectPolicy::EnforceWx,
-        ),
-        Err(Errno::Einval)
-    );
-    // Spanning unmapped gap between a2 and a3.
+    // Spanning unmapped gap between a2 and a3 must fail atomically with Enomem.
     assert_eq!(
         mm.sys_mprotect(space, a1, pages(6), PROT_R, MprotectPolicy::EnforceWx),
         Err(Errno::Enomem)

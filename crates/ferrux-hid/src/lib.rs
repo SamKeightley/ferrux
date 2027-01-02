@@ -26,6 +26,10 @@ pub const HID_MAX_COLLECTION_DEPTH: usize = 8;
 pub const HID_MAX_STATE_STACK_DEPTH: usize = 8;
 /// Prefix byte reserved by USB HID 1.11 for long items (rejected as unsupported).
 pub const HID_LONG_ITEM_PREFIX: u8 = 0xFE;
+/// Maximum permitted HID `ReportSize` value in bits (matching Linux `hid-core.c`).
+pub const HID_MAX_REPORT_SIZE: u32 = 256;
+/// Maximum permitted HID `ReportCount` value (matching Linux `HID_MAX_USAGES`).
+pub const HID_MAX_REPORT_COUNT: u32 = 12_288;
 
 /// USB HID short-item type (`bType`, bits `3..=2` of the prefix byte).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -223,11 +227,11 @@ impl HidShortItem {
 
 /// Decodes a single HID short item from the front of `bytes`.
 ///
-/// Returns `(item, bytes_consumed)`. Rejects empty slices, long-item prefix
-/// `0xFE`, and truncated payloads with [`Errno::Einval`].
+/// Returns `(item, bytes_consumed)`. Rejects empty slices, reserved/long-item
+/// prefixes `0xFC..=0xFF`, and truncated payloads with [`Errno::Einval`].
 pub fn decode_short_item(bytes: &[u8]) -> Result<(HidShortItem, usize), Errno> {
     let prefix = *bytes.first().ok_or(Errno::Einval)?;
-    if prefix == HID_LONG_ITEM_PREFIX {
+    if prefix >= 0xFC {
         return Err(Errno::Einval);
     }
     let size_code = prefix & 0x03;
@@ -457,9 +461,24 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<HidDescriptorSummary, Err
             HidTag::UsagePage => global.usage_page = item.data,
             HidTag::LogicalMin => global.logical_min = item.data_signed(),
             HidTag::LogicalMax => global.logical_max = item.data_signed(),
-            HidTag::ReportSize => global.report_size = item.data,
-            HidTag::ReportCount => global.report_count = item.data,
-            HidTag::ReportId => summary.has_report_id = true,
+            HidTag::ReportSize => {
+                if item.data > HID_MAX_REPORT_SIZE {
+                    return Err(Errno::Einval);
+                }
+                global.report_size = item.data;
+            }
+            HidTag::ReportCount => {
+                if item.data > HID_MAX_REPORT_COUNT {
+                    return Err(Errno::Einval);
+                }
+                global.report_count = item.data;
+            }
+            HidTag::ReportId => {
+                if item.data == 0 || item.data > 255 {
+                    return Err(Errno::Einval);
+                }
+                summary.has_report_id = true;
+            }
             HidTag::Push => {
                 let slot = global_stack.get_mut(global_depth).ok_or(Errno::Einval)?;
                 *slot = global;

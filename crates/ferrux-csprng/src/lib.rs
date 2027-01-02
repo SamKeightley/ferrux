@@ -12,7 +12,13 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
+use core::hint::black_box;
+use core::sync::atomic::{Ordering, compiler_fence};
 
+use ferrux::chacha::{
+    CHACHA_IV_SIZE, CHACHA_STATE_WORDS, ChaChaState, chacha_init_bytes,
+    chacha20_block as core_chacha20_block,
+};
 use ferrux_types::{DeterministicHasher, Errno};
 
 /// RFC 8439 ChaCha20 state constants (`"expand 32-byte k"` in little-endian words).
@@ -95,9 +101,13 @@ impl fmt::Display for CsprngError {
 pub struct GetRandomFlags(u32);
 
 impl GetRandomFlags {
-    /// Decodes raw `GRND_*` flag bits, rejecting unknown bits with [`CsprngError::InvalidFlags`].
+    /// Decodes raw `GRND_*` flag bits, rejecting unknown bits and the mutually exclusive
+    /// `GRND_INSECURE | GRND_RANDOM` combination with [`CsprngError::InvalidFlags`].
     pub const fn from_raw(raw: u32) -> Result<Self, CsprngError> {
         if (raw & !GRND_VALID_FLAGS) != 0 {
+            return Err(CsprngError::InvalidFlags(raw));
+        }
+        if (raw & (GRND_INSECURE | GRND_RANDOM)) == (GRND_INSECURE | GRND_RANDOM) {
             return Err(CsprngError::InvalidFlags(raw));
         }
         Ok(Self(raw))
@@ -166,131 +176,36 @@ pub fn chacha20_quarter_round(a: &mut u32, b: &mut u32, c: &mut u32, d: &mut u32
     *d = nd;
 }
 
-/// Reads four consecutive bytes in little-endian order into a `u32`.
-#[inline]
-const fn le_u32(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
-    u32::from_le_bytes([b0, b1, b2, b3])
+fn zeroize_slice(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        *byte = black_box(0u8);
+    }
+    black_box(&mut *buf);
+    compiler_fence(Ordering::SeqCst);
 }
 
-/// RFC 8439 §2.3 ChaCha20 block function.
+/// RFC 8439 §2.3 ChaCha20 block function backed by [`ferrux::chacha`].
 ///
 /// Transforms a 256-bit `key`, 32-bit `counter`, and 96-bit `nonce` into a
-/// 64-byte pseudorandom block using 20 rounds (10 column + 10 diagonal double-rounds).
+/// 64-byte pseudorandom block using 20 rounds.
 #[must_use]
 pub fn chacha20_block(
     key: &[u8; KEY_LEN],
     counter: u32,
     nonce: &[u8; NONCE_LEN],
 ) -> [u8; BLOCK_LEN] {
-    let [c0, c1, c2, c3] = CHACHA20_CONSTANTS;
-    let [
-        k0,
-        k1,
-        k2,
-        k3,
-        k4,
-        k5,
-        k6,
-        k7,
-        k8,
-        k9,
-        k10,
-        k11,
-        k12,
-        k13,
-        k14,
-        k15,
-        k16,
-        k17,
-        k18,
-        k19,
-        k20,
-        k21,
-        k22,
-        k23,
-        k24,
-        k25,
-        k26,
-        k27,
-        k28,
-        k29,
-        k30,
-        k31,
-    ] = *key;
+    let [c0, c1, c2, c3] = counter.to_le_bytes();
     let [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11] = *nonce;
-
-    let init0 = c0;
-    let init1 = c1;
-    let init2 = c2;
-    let init3 = c3;
-    let init4 = le_u32(k0, k1, k2, k3);
-    let init5 = le_u32(k4, k5, k6, k7);
-    let init6 = le_u32(k8, k9, k10, k11);
-    let init7 = le_u32(k12, k13, k14, k15);
-    let init8 = le_u32(k16, k17, k18, k19);
-    let init9 = le_u32(k20, k21, k22, k23);
-    let init10 = le_u32(k24, k25, k26, k27);
-    let init11 = le_u32(k28, k29, k30, k31);
-    let init12 = counter;
-    let init13 = le_u32(n0, n1, n2, n3);
-    let init14 = le_u32(n4, n5, n6, n7);
-    let init15 = le_u32(n8, n9, n10, n11);
-
-    let mut x0 = init0;
-    let mut x1 = init1;
-    let mut x2 = init2;
-    let mut x3 = init3;
-    let mut x4 = init4;
-    let mut x5 = init5;
-    let mut x6 = init6;
-    let mut x7 = init7;
-    let mut x8 = init8;
-    let mut x9 = init9;
-    let mut x10 = init10;
-    let mut x11 = init11;
-    let mut x12 = init12;
-    let mut x13 = init13;
-    let mut x14 = init14;
-    let mut x15 = init15;
-
-    let mut round = 0u8;
-    while round < 10 {
-        // Column rounds
-        (x0, x4, x8, x12) = quarter_round_vals(x0, x4, x8, x12);
-        (x1, x5, x9, x13) = quarter_round_vals(x1, x5, x9, x13);
-        (x2, x6, x10, x14) = quarter_round_vals(x2, x6, x10, x14);
-        (x3, x7, x11, x15) = quarter_round_vals(x3, x7, x11, x15);
-        // Diagonal rounds
-        (x0, x5, x10, x15) = quarter_round_vals(x0, x5, x10, x15);
-        (x1, x6, x11, x12) = quarter_round_vals(x1, x6, x11, x12);
-        (x2, x7, x8, x13) = quarter_round_vals(x2, x7, x8, x13);
-        (x3, x4, x9, x14) = quarter_round_vals(x3, x4, x9, x14);
-        round = round.wrapping_add(1);
-    }
-
-    let words: [u32; 16] = [
-        x0.wrapping_add(init0),
-        x1.wrapping_add(init1),
-        x2.wrapping_add(init2),
-        x3.wrapping_add(init3),
-        x4.wrapping_add(init4),
-        x5.wrapping_add(init5),
-        x6.wrapping_add(init6),
-        x7.wrapping_add(init7),
-        x8.wrapping_add(init8),
-        x9.wrapping_add(init9),
-        x10.wrapping_add(init10),
-        x11.wrapping_add(init11),
-        x12.wrapping_add(init12),
-        x13.wrapping_add(init13),
-        x14.wrapping_add(init14),
-        x15.wrapping_add(init15),
+    let iv: [u8; CHACHA_IV_SIZE] = [
+        c0, c1, c2, c3, n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11,
     ];
-
+    let mut state = ChaChaState {
+        x: [0u32; CHACHA_STATE_WORDS],
+    };
+    chacha_init_bytes(&mut state, key, &iv);
     let mut out = [0u8; BLOCK_LEN];
-    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(words.iter()) {
-        chunk.copy_from_slice(&word.to_le_bytes());
-    }
+    core_chacha20_block(&mut state, &mut out);
+    state.zeroize();
     out
 }
 
@@ -327,7 +242,10 @@ impl CsprngSnapshot {
 }
 
 /// Deterministic, reseedable ChaCha20 CSPRNG suitable for `getrandom(2)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Intentionally does **not** implement `Clone` to prevent accidental keystream
+/// state duplication across callers or forked contexts.
+#[derive(Debug, PartialEq, Eq)]
 pub struct ChaCha20Csprng {
     key: [u8; KEY_LEN],
     nonce: [u8; NONCE_LEN],
@@ -338,6 +256,15 @@ pub struct ChaCha20Csprng {
     seeded: bool,
     reseed_count: u64,
     bytes_generated: u64,
+}
+
+impl Drop for ChaCha20Csprng {
+    fn drop(&mut self) {
+        zeroize_slice(&mut self.key);
+        zeroize_slice(&mut self.nonce);
+        zeroize_slice(&mut self.pool);
+        zeroize_slice(&mut self.block_buf);
+    }
 }
 
 impl Default for ChaCha20Csprng {
@@ -490,18 +417,20 @@ impl ChaCha20Csprng {
             if self.block_offset >= BLOCK_LEN {
                 self.refill_block()?;
             }
-            let Some(src) = self.block_buf.get(self.block_offset..) else {
-                self.refill_block()?;
-                continue;
-            };
-            let take = src.len().min(remaining.len());
+            let avail = BLOCK_LEN.saturating_sub(self.block_offset);
+            let take = avail.min(remaining.len());
             let Some((dst_chunk, rest)) = remaining.split_at_mut_checked(take) else {
                 break;
             };
-            for (d, s) in dst_chunk.iter_mut().zip(src.iter()) {
-                *d = *s;
+            let end = self.block_offset.saturating_add(take);
+            if let Some(src_mut) = self.block_buf.get_mut(self.block_offset..end) {
+                for (d, s) in dst_chunk.iter_mut().zip(src_mut.iter_mut()) {
+                    *d = *s;
+                    *s = black_box(0u8);
+                }
+                compiler_fence(Ordering::SeqCst);
             }
-            self.block_offset = self.block_offset.saturating_add(take);
+            self.block_offset = end;
             self.bytes_generated = self.bytes_generated.saturating_add(take as u64);
             remaining = rest;
         }
@@ -548,47 +477,98 @@ impl ChaCha20Csprng {
         self.snapshot().hash_state()
     }
 
-    /// Compresses the 64-byte entropy pool in place using the ChaCha20 block function.
+    /// Compresses the full 64-byte entropy pool in place using two ChaCha20 passes
+    /// covering both 32-byte halves so every pool bit diffuses across the entire pool.
     fn compress_pool(&mut self) {
-        let mut derive_key = [0u8; KEY_LEN];
-        let mut fold_nonce = [0u8; NONCE_LEN];
-        for (dst, src) in derive_key.iter_mut().zip(self.pool.iter()) {
+        let mut key_lo = [0u8; KEY_LEN];
+        let mut key_hi = [0u8; KEY_LEN];
+        let mut nonce_a = [0u8; NONCE_LEN];
+        let mut nonce_b = [0u8; NONCE_LEN];
+
+        for (dst, src) in key_lo.iter_mut().zip(self.pool.iter()) {
             *dst = *src;
         }
-        for (dst, src) in fold_nonce.iter_mut().zip(self.pool.iter().skip(KEY_LEN)) {
+        for (dst, src) in key_hi.iter_mut().zip(self.pool.iter().skip(KEY_LEN)) {
             *dst = *src;
         }
-        let counter_word = match self.pool.get(
-            KEY_LEN.saturating_add(NONCE_LEN)..KEY_LEN.saturating_add(NONCE_LEN).saturating_add(4),
-        ) {
+        for (dst, src) in nonce_a.iter_mut().zip(key_hi.iter()) {
+            *dst = *src;
+        }
+        let ctr_a = match key_hi.get(NONCE_LEN..NONCE_LEN.saturating_add(4)) {
             Some([a, b, c, d]) => u32::from_le_bytes([*a, *b, *c, *d]),
             _ => 0,
         };
-        let mixed = chacha20_block(&derive_key, counter_word, &fold_nonce);
-        for (slot, byte) in self.pool.iter_mut().zip(mixed.iter()) {
+        let mixed_a = chacha20_block(&key_lo, ctr_a, &nonce_a);
+        for (slot, byte) in self.pool.iter_mut().zip(mixed_a.iter()) {
             *slot ^= *byte;
         }
+
+        // Second pass keyed by the upper 32 bytes (now mixed) with nonce/counter from the lower half.
+        for (dst, src) in key_hi.iter_mut().zip(self.pool.iter().skip(KEY_LEN)) {
+            *dst = *src;
+        }
+        for (dst, src) in nonce_b.iter_mut().zip(self.pool.iter()) {
+            *dst = *src;
+        }
+        let ctr_b = match self.pool.get(NONCE_LEN..NONCE_LEN.saturating_add(4)) {
+            Some([a, b, c, d]) => u32::from_le_bytes([*a, *b, *c, *d]),
+            _ => 0,
+        };
+        let mixed_b = chacha20_block(&key_hi, ctr_b, &nonce_b);
+        for (slot, byte) in self.pool.iter_mut().zip(mixed_b.iter()) {
+            *slot ^= *byte;
+        }
+
+        zeroize_slice(&mut key_lo);
+        zeroize_slice(&mut key_hi);
     }
 
-    /// Derives a fresh `(key, nonce)` pair from the pool and resets the keystream buffer.
+    /// Derives a fresh `(key, nonce)` pair from all 64 bytes of the entropy pool
+    /// and resets the keystream buffer.
     fn derive_key_and_nonce(&mut self) {
-        let mut pool_key = [0u8; KEY_LEN];
-        for (dst, src) in pool_key.iter_mut().zip(self.pool.iter()) {
+        self.compress_pool();
+        let mut pool_lo = [0u8; KEY_LEN];
+        let mut pool_hi = [0u8; KEY_LEN];
+        for (dst, src) in pool_lo.iter_mut().zip(self.pool.iter()) {
             *dst = *src;
         }
-        let derived = chacha20_block(&pool_key, DERIVE_BLOCK_COUNTER, &DERIVE_NONCE);
-        for (dst, src) in self.key.iter_mut().zip(derived.iter()) {
+        for (dst, src) in pool_hi.iter_mut().zip(self.pool.iter().skip(KEY_LEN)) {
             *dst = *src;
         }
-        for (dst, src) in self.nonce.iter_mut().zip(derived.iter().skip(KEY_LEN)) {
-            *dst = *src;
+        let mut derived_lo = chacha20_block(&pool_lo, DERIVE_BLOCK_COUNTER, &DERIVE_NONCE);
+        let mut derived_hi = chacha20_block(
+            &pool_hi,
+            DERIVE_BLOCK_COUNTER.wrapping_sub(1),
+            &DERIVE_NONCE,
+        );
+        for (dst, (a, b)) in self
+            .key
+            .iter_mut()
+            .zip(derived_lo.iter().zip(derived_hi.iter()))
+        {
+            *dst = *a ^ *b;
         }
+        for (dst, (a, b)) in self.nonce.iter_mut().zip(
+            derived_lo
+                .iter()
+                .skip(KEY_LEN)
+                .zip(derived_hi.iter().skip(KEY_LEN)),
+        ) {
+            *dst = *a ^ *b;
+        }
+        zeroize_slice(&mut pool_lo);
+        zeroize_slice(&mut pool_hi);
+        zeroize_slice(&mut derived_lo);
+        zeroize_slice(&mut derived_hi);
         self.counter = 0;
-        self.block_buf = [0u8; BLOCK_LEN];
+        zeroize_slice(&mut self.block_buf);
         self.block_offset = BLOCK_LEN;
     }
 
-    /// Generates the next keystream block while enforcing counter rollover protection.
+    /// Generates the next keystream block using Linux `crng_fast_key_erasure`:
+    /// immediately overwrites `self.key` with the first 32 bytes of the ChaCha20
+    /// block, scrubs those 32 bytes from `block_buf`, and exposes only bytes
+    /// `32..64` as output keystream.
     fn refill_block(&mut self) -> Result<(), CsprngError> {
         if self.counter == DERIVE_BLOCK_COUNTER {
             return Err(CsprngError::CounterExhausted);
@@ -597,9 +577,18 @@ impl ChaCha20Csprng {
             .counter
             .checked_add(1)
             .ok_or(CsprngError::CounterExhausted)?;
-        self.block_buf = chacha20_block(&self.key, self.counter, &self.nonce);
+        let mut block = chacha20_block(&self.key, self.counter, &self.nonce);
+        // Fast key erasure: replace active key with block[0..KEY_LEN] immediately.
+        for (k_dst, b_src) in self.key.iter_mut().zip(block.iter()) {
+            *k_dst = *b_src;
+        }
+        zeroize_slice(&mut self.block_buf);
+        if let (Some(dst), Some(src)) = (self.block_buf.get_mut(KEY_LEN..), block.get(KEY_LEN..)) {
+            dst.copy_from_slice(src);
+        }
+        zeroize_slice(&mut block);
         self.counter = next_counter;
-        self.block_offset = 0;
+        self.block_offset = KEY_LEN;
         Ok(())
     }
 }

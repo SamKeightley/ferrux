@@ -38,6 +38,10 @@ pub fn bitmap_parselist(buf: &[u8], mask: &mut [Word], nbits: usize) -> Result<(
         let (region, next) = parse_region(buf, i, nbits_u32)?;
         check_region(&region)?;
         set_region(&mut map, &region)?;
+        let term = byte_at(buf, next);
+        if term == 0 || term == b'\n' {
+            return Ok(());
+        }
         i = next;
     }
 }
@@ -139,7 +143,7 @@ fn write_u32_chunk(words: &mut [Word], chunk: usize, value: u32) {
 }
 
 fn find_region(buf: &[u8], mut i: usize) -> Option<usize> {
-    while i < buf.len() && is_region_sep(buf[i]) {
+    while i < buf.len() && is_region_sep(buf[i]) && buf[i] != b'\n' {
         i += 1;
     }
     if i >= buf.len() || buf[i] == 0 || buf[i] == b'\n' {
@@ -954,6 +958,16 @@ mod tests {
         {
             let mut map = bits(&mut words, 8);
             map.parselist(b"\n").unwrap();
+            assert!(map.as_bitmap().empty());
+            map.parselist(b"0-3\n5\0").unwrap();
+            assert_eq!(map.as_bitmap().weight(), 4);
+            assert!(map.as_bitmap().test_bit(3));
+            assert!(!map.as_bitmap().test_bit(5));
+            map.parselist(b"1,2\ngarbage\0").unwrap();
+            assert_eq!(map.as_bitmap().weight(), 2);
+            assert!(map.as_bitmap().test_bit(1));
+            assert!(map.as_bitmap().test_bit(2));
+            map.parselist(b" , \n7\0").unwrap();
             assert!(map.as_bitmap().empty());
             assert_eq!(map.parselist(b"8-8\0").unwrap_err(), Errno::Range);
             assert_eq!(map.parselist(b"10-1\0").unwrap_err(), Errno::Inval);

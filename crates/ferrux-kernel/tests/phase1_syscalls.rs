@@ -107,9 +107,10 @@ fn mprotect_enforces_wx_and_validates_ranges() {
             k.sys_mprotect(unmapped, 4096, prot_rw()?, MprotectPolicy::AllowWx),
             Err(Errno::Enomem)
         );
+        // Partial mprotect splits the 2-page VMA cleanly per POSIX/Linux semantics.
         assert_eq!(
             k.sys_mprotect(addr, 4096, prot_rw()?, MprotectPolicy::AllowWx),
-            Err(Errno::Einval)
+            Ok(())
         );
 
         k.verify_all_invariants()

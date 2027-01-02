@@ -297,3 +297,76 @@ fn char_and_console_device_traits_drive_tty_deterministically() -> Result<(), Er
     tty.verify_invariants()?;
     Ok(())
 }
+
+#[test]
+fn canonical_full_line_no_deadlock_vdisable_caret_echo_and_line_boundaries() -> Result<(), Errno> {
+    // 1. Writing 256 regular bytes + '\n' must NOT deadlock (255 data bytes + 1 '\n' = 256).
+    let mut tty = Tty::new();
+    let payload = [b'a'; TTY_BUF_SIZE];
+    let (accepted, sig) = tty.master_write(&payload)?;
+    assert_eq!(sig, None);
+    assert_eq!(accepted, TTY_BUF_SIZE.saturating_sub(1));
+    let (nl_accepted, nl_sig) = tty.master_write(b"\n")?;
+    assert_eq!(nl_sig, None);
+    assert_eq!(nl_accepted, 1);
+    let mut line_out = [0u8; TTY_BUF_SIZE];
+    let n = tty.slave_read(&mut line_out)?;
+    assert_eq!(n, TTY_BUF_SIZE);
+    assert_eq!(line_out.get(TTY_BUF_SIZE.saturating_sub(1)), Some(&b'\n'));
+    tty.verify_invariants()?;
+
+    // 2. _POSIX_VDISABLE (0) disables control characters so NUL does not fire signals/EOF/erase.
+    let mut tty_vd = Tty::new();
+    let mut t = Termios::sane();
+    if let Some(slot) = t.c_cc.get_mut(cc::VINTR) {
+        *slot = ferrux_tty::POSIX_VDISABLE;
+    }
+    if let Some(slot) = t.c_cc.get_mut(cc::VEOF) {
+        *slot = ferrux_tty::POSIX_VDISABLE;
+    }
+    if let Some(slot) = t.c_cc.get_mut(cc::VERASE) {
+        *slot = ferrux_tty::POSIX_VDISABLE;
+    }
+    tty_vd.set_termios(t);
+    let (acc_nul, sig_nul) = tty_vd.master_write(&[0x00, b'x', b'\n'])?;
+    assert_eq!(acc_nul, 3);
+    assert_eq!(sig_nul, None);
+    let mut nul_out = [0u8; 8];
+    let nul_n = tty_vd.slave_read(&mut nul_out)?;
+    assert_eq!(nul_out.get(..nul_n), Some(&[0x00, b'x', b'\n'][..]));
+
+    // 3. echo_control_char uses byte ^ 0x40 (DEL 0x7F -> "^?").
+    let mut tty_del = Tty::new();
+    let mut t_del = Termios::sane();
+    if let Some(slot) = t_del.c_cc.get_mut(cc::VINTR) {
+        *slot = 0x7F;
+    }
+    tty_del.set_termios(t_del);
+    let (acc_del, sig_del) = tty_del.master_write(&[0x7F])?;
+    assert_eq!(acc_del, 1);
+    assert_eq!(sig_del, Some(TtySignal::Interrupt));
+    let mut echo = [0u8; 8];
+    let en = tty_del.master_read(&mut echo)?;
+    assert_eq!(echo.get(..en), Some(b"^?".as_slice()));
+
+    // 4. Canonical line boundaries: '\n', VEOF, and VEOL split slave_read calls.
+    let mut tty_lines = Tty::new();
+    let mut t_eol = Termios::sane();
+    if let Some(slot) = t_eol.c_cc.get_mut(cc::VEOL) {
+        *slot = b';';
+    }
+    tty_lines.set_termios(t_eol);
+    let _ = tty_lines.master_write(b"one\ntwo\x04three;four\n")?;
+    let mut buf = [0u8; 32];
+    let n1 = tty_lines.slave_read(&mut buf)?;
+    assert_eq!(buf.get(..n1), Some(b"one\n".as_slice()));
+    let n2 = tty_lines.slave_read(&mut buf)?;
+    assert_eq!(buf.get(..n2), Some(b"two".as_slice()));
+    let n3 = tty_lines.slave_read(&mut buf)?;
+    assert_eq!(buf.get(..n3), Some(b"three;".as_slice()));
+    let n4 = tty_lines.slave_read(&mut buf)?;
+    assert_eq!(buf.get(..n4), Some(b"four\n".as_slice()));
+    assert_eq!(tty_lines.slave_read(&mut buf), Err(Errno::Eagain));
+    tty_lines.verify_invariants()?;
+    Ok(())
+}

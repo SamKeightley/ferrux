@@ -12,7 +12,7 @@
 //! with [`Errno::Enoexec`]. Extracts metadata for `PT_TLS`, `PT_INTERP`, `PT_PHDR`, and
 //! `PT_GNU_STACK`, and provides `no_std` auxiliary vector (`AT_*`) builder types.
 
-use ferrux_types::{Errno, PAGE_SIZE, VirtAddr};
+use ferrux_types::{Errno, PAGE_MASK, PAGE_SIZE, VirtAddr};
 
 /// ELF magic bytes `\x7fELF`.
 pub const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
@@ -80,8 +80,12 @@ pub const AT_EXECFN: u64 = 31;
 
 /// Size of an ELF64 file header (`Elf64_Ehdr`) in bytes.
 pub const ELF64_HEADER_SIZE: usize = 64;
-/// Minimum size of an ELF64 program header (`Elf64_Phdr`) in bytes.
+/// Exact size of an ELF64 program header (`Elf64_Phdr`) in bytes.
 pub const ELF64_PHDR_MIN_SIZE: usize = 56;
+/// Maximum permitted `PT_INTERP` byte length including trailing NUL (`PATH_MAX`).
+pub const MAX_INTERP_LEN: usize = 4096;
+/// Canonical x86_64 user-space upper bound (`TASK_SIZE`).
+pub const TASK_SIZE: u64 = VirtAddr::USER_CANONICAL_MAX;
 /// Maximum `PT_LOAD` segments accepted for a single static image.
 pub const MAX_LOAD_SEGMENTS: usize = 8;
 /// Maximum permitted `p_memsz` for a single `PT_LOAD` segment (256 MiB).
@@ -182,6 +186,22 @@ impl LoadSegment {
             }
             _ => true,
         }
+    }
+
+    /// Returns `true` if the page-rounded `[align_down(vaddr), align_up(vaddr + memsz))`
+    /// mappings of `self` and `other` overlap (preventing mixed-permission / W^X page aliasing).
+    #[must_use]
+    pub const fn overlaps_pages(self, other: Self) -> bool {
+        let (Some(a_end), Some(b_end)) = (self.end_vaddr(), other.end_vaddr()) else {
+            return true;
+        };
+        let (Some(a_page_end), Some(b_page_end)) = (a_end.align_up_page(), b_end.align_up_page())
+        else {
+            return true;
+        };
+        let a_page_start = self.vaddr.0 & !PAGE_MASK;
+        let b_page_start = other.vaddr.0 & !PAGE_MASK;
+        a_page_start < b_page_end.0 && b_page_start < a_page_end.0
     }
 }
 
@@ -530,12 +550,15 @@ fn check_segment_alignment(vaddr: VirtAddr, p_offset: u64, p_align: u64) -> Resu
         return Ok(());
     }
     if p_align == 1 {
+        if (vaddr.0 & PAGE_MASK) != (p_offset & PAGE_MASK) {
+            return Err(Errno::Enoexec);
+        }
         return Ok(());
     }
     if !p_align.is_power_of_two() {
         return Err(Errno::Enoexec);
     }
-    let mask = p_align.checked_sub(1).ok_or(Errno::Enoexec)?;
+    let mask = p_align.checked_sub(1).ok_or(Errno::Enoexec)? | PAGE_MASK;
     if (vaddr.0 & mask) != (p_offset & mask) {
         return Err(Errno::Enoexec);
     }
@@ -594,7 +617,12 @@ fn parse_load_segment(bytes: &[u8], raw: &RawPhdr) -> Result<LoadSegment, Errno>
     }
 
     let vaddr = VirtAddr(raw.p_vaddr);
-    if vaddr.checked_add(raw.p_memsz).is_none() {
+    if vaddr.0 == 0 {
+        return Err(Errno::Enoexec);
+    }
+    let end_vaddr = vaddr.checked_add(raw.p_memsz).ok_or(Errno::Enoexec)?;
+    let page_end = end_vaddr.align_up_page().ok_or(Errno::Enoexec)?;
+    if page_end.0 > TASK_SIZE {
         return Err(Errno::Enoexec);
     }
 
@@ -643,7 +671,7 @@ fn parse_tls_segment(bytes: &[u8], raw: &RawPhdr) -> Result<TlsSegment, Errno> {
 }
 
 fn parse_interp_segment(bytes: &[u8], raw: &RawPhdr) -> Result<InterpSegment, Errno> {
-    if raw.p_filesz == 0 {
+    if raw.p_filesz < 2 || raw.p_filesz > MAX_INTERP_LEN {
         return Err(Errno::Enoexec);
     }
     let file_end = raw
@@ -651,7 +679,10 @@ fn parse_interp_segment(bytes: &[u8], raw: &RawPhdr) -> Result<InterpSegment, Er
         .checked_add(raw.p_filesz)
         .ok_or(Errno::Enoexec)?;
     let interp_bytes = bytes.get(raw.p_offset..file_end).ok_or(Errno::Enoexec)?;
-    if interp_bytes.last() != Some(&0) {
+    let Some((&0, prefix)) = interp_bytes.split_last() else {
+        return Err(Errno::Enoexec);
+    };
+    if prefix.contains(&0) {
         return Err(Errno::Enoexec);
     }
     Ok(InterpSegment {
@@ -733,7 +764,10 @@ pub fn parse_elf64_for_arch(bytes: &[u8], expected_arch: ElfArch) -> Result<Elf6
     let e_phentsize = usize::from(read_u16_le(bytes, 54)?);
     let e_phnum = usize::from(read_u16_le(bytes, 56)?);
 
-    if e_phentsize < ELF64_PHDR_MIN_SIZE || e_phnum == 0 {
+    if e_phentsize != ELF64_PHDR_MIN_SIZE || e_phnum == 0 {
+        return Err(Errno::Enoexec);
+    }
+    if e_entry == 0 || e_entry >= TASK_SIZE {
         return Err(Errno::Enoexec);
     }
 
@@ -764,7 +798,7 @@ pub fn parse_elf64_for_arch(bytes: &[u8], expected_arch: ElfArch) -> Result<Elf6
                 }
                 let candidate = parse_load_segment(bytes, &raw)?;
                 for existing in segments.iter().flatten() {
-                    if candidate.overlaps(*existing) {
+                    if candidate.overlaps_pages(*existing) {
                         return Err(Errno::Enoexec);
                     }
                 }
@@ -2039,18 +2073,21 @@ mod kani_proofs {
                 "p_align == 0 must require page alignment",
             );
         } else if p_align == 1 {
-            kani::assert(res.is_ok(), "p_align == 1 must always pass");
+            kani::assert(
+                res.is_ok() == ((vaddr.0 & PAGE_MASK) == (p_offset & PAGE_MASK)),
+                "p_align == 1 must require page congruence",
+            );
         } else if !p_align.is_power_of_two() {
             kani::assert(
                 res == Err(Errno::Enoexec),
                 "non-power-of-two p_align must return Enoexec",
             );
         } else {
-            let mask = p_align - 1;
+            let mask = (p_align - 1) | PAGE_MASK;
             let expected = (vaddr.0 & mask) == (p_offset & mask);
             kani::assert(
                 res.is_ok() == expected,
-                "power-of-two p_align must match congruent low bits",
+                "power-of-two p_align must match page-congruent low bits",
             );
         }
     }

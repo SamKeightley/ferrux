@@ -286,7 +286,11 @@ impl<'a> IntervalTree<'a> {
                 iter.kind = None;
                 return;
             };
-            iter.start = iter.last + 1;
+            let Some(start) = iter.last.checked_add(1) else {
+                iter.kind = None;
+                return;
+            };
+            iter.start = start;
             iter.last = self.nodes[cover].last;
             if iter.last >= iter.last_index {
                 iter.last = iter.last_index;
@@ -299,8 +303,13 @@ impl<'a> IntervalTree<'a> {
             iter.kind = None;
             return;
         };
+        let Some(start) = self.nodes[cover].last.checked_add(1) else {
+            iter.kind = None;
+            iter.nodes = [None, None];
+            return;
+        };
         if iter.nodes[1].is_none() {
-            iter.start = self.nodes[cover].last + 1;
+            iter.start = start;
             iter.last = iter.last_index;
             iter.nodes[0] = None;
             iter.kind = Some(IntervalSpanKind::Hole);
@@ -310,8 +319,13 @@ impl<'a> IntervalTree<'a> {
             iter.kind = None;
             return;
         };
-        iter.start = self.nodes[cover].last + 1;
-        iter.last = self.nodes[next].start - 1;
+        let Some(end) = self.nodes[next].start.checked_sub(1) else {
+            iter.kind = None;
+            iter.nodes = [None, None];
+            return;
+        };
+        iter.start = start;
+        iter.last = end;
         iter.kind = Some(IntervalSpanKind::Hole);
         self.span_iter_next_gap(iter);
     }
@@ -334,11 +348,12 @@ impl<'a> IntervalTree<'a> {
             iter.start = new_index;
             return *iter;
         }
-        if new_index == iter.last + 1 {
+        if iter.last.checked_add(1) == Some(new_index) {
             self.span_iter_next(iter);
             *iter
         } else {
-            self.span_iter_first(new_index, iter.last_index)
+            *iter = self.span_iter_first(new_index, iter.last_index);
+            *iter
         }
     }
 
@@ -672,7 +687,7 @@ impl<'a> IntervalTree<'a> {
         self.nodes[*parent].right = tmp2;
         self.nodes[sibling].left = Some(*parent);
         if let Some(tmp1) = tmp1 {
-            self.nodes[tmp1].color = Color::Black;
+            self.set_parent_color(tmp1, Some(sibling), Color::Black);
         }
         if let Some(tmp2) = tmp2 {
             self.nodes[tmp2].parent = Some(*parent);
@@ -728,7 +743,7 @@ impl<'a> IntervalTree<'a> {
         self.nodes[*parent].left = tmp2;
         self.nodes[sibling].right = Some(*parent);
         if let Some(tmp1) = tmp1 {
-            self.nodes[tmp1].color = Color::Black;
+            self.set_parent_color(tmp1, Some(sibling), Color::Black);
         }
         if let Some(tmp2) = tmp2 {
             self.nodes[tmp2].parent = Some(*parent);
@@ -855,5 +870,45 @@ mod tests {
         let advanced = tree.span_iter_advance(&mut merged, 4);
         assert_eq!(advanced.kind(), Some(IntervalSpanKind::Used));
         assert_eq!((advanced.start(), advanced.last()), (4, 8));
+    }
+
+    #[test]
+    fn span_iter_advance_writes_back_and_handles_u64_max() {
+        let mut nodes = [
+            IntervalTreeNode::new(2, 4),
+            IntervalTreeNode::new(10, 12),
+            IntervalTreeNode::new(u64::MAX - 2, u64::MAX),
+        ];
+        let mut tree = IntervalTree::new(&mut nodes);
+        tree.insert(0).unwrap();
+        tree.insert(1).unwrap();
+        tree.insert(2).unwrap();
+
+        // Jump over multiple spans (else branch) must write back into iter.
+        let mut span = tree.span_iter_first(0, 20);
+        assert_eq!((span.start(), span.last()), (0, 1));
+        let jumped = tree.span_iter_advance(&mut span, 11);
+        assert_eq!(jumped, span);
+        assert_eq!(span.kind(), Some(IntervalSpanKind::Used));
+        assert_eq!((span.start(), span.last()), (11, 12));
+        tree.span_iter_next(&mut span);
+        assert_eq!(span.kind(), Some(IntervalSpanKind::Hole));
+        assert_eq!((span.start(), span.last()), (13, 20));
+
+        // u64::MAX boundary must not overflow in span_iter_advance / span_iter_next.
+        let mut hi = tree.span_iter_first(u64::MAX - 5, u64::MAX);
+        assert_eq!(hi.kind(), Some(IntervalSpanKind::Hole));
+        assert_eq!((hi.start(), hi.last()), (u64::MAX - 5, u64::MAX - 3));
+        tree.span_iter_next(&mut hi);
+        assert_eq!(hi.kind(), Some(IntervalSpanKind::Used));
+        assert_eq!((hi.start(), hi.last()), (u64::MAX - 2, u64::MAX));
+        let same = tree.span_iter_advance(&mut hi, u64::MAX);
+        assert_eq!(same, hi);
+        assert_eq!((hi.start(), hi.last()), (u64::MAX, u64::MAX));
+        // Advancing backwards from u64::MAX (hits else branch with iter.last == u64::MAX).
+        let back = tree.span_iter_advance(&mut hi, u64::MAX - 4);
+        assert_eq!(back, hi);
+        assert_eq!(hi.kind(), Some(IntervalSpanKind::Hole));
+        assert_eq!((hi.start(), hi.last()), (u64::MAX - 4, u64::MAX - 3));
     }
 }

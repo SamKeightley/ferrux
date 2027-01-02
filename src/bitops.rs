@@ -168,14 +168,14 @@ pub fn get_count_order_long(count: u64) -> i32 {
 /// Linux `sign_extend32`.
 #[must_use]
 pub fn sign_extend32(value: u32, index: u32) -> i32 {
-    let shift = 31 - index;
+    let shift = 31u32.saturating_sub(index);
     ((value << shift) as i32) >> shift
 }
 
 /// Linux `sign_extend64`.
 #[must_use]
 pub fn sign_extend64(value: u64, index: u32) -> i64 {
-    let shift = 63 - index;
+    let shift = 63u32.saturating_sub(index);
     ((value << shift) as i64) >> shift
 }
 
@@ -378,6 +378,10 @@ mod tests {
         assert_eq!(parity8(0xff), 0);
         assert_eq!(sign_extend32(0x80, 7), -128);
         assert_eq!(sign_extend64(0x80, 7), -128);
+        assert_eq!(sign_extend32(0x8000_0000, 32), i32::MIN);
+        assert_eq!(sign_extend32(42, u32::MAX), 42);
+        assert_eq!(sign_extend64(1u64 << 63, 64), i64::MIN);
+        assert_eq!(sign_extend64(42, u32::MAX), 42);
         assert_eq!(fns(0b1010, 0), 1);
         assert_eq!(fns(0b1010, 1), 3);
         assert_eq!(fns(0b1010, 2), BITS_PER_LONG as u32);

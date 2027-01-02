@@ -1,6 +1,6 @@
 use ferrux_types::{Errno, Pid, VirtAddr};
 
-use crate::{FUTEX_ALIGN_MASK, FutexKey, FutexTable};
+use crate::{FUTEX_ALIGN_MASK, FutexKey, FutexTable, is_valid_user_futex_addr};
 
 /// Linux robust futex flag indicating that a waiter is sleeping on this futex word.
 pub const FUTEX_WAITERS: u32 = 0x8000_0000;
@@ -34,10 +34,16 @@ impl RobustListHead {
         if (head_addr.0 & FUTEX_ALIGN_MASK) != 0 {
             return Err(Errno::Einval);
         }
-        if let Some(pending) = pending_addr
-            && (pending.0 & FUTEX_ALIGN_MASK) != 0
-        {
-            return Err(Errno::Einval);
+        if !is_valid_user_futex_addr(head_addr) {
+            return Err(Errno::Efault);
+        }
+        if let Some(pending) = pending_addr {
+            if (pending.0 & FUTEX_ALIGN_MASK) != 0 {
+                return Err(Errno::Einval);
+            }
+            if !is_valid_user_futex_addr(pending) {
+                return Err(Errno::Efault);
+            }
         }
         Ok(Self {
             head_addr,
@@ -97,14 +103,7 @@ impl RobustListRegistry {
 
     /// Registers or updates the robust list head for `pid` (`sys_set_robust_list`).
     pub fn set_robust_list(&mut self, pid: Pid, head: RobustListHead) -> Result<(), Errno> {
-        if (head.head_addr.0 & FUTEX_ALIGN_MASK) != 0 {
-            return Err(Errno::Einval);
-        }
-        if let Some(pending) = head.pending_addr
-            && (pending.0 & FUTEX_ALIGN_MASK) != 0
-        {
-            return Err(Errno::Einval);
-        }
+        let _ = RobustListHead::new(head.head_addr, head.futex_offset, head.pending_addr)?;
         for slot in &mut self.slots {
             if let Some((existing_pid, existing_head)) = slot
                 && *existing_pid == pid
@@ -165,9 +164,7 @@ impl RobustListRegistry {
                 report.truncated = true;
                 break;
             }
-            if !entry.key.is_aligned() {
-                return Err(Errno::Einval);
-            }
+            entry.key.validate()?;
             report.entries_processed = report.entries_processed.saturating_add(1);
 
             let word_tid = entry.word & FUTEX_TID_MASK;
@@ -204,7 +201,12 @@ impl RobustListRegistry {
                 continue;
             };
             live = live.saturating_add(1);
-            if (head.head_addr.0 & FUTEX_ALIGN_MASK) != 0 {
+            if !is_valid_user_futex_addr(head.head_addr) {
+                return Err(Errno::Einval);
+            }
+            if let Some(pending) = head.pending_addr
+                && !is_valid_user_futex_addr(pending)
+            {
                 return Err(Errno::Einval);
             }
             for (other_pid, _) in self.slots.iter().skip(i.saturating_add(1)).flatten() {

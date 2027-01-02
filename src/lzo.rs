@@ -89,7 +89,12 @@ fn extend_len(c: &mut Cursor<'_>, t: &mut usize, base: usize) -> Result<(), i32>
     let Some(extra) = c.read_u8() else {
         return Err(LZO_E_INPUT_OVERRUN);
     };
-    *t += (offset << 8) - offset + base + usize::from(extra);
+    let add = offset
+        .checked_mul(255)
+        .and_then(|v| v.checked_add(base))
+        .and_then(|v| v.checked_add(usize::from(extra)))
+        .ok_or(LZO_E_ERROR)?;
+    *t = t.checked_add(add).ok_or(LZO_E_ERROR)?;
     Ok(())
 }
 
@@ -97,7 +102,8 @@ fn copy_literal_run(c: &mut Cursor<'_>, mut t: usize) -> Result<(), i32> {
     if !c.have_op(t) {
         return Err(LZO_E_OUTPUT_OVERRUN);
     }
-    if !c.have_ip(t + 3) {
+    let need_ip = t.checked_add(3).ok_or(LZO_E_INPUT_OVERRUN)?;
+    if !c.have_ip(need_ip) {
         return Err(LZO_E_INPUT_OVERRUN);
     }
     while t > 0 {
@@ -126,7 +132,8 @@ fn copy_match(c: &mut Cursor<'_>, m_pos: usize, t: usize) -> Result<(), i32> {
 }
 
 fn match_next(c: &mut Cursor<'_>, next: usize) -> Result<(), i32> {
-    if !c.have_ip(next + 3) {
+    let need_ip = next.checked_add(3).ok_or(LZO_E_INPUT_OVERRUN)?;
+    if !c.have_ip(need_ip) {
         return Err(LZO_E_INPUT_OVERRUN);
     }
     if !c.have_op(next) {
@@ -196,7 +203,10 @@ pub fn lzo1x_decompress_safe(src: &[u8], dst: &mut [u8]) -> (i32, usize) {
                 {
                     return (err, c.op);
                 }
-                t += 3;
+                t = match t.checked_add(3) {
+                    Some(v) => v,
+                    None => return (LZO_E_ERROR, c.op),
+                };
                 if let Err(err) = copy_literal_run(&mut c, t) {
                     return (err, c.op);
                 }
@@ -444,7 +454,9 @@ fn do_compress(
         let t = ip - ii;
         if t != 0 {
             if t <= 3 {
-                let at = (*op as isize + *state_offset) as usize;
+                let Some(at) = op.checked_sub(state_offset.unsigned_abs()) else {
+                    return Err(LZO_E_ERROR);
+                };
                 out[at] |= t as u8;
                 copy_bytes(out, op, &input[ii..ii + t])?;
             } else if t <= 16 {
@@ -604,7 +616,9 @@ fn compress_generic(input: &[u8], out: &mut [u8], bitstream_version: u8) -> (i32
             state.out[state.op] = (17 + t) as u8;
             state.op += 1;
         } else if t <= 3 {
-            let at = (state.op as isize + state.state_offset) as usize;
+            let Some(at) = state.op.checked_sub(state.state_offset.unsigned_abs()) else {
+                return (LZO_E_ERROR, state.op);
+            };
             state.out[at] |= t as u8;
         } else if t <= 18 {
             if need_op(state.op, 1, state.out.len()).is_err() {
@@ -746,5 +760,37 @@ mod tests {
         let mut short = [0u8; 4];
         let (code, _) = lzo1x_1_compress(LZO_JOIN_PLAIN, &mut short);
         assert_eq!(code, LZO_E_OUTPUT_OVERRUN);
+    }
+
+    #[test]
+    fn lzo_rejects_malformed_opcodes_without_panicking() {
+        let mut out = [0u8; 64];
+        // Endless 0x00 length extension without terminator
+        let bad1 = [0x00u8; 32];
+        assert!(lzo1x_decompress_safe(&bad1, &mut out).0 < 0);
+        // Lookbehind overrun: 1 literal byte (0x12 = 17+1), then M2 match dist = 1 + (5 << 3) = 41 > 1
+        let bad2 = [0x12, b'a', 0x40, 0x05, 0x11, 0x00, 0x00];
+        assert_eq!(
+            lzo1x_decompress_safe(&bad2, &mut out).0,
+            LZO_E_LOOKBEHIND_OVERRUN
+        );
+        // M3 extended match truncated before 2-byte offset
+        let bad3 = [0x20, 0x01, 0x00];
+        assert_eq!(
+            lzo1x_decompress_safe(&bad3, &mut out).0,
+            LZO_E_INPUT_OVERRUN
+        );
+        // RLE zero run truncated before extra byte
+        let bad4 = [0x11, 0x01, 0x18, 0xfc, 0xff];
+        assert_eq!(
+            lzo1x_decompress_safe(&bad4, &mut out).0,
+            LZO_E_INPUT_OVERRUN
+        );
+        // Trailing garbage after EOF marker
+        let bad5 = [0x11, 0x00, 0x00, 0xff];
+        assert_eq!(
+            lzo1x_decompress_safe(&bad5, &mut out).0,
+            LZO_E_INPUT_NOT_CONSUMED
+        );
     }
 }

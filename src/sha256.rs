@@ -3,6 +3,10 @@
 //!
 //! SHA-224 and SHA-256 share a 64-byte block. Finalization zeroizes the context.
 
+use core::fmt;
+
+use crate::memneq::{memzero_explicit, memzero_explicit_u32};
+
 /// Linux `SHA224_DIGEST_SIZE`.
 pub const SHA224_DIGEST_SIZE: usize = 28;
 /// Linux `SHA256_DIGEST_SIZE`.
@@ -130,7 +134,7 @@ pub struct Sha256Ctx {
 pub type Sha224Ctx = Sha256Ctx;
 
 /// Linux `hmac_sha256_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacSha256Key {
     istate: Sha256BlockState,
     ostate: Sha256BlockState,
@@ -140,7 +144,7 @@ pub struct HmacSha256Key {
 pub type HmacSha224Key = HmacSha256Key;
 
 /// Linux `hmac_sha256_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct HmacSha256Ctx {
     sha_ctx: Sha256Ctx,
     ostate: Sha256BlockState,
@@ -148,6 +152,44 @@ pub struct HmacSha256Ctx {
 
 /// Linux `hmac_sha224_ctx`.
 pub type HmacSha224Ctx = HmacSha256Ctx;
+
+impl fmt::Debug for HmacSha256Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSha256Key")
+            .field("istate", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for HmacSha256Ctx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSha256Ctx")
+            .field("sha_ctx", &"[REDACTED]")
+            .field("ostate", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for Sha256Ctx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for HmacSha256Key {
+    fn drop(&mut self) {
+        memzero_explicit_u32(&mut self.istate.h);
+        memzero_explicit_u32(&mut self.ostate.h);
+    }
+}
+
+impl Drop for HmacSha256Ctx {
+    fn drop(&mut self) {
+        self.sha_ctx.zeroize();
+        memzero_explicit_u32(&mut self.ostate.h);
+    }
+}
 
 impl Sha256Ctx {
     fn from_iv(iv: [u32; 8]) -> Self {
@@ -159,9 +201,9 @@ impl Sha256Ctx {
     }
 
     fn zeroize(&mut self) {
-        self.state = Sha256BlockState { h: [0; 8] };
+        memzero_explicit_u32(&mut self.state.h);
         self.bytecount = 0;
-        self.buf = [0; SHA256_BLOCK_SIZE];
+        memzero_explicit(&mut self.buf);
     }
 }
 
@@ -244,6 +286,7 @@ fn sha256_block(state: &mut Sha256BlockState, input: &[u8; SHA256_BLOCK_SIZE]) {
     state.h[5] = state.h[5].wrapping_add(f);
     state.h[6] = state.h[6].wrapping_add(g);
     state.h[7] = state.h[7].wrapping_add(h);
+    memzero_explicit_u32(&mut w);
 }
 
 fn store_digest(state: &Sha256BlockState, out: &mut [u8]) {
@@ -370,10 +413,12 @@ fn hmac_prepare_states(raw_key: &[u8], iv: [u32; 8], use_sha224: bool) -> HmacSh
             let mut hashed = [0u8; SHA224_DIGEST_SIZE];
             sha224(raw_key, &mut hashed);
             derived[..SHA224_DIGEST_SIZE].copy_from_slice(&hashed);
+            memzero_explicit(&mut hashed);
         } else {
             let mut hashed = [0u8; SHA256_DIGEST_SIZE];
             sha256(raw_key, &mut hashed);
             derived[..SHA256_DIGEST_SIZE].copy_from_slice(&hashed);
+            memzero_explicit(&mut hashed);
         }
     } else {
         derived[..raw_key.len()].copy_from_slice(raw_key);
@@ -388,6 +433,7 @@ fn hmac_prepare_states(raw_key: &[u8], iv: [u32; 8], use_sha224: bool) -> HmacSh
     }
     let mut ostate = Sha256BlockState { h: iv };
     sha256_block(&mut ostate, &derived);
+    memzero_explicit(&mut derived);
     HmacSha256Key { istate, ostate }
 }
 
@@ -443,7 +489,7 @@ fn hmac_final_raw(ctx: &mut HmacSha256Ctx, out: &mut [u8]) {
     sha256_block(&mut ctx.ostate, &ctx.sha_ctx.buf);
     store_digest(&ctx.ostate, out);
     ctx.sha_ctx.zeroize();
-    ctx.ostate = Sha256BlockState { h: [0; 8] };
+    memzero_explicit_u32(&mut ctx.ostate.h);
 }
 
 /// Linux `hmac_sha256_final`. Zeroizes `ctx`.

@@ -72,13 +72,13 @@ where
         return;
     }
     let mut b = pos;
-    loop {
-        let c = 2 * b + 1;
+    while let Some(c) = b.checked_mul(2).and_then(|v| v.checked_add(1)) {
+        if c >= n {
+            break;
+        }
         let d = c + 1;
         if d >= n {
-            if d == n {
-                b = c;
-            }
+            b = c;
             break;
         }
         b = if less(&heap.data[c], &heap.data[d]) {
@@ -102,6 +102,9 @@ pub fn min_heap_sift_up<T, L>(heap: &mut MinHeap<'_, T>, idx: usize, mut less: L
 where
     L: FnMut(&T, &T) -> bool,
 {
+    if idx >= heap.nr {
+        return;
+    }
     let mut a = idx;
     while a != 0 {
         let b = parent(a);
@@ -380,5 +383,9 @@ mod tests {
         assert!(!min_heap_push(&mut heap, 0, less_than));
         assert_eq!(heap.peek(), Some(&1));
         assert!(!min_heap_del(&mut heap, 2, less_than));
+        // Out-of-bounds sift_up / sift_down must be a safe no-op.
+        min_heap_sift_up(&mut heap, 2, less_than);
+        min_heap_sift_up(&mut heap, usize::MAX, less_than);
+        min_heap_sift_down(&mut heap, usize::MAX, less_than);
     }
 }

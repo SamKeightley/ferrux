@@ -126,3 +126,83 @@ fn deterministic_hash_state() -> Result<(), Errno> {
     assert_ne!(s1.hash_state(), s3.hash_state());
     Ok(())
 }
+
+#[test]
+fn can_inv_filter_error_frames_rtr_on_fd_id_value_and_padding_zeroing() -> Result<(), Errno> {
+    use ferrux_can::CAN_INV_FILTER;
+
+    // 1. CAN_INV_FILTER negates normal matches and never matches error frames.
+    let inv = CanFilter {
+        can_id: 0x100 | CAN_INV_FILTER,
+        can_mask: CAN_SFF_MASK,
+    };
+    assert!(!inv.matches(0x100));
+    assert!(inv.matches(0x101));
+    assert!(!inv.matches(CAN_ERR_FLAG | 0x0001));
+
+    // Normal (non-error) filter never matches error frames.
+    let normal_all = CanFilter {
+        can_id: 0,
+        can_mask: 0,
+    };
+    assert!(normal_all.matches(0x123));
+    assert!(!normal_all.matches(CAN_ERR_FLAG | 0x0001));
+
+    // Error filter matches ONLY error frames with overlapping error mask bits.
+    let err_flt = CanFilter {
+        can_id: 0,
+        can_mask: CAN_ERR_FLAG | 0x0004,
+    };
+    assert!(!err_flt.matches(0x004));
+    assert!(err_flt.matches(CAN_ERR_FLAG | 0x0004));
+    assert!(!err_flt.matches(CAN_ERR_FLAG | 0x0008));
+
+    // 2. 29-bit id_value mask applies to extended AND error frames.
+    let err_frame = CanFrame::new(CAN_ERR_FLAG | 0x1234_5678, &[1, 2])?;
+    assert_eq!(err_frame.id_value(), 0x1234_5678);
+
+    // 3. Reject CAN_RTR_FLAG on CAN FD frames in new, encode, and decode.
+    assert_eq!(
+        CanFdFrame::new(0x123 | CAN_RTR_FLAG, CANFD_FDF, &[1, 2]),
+        Err(Errno::Einval)
+    );
+    let mut bad_fd = CanFdFrame::new(0x123, CANFD_FDF, &[1, 2])?;
+    bad_fd.can_id |= CAN_RTR_FLAG;
+    let mut fd_buf = [0u8; CANFD_FRAME_LEN];
+    assert_eq!(bad_fd.encode(&mut fd_buf), Err(Errno::Einval));
+    let mut wire_rtr_fd = [0u8; CANFD_FRAME_LEN];
+    if let Some(id_bytes) = wire_rtr_fd.get_mut(..4) {
+        id_bytes.copy_from_slice(&(0x123u32 | CAN_RTR_FLAG).to_le_bytes());
+    }
+    assert_eq!(CanFdFrame::decode(&wire_rtr_fd), Err(Errno::Einval));
+
+    // 4. Padding bytes data[len..] are zeroed on both encode and decode.
+    let mut dirty_std = CanFrame::new(0x123, &[0xAA, 0xBB])?;
+    dirty_std.data = [0xAA, 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    let mut raw_std = [0xCCu8; CAN_FRAME_LEN];
+    dirty_std.encode(&mut raw_std)?;
+    assert_eq!(
+        raw_std.get(8..16),
+        Some([0xAA, 0xBB, 0, 0, 0, 0, 0, 0].as_slice())
+    );
+
+    if let Some(tail) = raw_std.get_mut(10..16) {
+        tail.fill(0xEE);
+    }
+    let decoded_std = CanFrame::decode(&raw_std)?;
+    assert_eq!(decoded_std.data, [0xAA, 0xBB, 0, 0, 0, 0, 0, 0]);
+
+    let mut dirty_fd = CanFdFrame::new(0x123, CANFD_FDF, &[0x11, 0x22, 0x33])?;
+    if let Some(tail) = dirty_fd.data.get_mut(3..) {
+        tail.fill(0xDD);
+    }
+    let mut raw_fd = [0x99u8; CANFD_FRAME_LEN];
+    dirty_fd.encode(&mut raw_fd)?;
+    assert_eq!(raw_fd.get(11..CANFD_FRAME_LEN), Some([0u8; 61].as_slice()));
+    if let Some(tail) = raw_fd.get_mut(11..CANFD_FRAME_LEN) {
+        tail.fill(0x77);
+    }
+    let decoded_fd = CanFdFrame::decode(&raw_fd)?;
+    assert_eq!(decoded_fd.data.get(3..), Some([0u8; 61].as_slice()));
+    Ok(())
+}

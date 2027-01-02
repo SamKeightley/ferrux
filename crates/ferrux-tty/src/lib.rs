@@ -104,6 +104,9 @@ pub mod lflag {
     pub const IEXTEN: u32 = 0x8000;
 }
 
+/// POSIX `_POSIX_VDISABLE` sentinel (`0`) disabling a `c_cc` control character.
+pub const POSIX_VDISABLE: u8 = 0;
+
 /// Indices into [`Termios::c_cc`] (`asm-generic/termbits.h`).
 pub mod cc {
     pub const VINTR: usize = 0;
@@ -114,6 +117,7 @@ pub mod cc {
     pub const VTIME: usize = 5;
     pub const VMIN: usize = 6;
     pub const VSUSP: usize = 10;
+    pub const VEOL: usize = 11;
 }
 
 /// Linux UAPI `struct winsize` representation.
@@ -272,6 +276,12 @@ impl Termios {
     #[must_use]
     pub fn control_char(&self, idx: usize) -> Option<u8> {
         self.c_cc.get(idx).copied()
+    }
+
+    /// Returns `true` when `byte` matches the enabled (non-`_POSIX_VDISABLE`) control char at `idx`.
+    #[must_use]
+    pub fn matches_cc(&self, idx: usize, byte: u8) -> bool {
+        matches!(self.control_char(idx), Some(ch) if ch != POSIX_VDISABLE && ch == byte)
     }
 
     /// Serializes `Termios` to a 36-byte little-endian buffer.
@@ -518,6 +528,84 @@ pub enum TtySignal {
     Suspend,
 }
 
+/// Bounded FIFO queue of committed canonical line lengths (`0` denotes an empty-line EOF).
+#[derive(Debug, Clone)]
+struct LineQueue {
+    lens: [usize; TTY_BUF_SIZE],
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl LineQueue {
+    const fn new() -> Self {
+        Self {
+            lens: [0; TTY_BUF_SIZE],
+            head: 0,
+            tail: 0,
+            len: 0,
+        }
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    const fn is_full(&self) -> bool {
+        self.len >= TTY_BUF_SIZE
+    }
+
+    fn push(&mut self, line_len: usize) -> bool {
+        if self.is_full() {
+            return false;
+        }
+        if let Some(slot) = self.lens.get_mut(self.tail) {
+            *slot = line_len;
+            self.tail = self.tail.wrapping_add(1) & TTY_BUF_MASK;
+            self.len = self.len.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn peek_mut(&mut self) -> Option<&mut usize> {
+        if self.is_empty() {
+            return None;
+        }
+        self.lens.get_mut(self.head)
+    }
+
+    fn pop(&mut self) -> Option<usize> {
+        if self.is_empty() {
+            return None;
+        }
+        let val = self.lens.get(self.head).copied()?;
+        self.head = self.head.wrapping_add(1) & TTY_BUF_MASK;
+        self.len = self.len.saturating_sub(1);
+        Some(val)
+    }
+
+    fn clear(&mut self) {
+        self.head = 0;
+        self.tail = 0;
+        self.len = 0;
+    }
+
+    fn hash_state(&self, hasher: &mut DeterministicHasher) {
+        hasher.write_u64(u64::try_from(self.len).unwrap_or(0));
+        let mut cursor = self.head;
+        let mut rem = self.len;
+        while rem > 0 {
+            if let Some(&n) = self.lens.get(cursor) {
+                hasher.write_u64(u64::try_from(n).unwrap_or(0));
+            }
+            cursor = cursor.wrapping_add(1) & TTY_BUF_MASK;
+            rem = rem.saturating_sub(1);
+        }
+    }
+}
+
 /// Deterministic line-disciplined TTY/PTY pair state machine.
 #[derive(Debug, Clone)]
 pub struct Tty {
@@ -528,6 +616,8 @@ pub struct Tty {
     canon_len: usize,
     /// Committed bytes ready for the slave side to read.
     input_queue: RingBuf,
+    /// Per-line boundary lengths for committed canonical records (`0` = empty EOF).
+    canon_lines: LineQueue,
     /// Processed slave output and echoed input ready for the master side to read.
     output_queue: RingBuf,
     /// Number of pending EOF markers produced by `VEOF` on an empty canonical line.
@@ -556,6 +646,7 @@ impl Tty {
             canon_buf: [0u8; TTY_BUF_SIZE],
             canon_len: 0,
             input_queue: RingBuf::new(),
+            canon_lines: LineQueue::new(),
             output_queue: RingBuf::new(),
             eof_pending: 0,
             master_open: true,
@@ -577,6 +668,9 @@ impl Tty {
         // Leaving canonical mode flushes any partial edited line into the readable queue.
         if was_canon && !self.termios.is_canonical() {
             self.flush_canon_to_input();
+            self.canon_lines.clear();
+        } else if !was_canon && self.termios.is_canonical() {
+            self.canon_lines.clear();
         }
     }
 
@@ -630,7 +724,7 @@ impl Tty {
     #[must_use]
     pub const fn poll_slave(&self) -> u32 {
         let mut flags = 0u32;
-        if !self.input_queue.is_empty() || self.eof_pending > 0 {
+        if !self.input_queue.is_empty() || !self.canon_lines.is_empty() || self.eof_pending > 0 {
             flags |= poll::POLLIN;
         }
         if !self.hung_up && !self.output_queue.is_full() {
@@ -732,13 +826,44 @@ impl Tty {
 
     /// Reads committed input bytes from the slave end into `out`.
     ///
+    /// In canonical (`ICANON`) mode, returns at most one line/record up to the committed
+    /// `'\n'`, `VEOL`, or `VEOF` boundary.
     /// Returns `Ok(0)` for EOF (triggered by `VEOF` or hangup when drained),
     /// `Err(Errno::Eagain)` when no bytes are currently ready and the master is still open.
     pub fn slave_read(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
         if out.is_empty() {
             return Ok(0);
         }
-        if !self.input_queue.is_empty() {
+        if self.termios.is_canonical() {
+            if let Some(front_rem) = self.canon_lines.peek_mut() {
+                if *front_rem == 0 {
+                    let _ = self.canon_lines.pop();
+                    return Ok(0);
+                }
+                let to_read = out.len().min(*front_rem);
+                let target = out.get_mut(..to_read).ok_or(Errno::Einval)?;
+                let n = self.input_queue.read_into(target);
+                *front_rem = front_rem.saturating_sub(n);
+                if *front_rem == 0 {
+                    let _ = self.canon_lines.pop();
+                }
+                return Ok(n);
+            }
+            if !self.input_queue.is_empty() {
+                let mut count = 0usize;
+                for slot in out.iter_mut() {
+                    let Some(b) = self.input_queue.pop() else {
+                        break;
+                    };
+                    *slot = b;
+                    count = count.saturating_add(1);
+                    if b == b'\n' || self.termios.matches_cc(cc::VEOL, b) {
+                        break;
+                    }
+                }
+                return Ok(count);
+            }
+        } else if !self.input_queue.is_empty() {
             let n = self.input_queue.read_into(out);
             return Ok(n);
         }
@@ -803,6 +928,7 @@ impl Tty {
         self.termios.hash_state(hasher);
         self.winsize.hash_state(hasher);
         self.input_queue.hash_state(hasher);
+        self.canon_lines.hash_state(hasher);
         self.output_queue.hash_state(hasher);
         hasher.write_u64(u64::try_from(self.canon_len).unwrap_or(0));
         if let Some(live) = self.canon_buf.get(..self.canon_len) {
@@ -829,11 +955,11 @@ impl Tty {
     }
 
     fn match_signal(&self, byte: u8) -> Option<TtySignal> {
-        if self.termios.control_char(cc::VINTR) == Some(byte) {
+        if self.termios.matches_cc(cc::VINTR, byte) {
             Some(TtySignal::Interrupt)
-        } else if self.termios.control_char(cc::VQUIT) == Some(byte) {
+        } else if self.termios.matches_cc(cc::VQUIT, byte) {
             Some(TtySignal::Quit)
-        } else if self.termios.control_char(cc::VSUSP) == Some(byte) {
+        } else if self.termios.matches_cc(cc::VSUSP, byte) {
             Some(TtySignal::Suspend)
         } else {
             None
@@ -841,11 +967,7 @@ impl Tty {
     }
 
     fn handle_canonical_byte(&mut self, byte: u8) -> bool {
-        let verase = self.termios.control_char(cc::VERASE);
-        let vkill = self.termios.control_char(cc::VKILL);
-        let veof = self.termios.control_char(cc::VEOF);
-
-        if verase == Some(byte) || byte == b'\x08' {
+        if self.termios.matches_cc(cc::VERASE, byte) {
             if self.canon_len > 0 {
                 self.canon_len = self.canon_len.saturating_sub(1);
                 if self.termios.is_echo() && self.termios.is_echoe() {
@@ -855,7 +977,7 @@ impl Tty {
             return true;
         }
 
-        if vkill == Some(byte) {
+        if self.termios.matches_cc(cc::VKILL, byte) {
             while self.canon_len > 0 {
                 self.canon_len = self.canon_len.saturating_sub(1);
                 if self.termios.is_echo() && self.termios.is_echoe() {
@@ -865,25 +987,45 @@ impl Tty {
             return true;
         }
 
-        if veof == Some(byte) {
+        if self.termios.matches_cc(cc::VEOF, byte) {
             if self.canon_len == 0 {
-                self.eof_pending = self.eof_pending.saturating_add(1);
+                if !self.canon_lines.push(0) {
+                    self.eof_pending = self.eof_pending.saturating_add(1);
+                }
             } else {
+                if self.input_queue.available() < self.canon_len || self.canon_lines.is_full() {
+                    return false;
+                }
+                let line_len = self.canon_len;
                 self.flush_canon_to_input();
+                let _ = self.canon_lines.push(line_len);
             }
             return true;
         }
 
-        if byte == b'\n' {
-            if self.input_queue.available() < self.canon_len.saturating_add(1) {
+        let is_eol = byte == b'\n' || self.termios.matches_cc(cc::VEOL, byte);
+        if is_eol {
+            let line_len = self.canon_len.saturating_add(1);
+            if self.input_queue.available() < line_len || self.canon_lines.is_full() {
                 return false;
             }
             self.flush_canon_to_input();
-            let _ = self.input_queue.push(b'\n');
-            if self.termios.is_echo() || self.termios.is_echonl() {
-                let _ = self.write_output_byte(b'\n');
+            let _ = self.input_queue.push(byte);
+            let _ = self.canon_lines.push(line_len);
+            if byte == b'\n' {
+                if self.termios.is_echo() || self.termios.is_echonl() {
+                    let _ = self.write_output_byte(b'\n');
+                }
+            } else if self.termios.is_echo() {
+                let _ = self.write_output_byte(byte);
             }
             return true;
+        }
+
+        // Reserve 1 slot in the canonical buffer for a terminating '\n' / VEOL
+        // so a full line never deadlocks against the 256-byte input_queue capacity.
+        if self.canon_len >= TTY_BUF_SIZE.saturating_sub(1) {
+            return false;
         }
 
         if let Some(slot) = self.canon_buf.get_mut(self.canon_len) {
@@ -920,7 +1062,7 @@ impl Tty {
     }
 
     fn echo_control_char(&mut self, byte: u8) {
-        let caret_char = byte.wrapping_add(0x40);
+        let caret_char = byte ^ 0x40;
         let _ = self.output_queue.write_from(&[b'^', caret_char]);
     }
 

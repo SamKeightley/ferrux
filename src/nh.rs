@@ -5,6 +5,8 @@
 //! length must be a multiple of 16 and at most 1024 bytes. The key is
 //! little-endian 32-bit words; `message_len + 48` key bytes are used.
 
+use crate::memneq::memzero_explicit_u64;
+
 /// Linux `NH_PAIR_STRIDE`.
 pub const NH_PAIR_STRIDE: usize = 2;
 /// Linux `NH_MESSAGE_UNIT`.
@@ -76,6 +78,7 @@ pub fn nh(key: &[u8], message: &[u8], hash: &mut [u8; NH_HASH_BYTES]) {
     hash[8..16].copy_from_slice(&sums[1].to_le_bytes());
     hash[16..24].copy_from_slice(&sums[2].to_le_bytes());
     hash[24..].copy_from_slice(&sums[3].to_le_bytes());
+    memzero_explicit_u64(&mut sums);
 }
 
 #[cfg(test)]

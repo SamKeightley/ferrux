@@ -310,6 +310,9 @@ impl GetRandomFlags {
         if (raw & !Self::KNOWN_MASK) != 0 {
             return Err(Errno::Einval);
         }
+        if (raw & Self::GRND_RANDOM) != 0 && (raw & Self::GRND_INSECURE) != 0 {
+            return Err(Errno::Einval);
+        }
         Ok(Self {
             nonblock: (raw & Self::GRND_NONBLOCK) != 0,
             random: (raw & Self::GRND_RANDOM) != 0,
@@ -366,7 +369,8 @@ impl ClockId {
     }
 }
 
-/// Linux `struct new_utsname` (65-byte fixed fields, NUL-terminated).
+/// Linux `struct new_utsname` (6 × 65-byte = 390-byte fixed fields, NUL-terminated).
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UtsName {
     pub sysname: [u8; 65],
@@ -374,6 +378,7 @@ pub struct UtsName {
     pub release: [u8; 65],
     pub version: [u8; 65],
     pub machine: [u8; 65],
+    pub domainname: [u8; 65],
 }
 
 impl UtsName {
@@ -385,6 +390,7 @@ impl UtsName {
             release: Self::padded(b"7.4.0-ferrux"),
             version: Self::padded(b"#1 SMP DETERMINISTIC SAFE-RUST"),
             machine: Self::padded(b"x86_64"),
+            domainname: Self::padded(b"(none)"),
         }
     }
 
@@ -713,18 +719,27 @@ pub enum HardwareEffect {
     HaltIfNoRunnableTasks,
 }
 
+/// Maximum number of inline [`HardwareEffect`] entries in an [`EffectBatch`].
+pub const EFFECT_BATCH_CAPACITY: usize = 16;
+
 /// Fixed-capacity inline batch of `HardwareEffect` items (zero heap allocation).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectBatch {
-    items: [Option<HardwareEffect>; 4],
+    items: [Option<HardwareEffect>; EFFECT_BATCH_CAPACITY],
     len: usize,
+}
+
+impl Default for EffectBatch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EffectBatch {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            items: [None, None, None, None],
+            items: [const { None }; EFFECT_BATCH_CAPACITY],
             len: 0,
         }
     }
@@ -896,7 +911,9 @@ mod tests {
     #[test]
     fn utsname_deterministic_default_release_is_aligned() {
         let uts = UtsName::deterministic_default();
+        assert_eq!(core::mem::size_of::<UtsName>(), 390);
         assert!(uts.release.starts_with(b"7.4.0-ferrux\0"));
+        assert!(uts.domainname.starts_with(b"(none)\0"));
     }
 
     #[test]
@@ -1017,16 +1034,32 @@ mod tests {
         assert_eq!(Pipe2Flags::decode(0x1), Err(Errno::Einval));
 
         assert_eq!(
+            GetRandomFlags::decode(GetRandomFlags::GRND_NONBLOCK | GetRandomFlags::GRND_RANDOM),
+            Ok(GetRandomFlags {
+                nonblock: true,
+                random: true,
+                insecure: false,
+            })
+        );
+        assert_eq!(
+            GetRandomFlags::decode(GetRandomFlags::GRND_NONBLOCK | GetRandomFlags::GRND_INSECURE),
+            Ok(GetRandomFlags {
+                nonblock: true,
+                random: false,
+                insecure: true,
+            })
+        );
+        assert_eq!(
+            GetRandomFlags::decode(GetRandomFlags::GRND_RANDOM | GetRandomFlags::GRND_INSECURE),
+            Err(Errno::Einval)
+        );
+        assert_eq!(
             GetRandomFlags::decode(
                 GetRandomFlags::GRND_NONBLOCK
                     | GetRandomFlags::GRND_RANDOM
                     | GetRandomFlags::GRND_INSECURE
             ),
-            Ok(GetRandomFlags {
-                nonblock: true,
-                random: true,
-                insecure: true,
-            })
+            Err(Errno::Einval)
         );
         assert_eq!(GetRandomFlags::decode(0x8), Err(Errno::Einval));
     }
@@ -1334,5 +1367,22 @@ mod tests {
             Some(&HardwareEffect::SetGsBase { addr: 0x2000 })
         );
         assert_eq!(iter.next(), None);
+    }
+
+    #[test]
+    fn effect_batch_capacity_is_sixteen() {
+        let mut batch = EffectBatch::new();
+        for i in 0..EFFECT_BATCH_CAPACITY {
+            let pid = Pid(u32::try_from(i).unwrap_or(0));
+            assert_eq!(
+                batch.push(HardwareEffect::SwitchAddressSpace { next_pid: pid }),
+                Ok(())
+            );
+        }
+        assert_eq!(batch.len(), 16);
+        assert_eq!(
+            batch.push(HardwareEffect::HaltIfNoRunnableTasks),
+            Err(Errno::Enospc)
+        );
     }
 }

@@ -312,3 +312,69 @@ fn hash_state_is_deterministic_across_identical_sequences() {
     }
     assert_eq!(sum, CLONE_NEW_ALL);
 }
+
+#[test]
+fn idmap_rejects_invalid_uid_u32_max_and_enforces_parent_containment() {
+    // u32::MAX (INVALID_UID / INVALID_GID) must be rejected in both inside and outside ranges.
+    assert_eq!(IdMapEntry::new(u32::MAX, 0, 1), Err(Errno::Einval));
+    assert_eq!(IdMapEntry::new(0, u32::MAX, 1), Err(Errno::Einval));
+    assert_eq!(IdMapEntry::new(u32::MAX - 1, 0, 2), Err(Errno::Einval));
+    assert_eq!(IdMapEntry::new(0, u32::MAX - 1, 2), Err(Errno::Einval));
+    // Ending at u32::MAX - 1 is valid.
+    assert!(IdMapEntry::new(u32::MAX - 1, 0, 1).is_ok());
+    assert!(IdMapEntry::new(0, u32::MAX - 1, 1).is_ok());
+
+    // Parent user_ns containment: grandchild cannot map outside parent's mapped inside extents.
+    let (mut table, root) = NamespaceTable::<32>::with_default_depth().expect("init");
+    let child_set = table.clone_set(&root, CLONE_NEWUSER).expect("child userns");
+    let child_ns = child_set.get(NsKind::User);
+    let grandchild_set = table
+        .clone_set(&child_set, CLONE_NEWUSER)
+        .expect("grandchild userns");
+    let grandchild_ns = grandchild_set.get(NsKind::User);
+
+    // Grandchild cannot write map while parent's map is unwritten.
+    assert_eq!(
+        table.write_uid_map(grandchild_ns, &[IdMapEntry::new(0, 0, 10).unwrap()]),
+        Err(Errno::Eperm)
+    );
+    assert_eq!(
+        table.write_gid_map(grandchild_ns, &[IdMapEntry::new(0, 0, 10).unwrap()]),
+        Err(Errno::Eperm)
+    );
+
+    // Write parent maps covering inside IDs [0, 1000) for UID and [100, 200) for GID.
+    table
+        .write_uid_map(child_ns, &[IdMapEntry::new(0, 100_000, 1000).unwrap()])
+        .expect("parent uid_map");
+    table
+        .write_gid_map(child_ns, &[IdMapEntry::new(100, 200_000, 100).unwrap()])
+        .expect("parent gid_map");
+
+    // Grandchild attempting to map outside parent's inside range fails with EPERM.
+    assert_eq!(
+        table.write_uid_map(grandchild_ns, &[IdMapEntry::new(0, 500, 600).unwrap()]),
+        Err(Errno::Eperm)
+    );
+    assert_eq!(
+        table.write_gid_map(grandchild_ns, &[IdMapEntry::new(0, 99, 10).unwrap()]),
+        Err(Errno::Eperm)
+    );
+
+    // Grandchild mapping strictly within parent's inside extent succeeds.
+    table
+        .write_uid_map(grandchild_ns, &[IdMapEntry::new(0, 100, 500).unwrap()])
+        .expect("grandchild uid_map");
+    table
+        .write_gid_map(grandchild_ns, &[IdMapEntry::new(0, 150, 50).unwrap()])
+        .expect("grandchild gid_map");
+    assert_eq!(
+        table.map_uid_to_outside(grandchild_ns, Uid(42)),
+        Ok(Uid(142))
+    );
+    assert_eq!(
+        table.map_gid_to_outside(grandchild_ns, Gid(10)),
+        Ok(Gid(160))
+    );
+    assert!(table.verify_invariants().is_ok());
+}

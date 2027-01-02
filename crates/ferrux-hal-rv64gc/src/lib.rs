@@ -341,12 +341,18 @@ pub mod paging {
         }
 
         /// Checks architectural invariants on this PTE.
+        ///
+        /// Rejects non-zero reserved bits, write-only leaves, W^X leaves, and non-leaf
+        /// (branch) PTEs with `U`, `A`, or `D` bits set (RISC-V Sv39/Sv48 specification).
         pub const fn verify_invariants(self) -> Result<(), Errno> {
             if (self.0 & PTE_RESERVED_MASK) != 0 {
                 return Err(Errno::Einval);
             }
             if !self.is_valid() {
                 return Ok(());
+            }
+            if self.is_branch() && (self.0 & (PTE_U | PTE_A | PTE_D)) != 0 {
+                return Err(Errno::Einval);
             }
             let flags = self.flags();
             if flags.write && !flags.read {
@@ -357,6 +363,28 @@ pub mod paging {
             }
             Ok(())
         }
+
+        /// Verifies PTE invariants paired with its target virtual address `va`.
+        ///
+        /// Forbids `PTE_U = 1` on higher-half (kernel) virtual addresses.
+        pub const fn verify_for_va(self, mode: PagingMode, va: VirtAddr) -> Result<(), Errno> {
+            if !is_canonical_for_mode(mode, va) {
+                return Err(Errno::Efault);
+            }
+            if let Err(e) = self.verify_invariants() {
+                return Err(e);
+            }
+            if self.is_valid() && self.flags().user && is_higher_half_va(va) {
+                return Err(Errno::Eperm);
+            }
+            Ok(())
+        }
+    }
+
+    /// Returns `true` if `va` lies in the higher-half (kernel) virtual address range.
+    #[must_use]
+    pub const fn is_higher_half_va(va: VirtAddr) -> bool {
+        (va.0 as i64) < 0
     }
 
     /// Checks whether `va` is a canonical sign-extended Sv39 virtual address.
@@ -424,6 +452,19 @@ pub mod csr {
     /// State Dirty summary bit.
     pub const SSTATUS_SD: u64 = 1 << 63;
 
+    /// Bitmask of all recognized RV64 `sstatus` fields.
+    pub const SSTATUS_KNOWN_MASK: u64 = SSTATUS_SIE
+        | SSTATUS_SPIE
+        | SSTATUS_UBE
+        | SSTATUS_SPP
+        | SSTATUS_VS_MASK
+        | SSTATUS_FS_MASK
+        | SSTATUS_XS_MASK
+        | SSTATUS_SUM
+        | SSTATUS_MXR
+        | SSTATUS_UXL_MASK
+        | SSTATUS_SD;
+
     /// Encoded `sstatus` supervisor status CSR.
     #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
     pub struct Sstatus(pub u64);
@@ -437,6 +478,40 @@ pub mod csr {
                 raw |= SSTATUS_SPIE;
             }
             Self(raw)
+        }
+
+        /// Validates `sstatus` fields: no reserved bits, `UXL == 64-bit`, and `SD` consistency.
+        pub const fn validate(self) -> Result<(), Errno> {
+            if (self.0 & !SSTATUS_KNOWN_MASK) != 0 {
+                return Err(Errno::Einval);
+            }
+            if (self.0 & SSTATUS_UXL_MASK) != SSTATUS_UXL_64 {
+                return Err(Errno::Einval);
+            }
+            let any_dirty = (self.0 & SSTATUS_VS_MASK) == SSTATUS_VS_MASK
+                || (self.0 & SSTATUS_FS_MASK) == SSTATUS_FS_MASK
+                || (self.0 & SSTATUS_XS_MASK) == SSTATUS_XS_MASK;
+            if ((self.0 & SSTATUS_SD) != 0) != any_dirty {
+                return Err(Errno::Einval);
+            }
+            Ok(())
+        }
+
+        /// Validates and executes an architectural `sret` transition (`SIE <- SPIE`, `SPIE <- 1`,
+        /// `SPP <- 0`), forbidding `SUM = 1` when returning to U-mode.
+        pub const fn sret_transition(self) -> Result<Self, Errno> {
+            if let Err(e) = self.validate() {
+                return Err(e);
+            }
+            if !self.spp_supervisor() && self.sum() {
+                return Err(Errno::Eperm);
+            }
+            let mut next = self.0 & !(SSTATUS_SIE | SSTATUS_SPP);
+            if self.spie() {
+                next |= SSTATUS_SIE;
+            }
+            next |= SSTATUS_SPIE;
+            Ok(Self(next))
         }
 
         /// Returns the raw 64-bit register value.
@@ -684,6 +759,9 @@ pub mod irq {
     pub const CLINT_MTIMECMP_BASE: u64 = 0x4000;
     /// Offset of `mtime` within CLINT.
     pub const CLINT_MTIME_OFFSET: u64 = 0xbff8;
+    /// Maximum number of harts supported by the standard CLINT MMIO map (`0..4095`).
+    /// `hart_id >= 4095` would alias `mtimecmp` into `mtime` (`0xbff8`) or `msip` into `mtimecmp`.
+    pub const CLINT_MAX_HARTS: u32 = 4095;
 
     /// Validated CLINT MMIO layout helper.
     #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -708,6 +786,9 @@ pub mod irq {
 
         /// Physical address of `msip[hart_id]` (32-bit register).
         pub const fn msip_addr(&self, hart_id: u32) -> Result<PhysAddr, Errno> {
+            if hart_id >= CLINT_MAX_HARTS {
+                return Err(Errno::Erange);
+            }
             let offset = match (hart_id as u64).checked_mul(4) {
                 Some(v) => match CLINT_MSIP_BASE.checked_add(v) {
                     Some(off) => off,
@@ -720,6 +801,9 @@ pub mod irq {
 
         /// Physical address of `mtimecmp[hart_id]` (64-bit register).
         pub const fn mtimecmp_addr(&self, hart_id: u32) -> Result<PhysAddr, Errno> {
+            if hart_id >= CLINT_MAX_HARTS {
+                return Err(Errno::Erange);
+            }
             let offset = match (hart_id as u64).checked_mul(8) {
                 Some(v) => match CLINT_MTIMECMP_BASE.checked_add(v) {
                     Some(off) => off,
@@ -869,7 +953,7 @@ pub mod irq {
 }
 
 use csr::{Scause, Sepc, Sstatus, Stvec};
-use paging::{Asid, PagingMode, PteFlags, Satp, SvPte, is_canonical_for_mode};
+use paging::{Asid, PagingMode, PteFlags, Satp, SvPte, is_canonical_for_mode, is_higher_half_va};
 
 /// Single tracked page mapping inside [`MockRv64Backend`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -899,6 +983,7 @@ pub struct MockRv64Backend<const N: usize = 64> {
     msip: bool,
     pending_irqs: u64,
     enabled_irqs: u64,
+    irq_priorities: [u32; 64],
     threshold: u32,
     tlb_flushes: u64,
     mappings: [Option<PageMapping>; N],
@@ -911,6 +996,8 @@ impl<const N: usize> MockRv64Backend<N> {
             Ok(s) => s,
             Err(e) => return Err(e),
         };
+        let mut irq_priorities = [1u32; 64];
+        irq_priorities[0] = 0;
         Ok(Self {
             mode,
             asid,
@@ -924,6 +1011,7 @@ impl<const N: usize> MockRv64Backend<N> {
             msip: false,
             pending_irqs: 0,
             enabled_irqs: 0,
+            irq_priorities,
             threshold: 0,
             tlb_flushes: 0,
             mappings: [None; N],
@@ -950,8 +1038,11 @@ impl<const N: usize> MockRv64Backend<N> {
         self.sstatus
     }
 
-    pub fn set_sstatus(&mut self, sstatus: Sstatus) {
+    /// Updates `sstatus` after validating all architectural fields.
+    pub fn set_sstatus(&mut self, sstatus: Sstatus) -> Result<(), Errno> {
+        sstatus.validate()?;
         self.sstatus = sstatus;
+        Ok(())
     }
 
     #[must_use]
@@ -1037,20 +1128,47 @@ impl<const N: usize> MockRv64Backend<N> {
         Ok(())
     }
 
+    /// Sets the priority (`0` = disabled, `>= 1` = active) of mock PLIC IRQ `1..=63`.
+    pub fn plic_set_priority(&mut self, irq: u32, priority: u32) -> Result<(), Errno> {
+        if irq == 0 || irq >= 64 {
+            return Err(Errno::Erange);
+        }
+        let slot = self
+            .irq_priorities
+            .get_mut(irq as usize)
+            .ok_or(Errno::Erange)?;
+        *slot = priority;
+        Ok(())
+    }
+
     /// Sets the mock PLIC priority threshold.
     pub fn plic_set_threshold(&mut self, threshold: u32) {
         self.threshold = threshold;
     }
 
-    /// Claims the lowest-numbered enabled pending IRQ, clearing its pending bit.
+    /// Claims the highest-priority enabled pending IRQ whose priority strictly exceeds
+    /// the current threshold (breaking ties by lowest IRQ ID), clearing its pending bit.
     pub fn plic_claim(&mut self) -> Option<u32> {
         let deliverable = self.pending_irqs & self.enabled_irqs;
         if deliverable == 0 {
             return None;
         }
-        let irq = deliverable.trailing_zeros();
-        self.pending_irqs &= !(1u64 << irq);
-        Some(irq)
+        let mut best_irq: Option<u32> = None;
+        let mut best_prio: u32 = self.threshold;
+        let mut irq: u32 = 1;
+        while irq < 64 {
+            if (deliverable & (1u64 << irq)) != 0 {
+                let prio = self.irq_priorities.get(irq as usize).copied().unwrap_or(0);
+                if prio > best_prio {
+                    best_prio = prio;
+                    best_irq = Some(irq);
+                }
+            }
+            irq = irq.saturating_add(1);
+        }
+        let chosen = best_irq?;
+        self.pending_irqs &= !(1u64 << chosen);
+        Some(chosen)
     }
 
     /// Completes a previously claimed mock PLIC IRQ `1..=63`.
@@ -1087,6 +1205,7 @@ impl<const N: usize> MockRv64Backend<N> {
         if self.satp.mode()? != self.mode || self.satp.asid() != self.asid {
             return Err(Errno::Einval);
         }
+        self.sstatus.validate()?;
         let _ = self.stvec.mode()?;
 
         for (i, slot_i) in self.mappings.iter().enumerate() {
@@ -1102,7 +1221,7 @@ impl<const N: usize> MockRv64Backend<N> {
             if m.prot.write && m.prot.exec {
                 return Err(Errno::Eperm);
             }
-            m.pte.verify_invariants()?;
+            m.pte.verify_for_va(self.mode, m.va)?;
             if !m.pte.is_leaf() || m.pte.phys_addr() != m.pa {
                 return Err(Errno::Einval);
             }
@@ -1140,6 +1259,9 @@ impl<const N: usize> MockRv64Backend<N> {
         h.write_u32(u32::from(self.msip));
         h.write_u64(self.pending_irqs);
         h.write_u64(self.enabled_irqs);
+        for &prio in &self.irq_priorities {
+            h.write_u32(prio);
+        }
         h.write_u32(self.threshold);
         h.write_u64(self.tlb_flushes);
         for (idx, slot) in self.mappings.iter().enumerate() {
@@ -1169,8 +1291,12 @@ impl<const N: usize> PageTableContract for MockRv64Backend<N> {
         if !is_canonical_for_mode(self.mode, va) {
             return Err(Errno::Efault);
         }
+        if is_higher_half_va(va) {
+            return Err(Errno::Eperm);
+        }
         let flags = PteFlags::from_prot(prot, true, false)?;
         let pte = SvPte::leaf(pa, flags)?;
+        pte.verify_for_va(self.mode, va)?;
 
         for existing in self.mappings.iter().filter_map(|s| s.as_ref()) {
             if (existing.pid == pid && existing.va == va) || existing.pa == pa {

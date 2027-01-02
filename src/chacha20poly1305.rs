@@ -6,9 +6,10 @@
 //! and are left for a later slice.
 
 use crate::chacha::{
-    CHACHA_IV_SIZE, CHACHA_KEY_WORDS, CHACHA_STATE_WORDS, ChaChaState, chacha_init, chacha20_crypt,
-    xchacha_init,
+    CHACHA_BLOCK_SIZE, CHACHA_IV_SIZE, CHACHA_KEY_WORDS, CHACHA_STATE_WORDS, ChaChaState,
+    chacha_init, chacha20_crypt, xchacha_init,
 };
+use crate::memneq::{crypto_memneq, memzero_explicit, memzero_explicit_u32};
 use crate::poly1305::{
     POLY1305_DIGEST_SIZE, POLY1305_KEY_SIZE, poly1305_final, poly1305_init, poly1305_update,
 };
@@ -19,6 +20,8 @@ pub const XCHACHA20POLY1305_NONCE_SIZE: usize = 24;
 pub const CHACHA20POLY1305_KEY_SIZE: usize = 32;
 /// Linux `CHACHA20POLY1305_AUTHTAG_SIZE`.
 pub const CHACHA20POLY1305_AUTHTAG_SIZE: usize = 16;
+/// RFC 8439 maximum plaintext length before the 32-bit ChaCha20 block counter wraps (`2^38 - 64`).
+pub const CHACHA20POLY1305_MAX_DATA_LEN: u64 = (u32::MAX as u64) * (CHACHA_BLOCK_SIZE as u64);
 
 const PAD0: [u8; 16] = [0; 16];
 
@@ -31,12 +34,18 @@ fn chacha_load_key(key: &[u8; CHACHA20POLY1305_KEY_SIZE]) -> [u32; CHACHA_KEY_WO
     words
 }
 
-fn crypto_memneq(a: &[u8], b: &[u8]) -> bool {
-    let mut acc = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        acc |= x ^ y;
+fn blocks_fit_u32_counter(start_ctr: u32, data_len: usize) -> bool {
+    if (data_len as u64) > CHACHA20POLY1305_MAX_DATA_LEN {
+        return false;
     }
-    acc != 0
+    let data_blocks = (data_len as u64).div_ceil(CHACHA_BLOCK_SIZE as u64);
+    let total_blocks = match 1u64.checked_add(data_blocks) {
+        Some(v) => v,
+        None => return false,
+    };
+    u64::from(start_ctr)
+        .checked_add(total_blocks)
+        .is_some_and(|end| end <= (u64::from(u32::MAX) + 1))
 }
 
 fn pad_len(len: usize) -> usize {
@@ -44,6 +53,13 @@ fn pad_len(len: usize) -> usize {
 }
 
 fn encrypt_with_state(dst: &mut [u8], src: &[u8], ad: &[u8], chacha_state: &mut ChaChaState) {
+    if src.len().checked_add(POLY1305_DIGEST_SIZE) != Some(dst.len())
+        || !blocks_fit_u32_counter(chacha_state.x[12], src.len())
+    {
+        chacha_state.zeroize();
+        return;
+    }
+
     let mut block0 = [0u8; POLY1305_KEY_SIZE];
     chacha20_crypt(chacha_state, &mut block0, &[0; POLY1305_KEY_SIZE]);
     let mut poly = poly1305_init(&block0);
@@ -70,7 +86,8 @@ fn encrypt_with_state(dst: &mut [u8], src: &[u8], ad: &[u8], chacha_state: &mut 
     poly1305_final(&mut poly, &mut tag);
     dst[src.len()..src.len() + POLY1305_DIGEST_SIZE].copy_from_slice(&tag);
     chacha_state.zeroize();
-    block0.fill(0);
+    memzero_explicit(&mut block0);
+    memzero_explicit(&mut tag);
 }
 
 fn decrypt_with_state(
@@ -79,6 +96,16 @@ fn decrypt_with_state(
     ad: &[u8],
     chacha_state: &mut ChaChaState,
 ) -> bool {
+    if src.len() < POLY1305_DIGEST_SIZE {
+        chacha_state.zeroize();
+        return false;
+    }
+    let dst_len = src.len() - POLY1305_DIGEST_SIZE;
+    if dst.len() != dst_len || !blocks_fit_u32_counter(chacha_state.x[12], dst_len) {
+        chacha_state.zeroize();
+        return false;
+    }
+
     let mut block0 = [0u8; POLY1305_KEY_SIZE];
     chacha20_crypt(chacha_state, &mut block0, &[0; POLY1305_KEY_SIZE]);
     let mut poly = poly1305_init(&block0);
@@ -89,7 +116,6 @@ fn decrypt_with_state(
         poly1305_update(&mut poly, &PAD0[..ad_pad]);
     }
 
-    let dst_len = src.len() - POLY1305_DIGEST_SIZE;
     poly1305_update(&mut poly, &src[..dst_len]);
     let src_pad = pad_len(dst_len);
     if src_pad != 0 {
@@ -103,24 +129,25 @@ fn decrypt_with_state(
 
     let mut mac = [0u8; POLY1305_DIGEST_SIZE];
     poly1305_final(&mut poly, &mut mac);
-    let ok = !crypto_memneq(&mac, &src[dst_len..]);
+    let ok = crypto_memneq(&mac, &src[dst_len..], POLY1305_DIGEST_SIZE) == 0;
     if ok {
         chacha20_crypt(chacha_state, dst, &src[..dst_len]);
     }
     chacha_state.zeroize();
-    block0.fill(0);
-    mac.fill(0);
+    memzero_explicit(&mut block0);
+    memzero_explicit(&mut mac);
     ok
 }
 
 fn chacha20_state(key: &[u8; CHACHA20POLY1305_KEY_SIZE], nonce: u64) -> ChaChaState {
-    let words = chacha_load_key(key);
+    let mut words = chacha_load_key(key);
     let mut iv = [0u8; CHACHA_IV_SIZE];
     iv[8..].copy_from_slice(&nonce.to_le_bytes());
     let mut state = ChaChaState {
         x: [0; CHACHA_STATE_WORDS],
     };
     chacha_init(&mut state, &words, &iv);
+    memzero_explicit_u32(&mut words);
     state
 }
 
@@ -128,11 +155,12 @@ fn xchacha20_state(
     key: &[u8; CHACHA20POLY1305_KEY_SIZE],
     nonce: &[u8; XCHACHA20POLY1305_NONCE_SIZE],
 ) -> ChaChaState {
-    let words = chacha_load_key(key);
+    let mut words = chacha_load_key(key);
     let mut state = ChaChaState {
         x: [0; CHACHA_STATE_WORDS],
     };
     xchacha_init(&mut state, &words, nonce, 20);
+    memzero_explicit_u32(&mut words);
     state
 }
 
@@ -361,5 +389,48 @@ mod tests {
             &mut plain, &expected, &AD001, &nonce, &KEY001
         ));
         assert_eq!(&plain, PT);
+    }
+
+    #[test]
+    fn chacha20poly1305_rejects_mismatched_dst_and_counter_overflow() {
+        let mut short_dst = [0u8; 264];
+        assert!(!chacha20poly1305_decrypt(
+            &mut short_dst,
+            &CT001,
+            &AD001,
+            nonce_u64(&NONCE001),
+            &KEY001
+        ));
+        let mut long_dst = [0u8; 266];
+        assert!(!chacha20poly1305_decrypt(
+            &mut long_dst,
+            &CT001,
+            &AD001,
+            nonce_u64(&NONCE001),
+            &KEY001
+        ));
+
+        // Encrypt with mismatched dst length must not panic.
+        let mut bad_out = [0x5au8; 8];
+        chacha20poly1305_encrypt(&mut bad_out, PT, &AD001, nonce_u64(&NONCE001), &KEY001);
+        assert_eq!(bad_out, [0x5a; 8]);
+
+        // Counter overflow guard: at u32::MAX - 1, 64 bytes fit (block0 + 1 data block),
+        // while 65 bytes would wrap the 32-bit block counter back to 0.
+        assert!(blocks_fit_u32_counter(u32::MAX - 1, 64));
+        assert!(!blocks_fit_u32_counter(u32::MAX - 1, 65));
+        assert!(blocks_fit_u32_counter(u32::MAX, 0));
+        assert!(!blocks_fit_u32_counter(u32::MAX, 1));
+
+        let mut st = chacha20_state(&KEY001, nonce_u64(&NONCE001));
+        st.x[12] = u32::MAX - 1;
+        let mut ct = [0u8; 81];
+        encrypt_with_state(&mut ct, &[0x11; 65], &[], &mut st);
+        assert_eq!(ct, [0u8; 81]);
+
+        let mut st = chacha20_state(&KEY001, nonce_u64(&NONCE001));
+        st.x[12] = u32::MAX - 1;
+        let mut plain = [0u8; 65];
+        assert!(!decrypt_with_state(&mut plain, &[0u8; 81], &[], &mut st));
     }
 }

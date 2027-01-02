@@ -75,11 +75,11 @@ impl<'a, T> Idr<'a, T> {
     /// Linux `idr_alloc`. `end` is exclusive; `0` means `INT_MAX` inclusive.
     pub fn alloc(&mut self, entry: T, start: u32, end: u32) -> Result<u32, Errno> {
         let max = inclusive_max(end);
-        if start > max {
+        if start > max || max < self.base {
             return Err(Errno::Nospc);
         }
         let min = start.saturating_sub(self.base);
-        let max_index = max.saturating_sub(self.base);
+        let max_index = max - self.base;
         match self.xa.alloc(
             entry,
             XaLimit {
@@ -96,11 +96,11 @@ impl<'a, T> Idr<'a, T> {
     /// Linux `idr_alloc_cyclic`.
     pub fn alloc_cyclic(&mut self, entry: T, start: u32, end: u32) -> Result<u32, Errno> {
         let max = inclusive_max(end);
-        if start > max {
+        if start > max || max < self.base {
             return Err(Errno::Nospc);
         }
         let min = start.saturating_sub(self.base);
-        let max_index = max.saturating_sub(self.base);
+        let max_index = max - self.base;
         let mut next = self.next.saturating_sub(self.base);
         if self.next < start {
             next = min;
@@ -170,5 +170,31 @@ mod tests {
         idr.remove(1).unwrap();
         assert_eq!(idr.alloc_cyclic(4, 0, 3).unwrap(), 1);
         assert_eq!(idr.find(1), Some(&4));
+    }
+
+    #[test]
+    fn alloc_rejects_max_below_base_and_handles_end_zero() {
+        let mut nodes = arena();
+        let mut idr = Idr::with_base(&mut nodes, 10);
+        assert_eq!(idr.alloc(1, 0, 5).unwrap_err(), Errno::Nospc);
+        assert_eq!(idr.alloc(1, 0, 10).unwrap_err(), Errno::Nospc);
+        assert_eq!(idr.alloc_cyclic(1, 0, 5).unwrap_err(), Errno::Nospc);
+        assert_eq!(idr.alloc_cyclic(1, 0, 10).unwrap_err(), Errno::Nospc);
+        assert!(idr.is_empty());
+
+        // start < base <= max allocates starting at base.
+        assert_eq!(idr.alloc(1, 0, 11).unwrap(), 10);
+        assert_eq!(idr.alloc(2, 0, 11).unwrap_err(), Errno::Nospc);
+
+        // end == 0 means INT_MAX inclusive.
+        let mut nodes2 = arena();
+        let mut high = Idr::with_base(&mut nodes2, (i32::MAX as u32) + 1);
+        assert_eq!(high.alloc(1, 0, 0).unwrap_err(), Errno::Nospc);
+        assert_eq!(high.alloc_cyclic(1, 0, 0).unwrap_err(), Errno::Nospc);
+
+        let mut nodes3 = arena();
+        let mut at_max = Idr::with_base(&mut nodes3, i32::MAX as u32);
+        assert_eq!(at_max.alloc(7, 0, 0).unwrap(), i32::MAX as u32);
+        assert_eq!(at_max.alloc(8, 0, 0).unwrap_err(), Errno::Nospc);
     }
 }

@@ -6,6 +6,7 @@
 //! bytes.
 
 use crate::aes::{AES_BLOCK_SIZE, AesEnckey, AesKey, aes_decrypt, aes_encrypt};
+use crate::memneq::memzero_explicit;
 
 fn xor_block(dst: &mut [u8; AES_BLOCK_SIZE], a: &[u8], b: &[u8]) {
     for i in 0..AES_BLOCK_SIZE {
@@ -153,7 +154,7 @@ pub fn aes_cbc_cts_encrypt(
     let mut stolen = [0u8; AES_BLOCK_SIZE];
     aes_encrypt(key, &mut stolen, &tmp);
     dst[pn_offset - AES_BLOCK_SIZE..pn_offset].copy_from_slice(&stolen);
-    tmp.fill(0);
+    memzero_explicit(&mut tmp);
 }
 
 /// Linux `aes_cbc_cts_decrypt`. Length must be at least 16.
@@ -231,7 +232,7 @@ pub fn aes_cbc_cts_encrypt_in_place(
     let mut stolen = [0u8; AES_BLOCK_SIZE];
     aes_encrypt(key, &mut stolen, &tmp);
     buf[pn_offset - AES_BLOCK_SIZE..pn_offset].copy_from_slice(&stolen);
-    tmp.fill(0);
+    memzero_explicit(&mut tmp);
 }
 
 /// In-place Linux `aes_cbc_cts_decrypt`.

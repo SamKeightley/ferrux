@@ -495,6 +495,9 @@ impl VringDesc {
         if has_next && has_indirect {
             return Err(Errno::Einval);
         }
+        if has_indirect && (self.len & 0xF) != 0 {
+            return Err(Errno::Einval);
+        }
         if has_next && self.next >= queue_size {
             return Err(Errno::Erange);
         }
@@ -720,13 +723,35 @@ impl<const Q: usize> Virtqueue<Q> {
     }
 
     fn set_chain_in_flight(&mut self, head: u16, value: bool) -> Result<(), Errno> {
+        // Pass 1: verify every descriptor in the chain can transition cleanly without partial mutation.
         let mut cur = head;
+        let mut terminated = false;
+        for _ in 0..Q {
+            let slot_idx = usize::from(cur);
+            let flag = self
+                .desc_in_flight
+                .get(slot_idx)
+                .copied()
+                .ok_or(Errno::Erange)?;
+            if flag == value {
+                return Err(Errno::Ebusy);
+            }
+            let desc = self.descs.get(slot_idx).copied().ok_or(Errno::Erange)?;
+            if desc.has_next() {
+                cur = desc.next;
+            } else {
+                terminated = true;
+                break;
+            }
+        }
+        if !terminated {
+            return Err(Errno::Einval);
+        }
+        // Pass 2: commit all transitions atomically.
+        cur = head;
         for _ in 0..Q {
             let slot_idx = usize::from(cur);
             let flag = self.desc_in_flight.get_mut(slot_idx).ok_or(Errno::Erange)?;
-            if *flag == value {
-                return Err(Errno::Ebusy);
-            }
             *flag = value;
             if value {
                 self.in_flight_count = self.in_flight_count.saturating_add(1);

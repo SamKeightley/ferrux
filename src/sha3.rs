@@ -4,6 +4,8 @@
 //! Digests use Keccak-f[1600]. `sha3_final` zeroizes the context. SHAKE can
 //! squeeze more than once.
 
+use crate::memneq::{memzero_explicit, memzero_explicit_u64};
+
 /// Linux `SHA3_224_DIGEST_SIZE`.
 pub const SHA3_224_DIGEST_SIZE: usize = 28;
 /// Linux `SHA3_224_BLOCK_SIZE`.
@@ -68,6 +70,12 @@ pub struct Sha3Ctx {
 /// Linux `shake_ctx`.
 pub type ShakeCtx = Sha3Ctx;
 
+impl Drop for Sha3Ctx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl Sha3Ctx {
     fn new(digest_size: usize, block_size: usize) -> Self {
         Self {
@@ -80,7 +88,11 @@ impl Sha3Ctx {
     }
 
     fn zeroize(&mut self) {
-        *self = Self::new(0, 0);
+        memzero_explicit(&mut self.state);
+        self.digest_size = 0;
+        self.block_size = 0;
+        self.absorb_offset = 0;
+        self.squeeze_offset = 0;
     }
 }
 
@@ -158,6 +170,7 @@ fn keccakf(state: &mut [u8; SHA3_STATE_SIZE]) {
     for (i, word) in words.iter().enumerate() {
         state[i * 8..i * 8 + 8].copy_from_slice(&word.to_le_bytes());
     }
+    memzero_explicit_u64(&mut words);
 }
 
 fn xor_bytes(dst: &mut [u8], src: &[u8]) {

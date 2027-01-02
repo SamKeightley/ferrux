@@ -405,15 +405,18 @@ impl<const MAX_ALLOCS: usize, const MAX_FREE: usize> DmaPool<MAX_ALLOCS, MAX_FRE
     /// Unmaps an active DMA handle and returns its IOVA range to the free list,
     /// coalescing with adjacent free ranges.
     ///
-    /// Passing an already-unmapped or invalid handle returns `Err(Errno::Einval)`.
+    /// Pre-validates free-list capacity before removing `handle` so a full free list
+    /// never leaks the mapping. Passing an already-unmapped or invalid handle returns
+    /// `Err(Errno::Einval)`.
     pub fn unmap(&mut self, handle: DmaHandle) -> Result<DmaMapping, Errno> {
-        let mapping = self.mappings.remove(handle).ok_or(Errno::Einval)?;
+        let mapping = *self.mappings.get(handle).ok_or(Errno::Einval)?;
         let freed = FreeRange {
             start: mapping.iova,
             len: mapping.len,
         };
         self.reclaim_range(freed)?;
-        Ok(mapping)
+        let removed = self.mappings.remove(handle).ok_or(Errno::Einval)?;
+        Ok(removed)
     }
 
     fn reclaim_range(&mut self, freed: FreeRange) -> Result<(), Errno> {
@@ -473,8 +476,9 @@ impl<const MAX_ALLOCS: usize, const MAX_FREE: usize> DmaPool<MAX_ALLOCS, MAX_FRE
             }
             (false, true) => {
                 if let Some(next) = self.free.get_mut(insert_at).and_then(Option::as_mut) {
+                    let merged_len = next.len.checked_add(freed.len).ok_or(Errno::Eoverflow)?;
                     next.start = freed.start;
-                    next.len = next.len.checked_add(freed.len).ok_or(Errno::Eoverflow)?;
+                    next.len = merged_len;
                 }
             }
             (false, false) => {

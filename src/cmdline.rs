@@ -104,10 +104,14 @@ pub fn get_options(s: &[u8], nints: usize, ints: &mut [i32]) -> Result<usize, Er
                 i = nints;
                 break;
             }
-            if range_nums >= i32::MAX - i as i32 {
+            if i >= i32::MAX as usize || range_nums >= i32::MAX - i as i32 {
                 break;
             }
-            i += (range_nums as usize).saturating_sub(1);
+            if range_nums == 0 {
+                i -= 1;
+            } else {
+                i += (range_nums as usize) - 1;
+            }
         }
         i += 1;
         if res == 1 {
@@ -408,6 +412,20 @@ mod tests {
         get_options(b"1-3,8\0", 8, &mut mixed).unwrap();
         assert_eq!(mixed[0], 4);
         assert_eq!(&mixed[1..5], &[1, 2, 3, 8]);
+
+        let mut single = [0i32; 8];
+        get_options(b"5-5\0", 8, &mut single).unwrap();
+        assert_eq!(single[0], 1);
+        assert_eq!(single[1], 5);
+
+        let mut single_list = [0i32; 8];
+        get_options(b"5-5,7\0", 8, &mut single_list).unwrap();
+        assert_eq!(single_list[0], 2);
+        assert_eq!(&single_list[1..3], &[5, 7]);
+
+        let mut single_validate = [0i32; 1];
+        get_options(b"5-5\0", 0, &mut single_validate).unwrap();
+        assert_eq!(single_validate[0], 1);
 
         let mut small = [0i32; 3];
         get_options(b"1-4\0", 3, &mut small).unwrap();

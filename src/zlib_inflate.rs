@@ -508,6 +508,11 @@ impl ZInflate {
                     if self.mode == Mode::Bad {
                         continue;
                     }
+                    if self.lens[256] == 0 {
+                        self.msg = Some("invalid code -- missing end-of-block");
+                        self.mode = Mode::Bad;
+                        continue;
+                    }
                     self.next = 0;
                     self.lencode = 0;
                     self.lenbits = 9;
@@ -665,7 +670,10 @@ impl ZInflate {
                         self.offset += self.bits_of(self.extra);
                         self.drop_bits(self.extra);
                     }
-                    if self.offset > self.whave + put as u32 {
+                    if self.offset == 0
+                        || self.offset > self.wsize
+                        || self.offset > self.whave.saturating_add(put as u32)
+                    {
                         self.msg = Some("invalid distance too far back");
                         self.mode = Mode::Bad;
                         continue;
@@ -859,6 +867,12 @@ impl ZInflate {
                             }
                             dist += self.bits_of(op);
                             self.drop_bits(op);
+                            if dist == 0 || dist > self.wsize {
+                                self.msg = Some("invalid distance too far back");
+                                self.mode = Mode::Bad;
+                                self.rewind(next);
+                                return;
+                            }
                             let produced = *put as u32;
                             if dist > produced {
                                 let back = dist - produced;
@@ -886,12 +900,14 @@ impl ZInflate {
                                     }
                                     left -= 1;
                                 }
-                                let mut src = *put - dist as usize;
-                                while left > 0 {
-                                    output[*put] = output[src];
-                                    *put += 1;
-                                    src += 1;
-                                    left -= 1;
+                                if left > 0 {
+                                    let mut src = *put - dist as usize;
+                                    while left > 0 {
+                                        output[*put] = output[src];
+                                        *put += 1;
+                                        src += 1;
+                                        left -= 1;
+                                    }
                                 }
                             } else {
                                 let dist = dist as usize;
@@ -937,7 +953,7 @@ impl ZInflate {
     }
 
     fn rewind(&mut self, next: &mut usize) {
-        let whole = self.bits >> 3;
+        let whole = (self.bits >> 3).min(*next as u32);
         *next -= whole as usize;
         self.bits -= whole << 3;
         self.hold &= (1u64 << self.bits) - 1;
@@ -1110,5 +1126,108 @@ mod tests {
         let mut short = [0u8; 8];
         let (ret, _, _) = bad.inflate(&JOIN_IN[..4], &mut short, Z_FINISH);
         assert_eq!(ret, Z_BUF_ERROR);
+    }
+
+    #[test]
+    fn zlib_inflate_rejects_missing_eob_and_dmax_and_window_only_fast_match() {
+        // 1. Dynamic block with lens[256] == 0 (missing EOB) must return Z_DATA_ERROR.
+        // Header: final=1 (1), btype=2 (10) => 0b101
+        // HLIT=0 (257 codes), HDIST=0 (1 dist), HCLEN=0 (4 code-length codes: 16,17,18,0).
+        // Give symbol 0 length 1, and symbol 18 length 1 (complete 2-code tree: 0->0, 18->1).
+        // Wait: ORDER[0..4] = [16, 17, 18, 0], so set lengths [0, 0, 1, 1]:
+        // symbol 0 = bit 0, symbol 18 = bit 1 (repeat 0 by 11..138).
+        // Repeat 0 for 138 + 119 = 257 + 1 = 258 zeros => lens[256] == 0!
+        let mut bits = 0u64;
+        let mut nbits = 0u32;
+        let mut out_bytes = [0u8; 32];
+        let mut out_len = 0usize;
+        let mut push = |val: u64, n: u32| {
+            bits |= val << nbits;
+            nbits += n;
+            while nbits >= 8 {
+                out_bytes[out_len] = bits as u8;
+                out_len += 1;
+                bits >>= 8;
+                nbits -= 8;
+            }
+        };
+        push(1, 1); // BFINAL=1
+        push(2, 2); // BTYPE=dynamic
+        push(0, 5); // HLIT=0 (257)
+        push(0, 5); // HDIST=0 (1)
+        push(0, 4); // HCLEN=0 (4: 16,17,18,0)
+        push(0, 3); // len(16)=0
+        push(0, 3); // len(17)=0
+        push(1, 3); // len(18)=1 (code 1)
+        push(1, 3); // len(0)=1  (code 0)
+        // Emit 138 zeros using code 18 (bit 1) + 7-bit extra (138-11=127)
+        push(1, 1);
+        push(127, 7);
+        // Emit 120 zeros using code 18 (bit 1) + 7-bit extra (120-11=109) => total 258 (257+1)
+        push(1, 1);
+        push(109, 7);
+        if nbits > 0 {
+            out_bytes[out_len] = bits as u8;
+            out_len += 1;
+        }
+        let mut st = ZInflate::new();
+        assert_eq!(st.init2(-15), Z_OK);
+        let mut dst = [0u8; 64];
+        let (ret, _, _) = st.inflate(&out_bytes[..out_len], &mut dst, Z_FINISH);
+        assert_eq!(ret, Z_DATA_ERROR);
+        assert_eq!(st.msg, Some("invalid code -- missing end-of-block"));
+
+        // 2. dmax check: window_bits = -9 (wsize = 512). Emit a 520-byte stored block
+        // followed by a fixed-Huffman block referencing distance 513 (> wsize = 512).
+        let mut dmax_stream = [0u8; 540];
+        dmax_stream[0] = 0x00; // BFINAL=0, BTYPE=00 (stored)
+        dmax_stream[1..3].copy_from_slice(&520u16.to_le_bytes());
+        dmax_stream[3..5].copy_from_slice(&(!520u16).to_le_bytes());
+        dmax_stream[5..525].fill(b'a');
+        let mut b = 0u64;
+        let mut nb = 0u32;
+        let mut pos = 525usize;
+        let mut emit = |val: u64, n: u32| {
+            b |= val << nb;
+            nb += n;
+            while nb >= 8 {
+                dmax_stream[pos] = b as u8;
+                pos += 1;
+                b >>= 8;
+                nb -= 8;
+            }
+        };
+        emit(1, 1); // BFINAL=1
+        emit(1, 2); // BTYPE=01 (fixed)
+        emit(0x40, 7); // sym 257 (len=3), 7-bit 0000001 reversed -> 1000000
+        emit(0x09, 5); // dist code 18 (base=513, extra=8), 5-bit 10010 reversed -> 01001
+        emit(0, 8); // extra=0 -> dist=513 > wsize=512
+        emit(0, 7); // sym 256 (EOB)
+        if nb > 0 {
+            dmax_stream[pos] = b as u8;
+            pos += 1;
+        }
+        let mut st_dmax = ZInflate::new();
+        assert_eq!(st_dmax.init2(-9), Z_OK);
+        let mut dmax_out = [0u8; 600];
+        let (ret_dmax, _, _) = st_dmax.inflate(&dmax_stream[..pos], &mut dmax_out, Z_FINISH);
+        assert_eq!(ret_dmax, Z_DATA_ERROR);
+        assert_eq!(st_dmax.msg, Some("invalid distance too far back"));
+
+        // 3. Exercise inflate_fast with window-only match (dist > produced, len < dist - produced)
+        let mut st2 = ZInflate::new();
+        assert_eq!(st2.init2(-11), Z_OK);
+        // First inflate 10 bytes of DOC_IN into a tiny buffer so window has 10 bytes, then finish into a large buffer (>= 258)
+        // so inflate_fast runs with dist > produced and len < dist - produced!
+        let mut part = [0u8; 10];
+        let (ret1, used1, wrote1) = st2.inflate(DOC_IN, &mut part, Z_NO_FLUSH);
+        assert_eq!(ret1, Z_OK);
+        assert_eq!(wrote1, 10);
+        let mut rest = [0u8; 512];
+        let (ret2, used2, wrote2) = st2.inflate(&DOC_IN[used1..], &mut rest, Z_FINISH);
+        assert_eq!(ret2, Z_STREAM_END);
+        assert_eq!(used1 + used2, DOC_IN.len());
+        assert_eq!(&part[..wrote1], &DOC_OUT[..10]);
+        assert_eq!(&rest[..wrote2], &DOC_OUT[10..]);
     }
 }

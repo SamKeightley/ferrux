@@ -5,7 +5,10 @@
 //! `des_expand_key` returns `ENOKEY` for a weak key after filling the schedule.
 //! This port has no FIPS mode, so DES3 weak keys also return `ENOKEY`.
 
+use core::fmt;
+
 use crate::errno::Errno;
+use crate::memneq::memzero_explicit_u32;
 
 include!("des_tables.rs");
 
@@ -21,17 +24,59 @@ pub const DES3_EDE_KEY_SIZE: usize = 24;
 pub const DES3_EDE_EXPKEY_WORDS: usize = 96;
 
 /// Linux `des_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct DesCtx {
     /// Expanded key schedule.
     pub expkey: [u32; DES_EXPKEY_WORDS],
 }
 
 /// Linux `des3_ede_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct Des3EdeCtx {
     /// Expanded key schedule.
     pub expkey: [u32; DES3_EDE_EXPKEY_WORDS],
+}
+
+impl fmt::Debug for DesCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DesCtx")
+            .field("expkey", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for Des3EdeCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Des3EdeCtx")
+            .field("expkey", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl DesCtx {
+    /// Explicitly zeroize the DES expanded key schedule.
+    pub fn zeroize(&mut self) {
+        memzero_explicit_u32(&mut self.expkey);
+    }
+}
+
+impl Des3EdeCtx {
+    /// Explicitly zeroize the 3DES expanded key schedule.
+    pub fn zeroize(&mut self) {
+        memzero_explicit_u32(&mut self.expkey);
+    }
+}
+
+impl Drop for DesCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for Des3EdeCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 fn rol32(x: u32, r: u32) -> u32 {

@@ -224,3 +224,105 @@ fn mock_hal_page_table_contract_invariants_and_determinism() -> Result<(), Errno
     a.verify_invariants()?;
     Ok(())
 }
+
+#[test]
+fn fmask_star_idt_dpl_tss_canonical_pte_mask_and_va_hardening() -> Result<(), Errno> {
+    // DEFAULT_FMASK must include TF|IF|DF|IOPL|NT|RF|AC|ID.
+    let expected_fmask =
+        (1 << 8) | (1 << 9) | (1 << 10) | (3 << 12) | (1 << 14) | (1 << 16) | (1 << 18) | (1 << 21);
+    assert_eq!(SyscallMsrLayout::DEFAULT_FMASK, expected_fmask);
+
+    // Missing any mandatory FMASK bit (e.g. IOPL or IF) rejected.
+    let lstar = 0xFFFF_8000_0000_1000;
+    let gs = 0xFFFF_8000_0040_0000;
+    assert_eq!(
+        SyscallMsrLayout::new(
+            KERNEL_CS_SELECTOR,
+            0x10,
+            lstar,
+            SyscallMsrLayout::DEFAULT_FMASK & !(3 << 12),
+            gs,
+        ),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        SyscallMsrLayout::new(
+            KERNEL_CS_SELECTOR,
+            0x10,
+            lstar,
+            SyscallMsrLayout::DEFAULT_FMASK & !(1 << 9),
+            gs,
+        ),
+        Err(Errno::Einval)
+    );
+
+    // Invalid STAR segment selectors rejected.
+    assert_eq!(
+        SyscallMsrLayout::new(0x10, 0x10, lstar, SyscallMsrLayout::DEFAULT_FMASK, gs),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        SyscallMsrLayout::new(
+            KERNEL_CS_SELECTOR,
+            0x20,
+            lstar,
+            SyscallMsrLayout::DEFAULT_FMASK,
+            gs,
+        ),
+        Err(Errno::Einval)
+    );
+
+    // Non-canonical TSS base rejected in TssDescriptor64 and GdtLayout.
+    assert_eq!(
+        TssDescriptor64::new(0x0001_0000_0000_0000, (TSS_SIZE_BYTES - 1) as u32),
+        Err(Errno::Einval)
+    );
+    assert_eq!(GdtLayout::new(0x0000_8000_0000_0000), Err(Errno::Einval));
+
+    // IDT DPL=3 allowed only on int3 (vector 3) and int 0x80; forbidden on hardware/fault vectors.
+    let mut idt = IdtLayout::new();
+    let handler = 0xFFFF_8000_0000_8040;
+    let dpl3_trap = IdtEntry64::new(handler, KERNEL_CS_SELECTOR, 0, 3, IdtGateType::TrapGate)?;
+    assert_eq!(idt.set_entry(3, dpl3_trap), Ok(()));
+    assert_eq!(idt.set_entry(0x80, dpl3_trap), Ok(()));
+    assert_eq!(idt.set_entry(14, dpl3_trap), Err(Errno::Einval));
+    assert_eq!(idt.set_entry(0x20, dpl3_trap), Err(Errno::Einval));
+    idt.verify()?;
+
+    // PteFlags bits overlapping PTE_ADDR_MASK cannot corrupt the physical frame address.
+    let polluted_flags = PteFlags(PteFlags::PRESENT | PteFlags::NO_EXECUTE | 0x0000_0000_1234_F000);
+    let pte = PageTableEntry::new_leaf(PhysAddr(0x0050_0000), polluted_flags)?;
+    assert_eq!(pte.phys_addr(), PhysAddr(0x0050_0000));
+
+    // map_page rejects VA 0 and kernel-half VAs.
+    let mut hal = default_mock()?;
+    let rw = ProtFlags {
+        read: true,
+        write: true,
+        exec: false,
+    };
+    assert_eq!(
+        hal.map_page(Pid(1), VirtAddr(0), PhysAddr(0x80_0000), rw),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        hal.map_page(
+            Pid(1),
+            VirtAddr(0xFFFF_8000_0000_1000),
+            PhysAddr(0x80_0000),
+            rw
+        ),
+        Err(Errno::Eperm)
+    );
+
+    // flush_tlb_range rejects ranges whose end crosses into non-canonical hole.
+    assert_eq!(
+        hal.flush_tlb_range(Pid(1), VirtAddr(0x0000_7FFF_FFFF_F000), PAGE_SIZE),
+        Ok(())
+    );
+    assert_eq!(
+        hal.flush_tlb_range(Pid(1), VirtAddr(0x0000_7FFF_FFFF_F000), PAGE_SIZE * 2),
+        Err(Errno::Einval)
+    );
+    Ok(())
+}

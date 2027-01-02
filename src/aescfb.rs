@@ -5,6 +5,7 @@
 //! block is allowed. The next feedback block is the previous ciphertext.
 
 use crate::aes::{AES_BLOCK_SIZE, AesEnckey, aes_encrypt};
+use crate::memneq::memzero_explicit;
 
 fn xor_keystream(dst: &mut [u8], src: &[u8], ks: &[u8; AES_BLOCK_SIZE]) {
     for ((out, input), key) in dst.iter_mut().zip(src.iter()).zip(ks.iter()) {
@@ -25,7 +26,7 @@ pub fn aescfb_encrypt(key: &AesEnckey, dst: &mut [u8], src: &[u8], iv: &[u8; AES
         if n == AES_BLOCK_SIZE {
             feedback.copy_from_slice(&dst[offset..offset + AES_BLOCK_SIZE]);
         }
-        ks.fill(0);
+        memzero_explicit(&mut ks);
         offset += AES_BLOCK_SIZE;
     }
 }
@@ -52,8 +53,8 @@ pub fn aescfb_decrypt(key: &AesEnckey, dst: &mut [u8], src: &[u8], iv: &[u8; AES
         slot ^= 1;
         offset += AES_BLOCK_SIZE;
     }
-    ks[0].fill(0);
-    ks[1].fill(0);
+    memzero_explicit(&mut ks[0]);
+    memzero_explicit(&mut ks[1]);
 }
 
 /// In-place Linux `aescfb_encrypt`.
@@ -70,7 +71,7 @@ pub fn aescfb_encrypt_in_place(key: &AesEnckey, buf: &mut [u8], iv: &[u8; AES_BL
         if n == AES_BLOCK_SIZE {
             feedback.copy_from_slice(&buf[offset..offset + AES_BLOCK_SIZE]);
         }
-        ks.fill(0);
+        memzero_explicit(&mut ks);
         offset += AES_BLOCK_SIZE;
     }
 }
@@ -94,8 +95,8 @@ pub fn aescfb_decrypt_in_place(key: &AesEnckey, buf: &mut [u8], iv: &[u8; AES_BL
         slot ^= 1;
         offset += AES_BLOCK_SIZE;
     }
-    ks[0].fill(0);
-    ks[1].fill(0);
+    memzero_explicit(&mut ks[0]);
+    memzero_explicit(&mut ks[1]);
 }
 
 #[cfg(test)]

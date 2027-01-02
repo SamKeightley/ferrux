@@ -588,6 +588,13 @@ impl SeccompFilter {
                 return Err(SeccompError::JumpOutOfBounds { index: pc });
             };
 
+            if (insn.code & 0xff00) != 0 {
+                return Err(SeccompError::UnsupportedInstruction {
+                    index: pc,
+                    code: insn.code,
+                });
+            }
+
             let class = insn.code & BPF_CLASS_MASK;
             match class {
                 BPF_LD => {
@@ -650,6 +657,12 @@ impl SeccompFilter {
                     pc = pc.saturating_add(1);
                 }
                 BPF_ST => {
+                    if insn.code != BPF_ST {
+                        return Err(SeccompError::UnsupportedInstruction {
+                            index: pc,
+                            code: insn.code,
+                        });
+                    }
                     let slot =
                         mem.get_mut(insn.k as usize)
                             .ok_or(SeccompError::InvalidScratchSlot {
@@ -660,6 +673,12 @@ impl SeccompFilter {
                     pc = pc.saturating_add(1);
                 }
                 BPF_STX => {
+                    if insn.code != BPF_STX {
+                        return Err(SeccompError::UnsupportedInstruction {
+                            index: pc,
+                            code: insn.code,
+                        });
+                    }
                     let slot =
                         mem.get_mut(insn.k as usize)
                             .ok_or(SeccompError::InvalidScratchSlot {
@@ -672,6 +691,12 @@ impl SeccompFilter {
                 BPF_ALU => {
                     let op = insn.code & BPF_OP_MASK;
                     let src = insn.code & BPF_SRC_MASK;
+                    if op == BPF_NEG && src != BPF_K {
+                        return Err(SeccompError::UnsupportedInstruction {
+                            index: pc,
+                            code: insn.code,
+                        });
+                    }
                     let rhs = if src == BPF_X { x } else { insn.k };
                     a = match op {
                         BPF_ADD => a.wrapping_add(rhs),
@@ -704,6 +729,12 @@ impl SeccompFilter {
                         .checked_add(1)
                         .ok_or(SeccompError::JumpOutOfBounds { index: pc })?;
                     let target = if op == BPF_JA {
+                        if insn.code != (BPF_JMP | BPF_JA) {
+                            return Err(SeccompError::UnsupportedInstruction {
+                                index: pc,
+                                code: insn.code,
+                            });
+                        }
                         if insn.k > i32::MAX as u32 {
                             return Err(SeccompError::BackwardJump { index: pc });
                         }
@@ -743,10 +774,9 @@ impl SeccompFilter {
                     pc = target;
                 }
                 BPF_RET => {
-                    let rval = insn.code & BPF_RVAL_MASK;
-                    let raw = match rval {
-                        BPF_K => insn.k,
-                        BPF_A => a,
+                    let raw = match insn.code {
+                        c if c == (BPF_RET | BPF_K) => insn.k,
+                        c if c == (BPF_RET | BPF_A) => a,
                         _ => {
                             return Err(SeccompError::UnsupportedInstruction {
                                 index: pc,
@@ -757,9 +787,9 @@ impl SeccompFilter {
                     return Ok(SeccompAction::from_raw(raw));
                 }
                 BPF_MISC => {
-                    match insn.code & BPF_MISCOP_MASK {
-                        BPF_TAX => x = a,
-                        BPF_TXA => a = x,
+                    match insn.code {
+                        c if c == (BPF_MISC | BPF_TAX) => x = a,
+                        c if c == (BPF_MISC | BPF_TXA) => a = x,
                         _ => {
                             return Err(SeccompError::UnsupportedInstruction {
                                 index: pc,
@@ -780,6 +810,16 @@ impl SeccompFilter {
 
         Err(SeccompError::MissingReturn)
     }
+
+    /// Execute the filter, failing closed to [`SeccompAction::KillProcess`] on any runtime error
+    /// (such as `DIV_X` / `MOD_X` by zero).
+    #[must_use]
+    pub fn evaluate_fail_closed(&self, data: &SeccompData) -> SeccompAction {
+        match self.evaluate(data) {
+            Ok(action) => action,
+            Err(_) => SeccompAction::KillProcess,
+        }
+    }
 }
 
 /// Statically verify a classic-BPF seccomp program before installation.
@@ -796,6 +836,12 @@ pub fn validate_program(program: &[BpfInsn]) -> Result<(), SeccompError> {
         let Some(&insn) = program.get(i) else {
             break;
         };
+        if (insn.code & 0xff00) != 0 {
+            return Err(SeccompError::UnsupportedInstruction {
+                index: i,
+                code: insn.code,
+            });
+        }
         let class = insn.code & BPF_CLASS_MASK;
         match class {
             BPF_LD => {
@@ -830,6 +876,12 @@ pub fn validate_program(program: &[BpfInsn]) -> Result<(), SeccompError> {
                 }
             }
             BPF_ST | BPF_STX => {
+                if insn.code != class {
+                    return Err(SeccompError::UnsupportedInstruction {
+                        index: i,
+                        code: insn.code,
+                    });
+                }
                 check_scratch_slot(i, insn.k)?;
             }
             BPF_ALU => {
@@ -837,7 +889,15 @@ pub fn validate_program(program: &[BpfInsn]) -> Result<(), SeccompError> {
                 let src = insn.code & BPF_SRC_MASK;
                 match op {
                     BPF_ADD | BPF_SUB | BPF_MUL | BPF_OR | BPF_AND | BPF_LSH | BPF_RSH
-                    | BPF_NEG | BPF_XOR => {}
+                    | BPF_XOR => {}
+                    BPF_NEG => {
+                        if src != BPF_K {
+                            return Err(SeccompError::UnsupportedInstruction {
+                                index: i,
+                                code: insn.code,
+                            });
+                        }
+                    }
                     BPF_DIV | BPF_MOD => {
                         if src == BPF_K && insn.k == 0 {
                             return Err(SeccompError::DivisionByZero { index: i });
@@ -857,6 +917,12 @@ pub fn validate_program(program: &[BpfInsn]) -> Result<(), SeccompError> {
                     .checked_add(1)
                     .ok_or(SeccompError::JumpOutOfBounds { index: i })?;
                 if op == BPF_JA {
+                    if insn.code != (BPF_JMP | BPF_JA) {
+                        return Err(SeccompError::UnsupportedInstruction {
+                            index: i,
+                            code: insn.code,
+                        });
+                    }
                     // Reject high-bit-set offsets that would encode a negative/backward jump.
                     if insn.k > i32::MAX as u32 {
                         return Err(SeccompError::BackwardJump { index: i });
@@ -889,8 +955,7 @@ pub fn validate_program(program: &[BpfInsn]) -> Result<(), SeccompError> {
                 }
             }
             BPF_RET => {
-                let rval = insn.code & BPF_RVAL_MASK;
-                if rval != BPF_K && rval != BPF_A {
+                if insn.code != (BPF_RET | BPF_K) && insn.code != (BPF_RET | BPF_A) {
                     return Err(SeccompError::UnsupportedInstruction {
                         index: i,
                         code: insn.code,
@@ -898,8 +963,7 @@ pub fn validate_program(program: &[BpfInsn]) -> Result<(), SeccompError> {
                 }
             }
             BPF_MISC => {
-                let misc = insn.code & BPF_MISCOP_MASK;
-                if misc != BPF_TAX && misc != BPF_TXA {
+                if insn.code != (BPF_MISC | BPF_TAX) && insn.code != (BPF_MISC | BPF_TXA) {
                     return Err(SeccompError::UnsupportedInstruction {
                         index: i,
                         code: insn.code,
@@ -1128,9 +1192,10 @@ impl SeccompStack {
 
     /// Evaluate the active policy against `data`.
     ///
-    /// In filter mode, every installed filter is evaluated and the most restrictive
-    /// [`SeccompAction`] is returned. Inconsistent filter stacks fail closed with
-    /// [`SeccompError::InvalidStackState`].
+    /// In filter mode, every installed filter is evaluated from newest to oldest
+    /// (matching Linux `kernel/seccomp.c`) and the most restrictive [`SeccompAction`]
+    /// is returned; on equal severity class, the newest filter wins. Inconsistent
+    /// filter stacks fail closed with [`SeccompError::InvalidStackState`].
     pub fn evaluate(&self, data: &SeccompData) -> Result<SeccompAction, SeccompError> {
         match self.mode {
             SeccompMode::Disabled => Ok(SeccompAction::Allow),
@@ -1140,8 +1205,9 @@ impl SeccompStack {
                     return Err(SeccompError::InvalidStackState);
                 }
                 let mut result = SeccompAction::Allow;
-                let mut i = 0usize;
-                while i < self.count {
+                let mut i = self.count;
+                while i > 0 {
+                    i = i.saturating_sub(1);
                     match self.filters.get(i) {
                         Some(Some(filter)) => {
                             let action = filter.evaluate(data)?;
@@ -1149,7 +1215,6 @@ impl SeccompStack {
                         }
                         _ => return Err(SeccompError::InvalidStackState),
                     }
-                    i = i.saturating_add(1);
                 }
                 Ok(result)
             }

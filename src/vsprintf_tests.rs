@@ -1203,3 +1203,99 @@ fn vscnprintf_returns_written_length() {
         Err(b'n')
     );
 }
+
+#[test]
+fn vsnprintf_handles_i32_min_width_huge_precision_and_zero_escaped() {
+    // -i32::MIN width clamps without overflow.
+    let mut buf = [0u8; 32];
+    let n = vsnprintf(
+        &mut buf,
+        b"%*d\0",
+        &[PrintfArg::Int(i64::from(i32::MIN)), PrintfArg::Int(5)],
+    )
+    .expect("format");
+    assert_eq!(n, (1 << 23) - 1);
+    assert_eq!(buf[0], b'5');
+
+    // Huge precision must not underflow width - precision.
+    let n = vsnprintf(&mut buf, b"%.9999999999d\0", &[PrintfArg::Int(7)]).expect("format");
+    assert_eq!(n, (1 << 15) - 1);
+    assert_eq!(buf[0], b'0');
+
+    // %*pE with width 0 must consume the argument so following args align.
+    check(
+        b"|42",
+        b"%*pE|%d\0",
+        &[
+            PrintfArg::Int(0),
+            PrintfArg::Str(b"\nhello"),
+            PrintfArg::Int(42),
+        ],
+    );
+    // %0pE treats '0' as ZEROPAD flag, leaving width = -1 (1 byte escaped).
+    check(
+        b"\\n|42",
+        b"%0pE|%d\0",
+        &[PrintfArg::Str(b"\nhello"), PrintfArg::Int(42)],
+    );
+}
+
+#[test]
+fn vsnprintf_of_over_256_bytes_does_not_panic() {
+    let mut long_path = [b'a'; 300];
+    long_path[0] = b'/';
+    let mut buf = [0u8; 512];
+    let n = vsnprintf(
+        &mut buf,
+        b"%pOFfpF\0",
+        &[
+            PrintfArg::Str(&long_path),
+            PrintfArg::Int(12345),
+            PrintfArg::Int(0x1e),
+        ],
+    )
+    .expect("format");
+    assert_eq!(n, 256);
+    assert_eq!(buf[0], b'/');
+}
+
+#[test]
+fn vsnprintf_resource_prints_full_64bit_addresses() {
+    check(
+        b"[mem 0x100000000-0x1ffffffff 64bit]",
+        b"%pR\0",
+        &[
+            PrintfArg::Int(0x1_0000_0000),
+            PrintfArg::Int(0x1_ffff_ffff),
+            PrintfArg::Int(0x0010_0200),
+        ],
+    );
+    check(
+        b"[io  0x10000-0x100ff flags 0x100]",
+        b"%pr\0",
+        &[
+            PrintfArg::Int(0x1_0000),
+            PrintfArg::Int(0x1_00ff),
+            PrintfArg::Int(0x100),
+        ],
+    );
+    check(
+        b"[bus 100-1ff flags 0x1000]",
+        b"%pr\0",
+        &[
+            PrintfArg::Int(0x100),
+            PrintfArg::Int(0x1ff),
+            PrintfArg::Int(0x1000),
+        ],
+    );
+}
+
+#[test]
+fn vsnprintf_time_handles_i32_max_rtc_fields_without_overflow() {
+    let mut bytes = [0u8; 24];
+    bytes[16..20].copy_from_slice(&i32::MAX.to_le_bytes()); // tm_mon = i32::MAX
+    bytes[20..24].copy_from_slice(&i32::MAX.to_le_bytes()); // tm_year = i32::MAX
+    let mut buf = [0u8; 64];
+    let n = vsnprintf(&mut buf, b"%ptR\0", &[PrintfArg::Str(&bytes)]).expect("format");
+    assert!(n > 0);
+}

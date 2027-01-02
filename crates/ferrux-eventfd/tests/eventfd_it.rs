@@ -168,3 +168,31 @@ fn deterministic_state_hash_and_table_integration() -> Result<(), Errno> {
     assert_eq!(run()?, run()?);
     Ok(())
 }
+
+#[test]
+fn oneshot_timerfd_resets_next_expiry_and_write_u64_requires_exact_len_8() -> Result<(), Errno> {
+    let mut tfd = Timerfd::from_raw(TimerClockId::Monotonic as u32, TFD_NONBLOCK)?;
+    tfd.settime(
+        ItimerSpec {
+            interval_ns: 0,
+            value_ns: 250,
+        },
+        LogicalTick(100),
+        0,
+    )?;
+    assert_eq!(tfd.advance_to(LogicalTick(350)), 1);
+    assert!(!tfd.is_armed());
+    // Regression: one-shot expiry must reset next_expiry_ns = 0 so verify_invariants succeeds.
+    assert_eq!(tfd.verify_invariants(), Ok(()));
+    assert_eq!(tfd.read(), Ok(1));
+
+    // Regression: write_u64_bytes must reject both short (< 8) and oversized (> 8) buffers.
+    let mut tbl: EventTable<4> = EventTable::new();
+    let eid = tbl.create_eventfd(0, EFD_NONBLOCK)?;
+    assert_eq!(tbl.write_u64_bytes(eid, &[1u8; 7]), Err(Errno::Einval));
+    assert_eq!(tbl.write_u64_bytes(eid, &[1u8; 9]), Err(Errno::Einval));
+    assert_eq!(tbl.write_u64_bytes(eid, &[1u8; 16]), Err(Errno::Einval));
+    assert_eq!(tbl.write_u64_bytes(eid, &5u64.to_le_bytes()), Ok(8));
+    assert_eq!(tbl.eventfd_read(eid), Ok(5));
+    Ok(())
+}

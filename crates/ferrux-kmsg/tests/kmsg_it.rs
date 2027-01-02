@@ -95,15 +95,23 @@ fn log_level_filtering_and_console_level() {
     assert_eq!(r2.msg_bytes(), b"err");
     assert_eq!(ring.read_record(&mut reader), Ok(None));
 
-    // SYSLOG_ACTION_CONSOLE_LEVEL rejects 0 and 8, accepts 1..=7.
+    // SYSLOG_ACTION_CONSOLE_LEVEL rejects 0 and 9, accepts 1..=8 (8 enables KERN_DEBUG on console).
     assert_eq!(
         ring.syslog(SyslogAction::ConsoleLevel(0)),
         Err(Errno::Einval)
     );
     assert_eq!(
-        ring.syslog(SyslogAction::ConsoleLevel(8)),
+        ring.syslog(SyslogAction::ConsoleLevel(9)),
         Err(Errno::Einval)
     );
+    assert_eq!(
+        ring.syslog(SyslogAction::ConsoleLevel(8)),
+        Ok(SyslogResult::Ok)
+    );
+    assert_eq!(ring.console_level(), 8);
+    assert!(ring.is_console_visible(7));
+    assert_eq!(ring.verify_invariants(), Ok(()));
+
     assert_eq!(
         ring.syslog(SyslogAction::ConsoleLevel(4)),
         Ok(SyslogResult::Ok)
@@ -167,4 +175,24 @@ fn syslog_actions_and_deterministic_hash() {
     let rec = r1.read_record(&mut reader).unwrap().unwrap();
     assert_eq!(rec.seq, 0);
     assert_eq!(r1.verify_invariants(), Ok(()));
+}
+
+#[test]
+fn printk_escapes_newlines_and_control_chars_preventing_log_forging() {
+    let mut ring: KmsgRing<4> = KmsgRing::new();
+    let malicious = b"user\n0,999,0,-;forged\r\x00\x1b\x7f\\end";
+    ring.printk(KMSG_FACILITY_KERN, 6, LogicalTick(1_000), malicious)
+        .unwrap();
+    assert_eq!(ring.verify_invariants(), Ok(()));
+
+    let mut reader = KmsgReader::new();
+    let mut out = [0u8; 256];
+    let n = ring.read_kmsg_line(&mut reader, &mut out).unwrap().unwrap();
+    let line = out.get(..n).unwrap();
+    assert_eq!(
+        line,
+        b"6,0,1,-;user\\x0a0,999,0,-;forged\\x0d\\x00\\x1b\\x7f\\x5cend\n"
+    );
+    // Exactly one newline at the very end -> no forged lines.
+    assert_eq!(line.iter().filter(|&&b| b == b'\n').count(), 1);
 }

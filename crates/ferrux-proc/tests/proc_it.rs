@@ -174,3 +174,82 @@ fn deterministic_hash_replay_and_state_sensitivity() -> Result<(), Errno> {
     assert_ne!(a.hash_state(), b.hash_state());
     Ok(())
 }
+
+#[test]
+fn remove_process_reparents_orphans_to_pid1() -> Result<(), Errno> {
+    let mut table: ProcTable = ProcTable::new();
+    let _ = table.register_root(Pid(1), Uid(0), Gid(0))?;
+    let _ = table.spawn_child(Pid(1), Pid(10))?;
+    let _ = table.spawn_child(Pid(10), Pid(20))?;
+    let _ = table.spawn_child(Pid(10), Pid(21))?;
+
+    // Removing PID 1 while it has children is forbidden.
+    assert_eq!(table.remove_process(Pid(1)), Err(Errno::Eperm));
+
+    // Removing parent Pid(10) reparents Pid(20) and Pid(21) to PID 1.
+    let removed = table.remove_process(Pid(10))?;
+    assert_eq!(removed.pid, Pid(10));
+    assert!(table.get(Pid(10)).is_none());
+    assert_eq!(table.getppid(Pid(20))?, Pid(1));
+    assert_eq!(table.getppid(Pid(21))?, Pid(1));
+    assert_eq!(table.len(), 3);
+    table.verify_invariants()?;
+
+    // Removing leaf processes succeeds cleanly.
+    let _ = table.remove_process(Pid(20))?;
+    let _ = table.remove_process(Pid(21))?;
+    assert_eq!(table.len(), 1);
+    assert_eq!(table.remove_process(Pid(999)), Err(Errno::Esrch));
+    table.verify_invariants()
+}
+
+#[test]
+fn setpgid_checked_enforces_child_exec_and_session_rules() -> Result<(), Errno> {
+    let mut table: ProcTable = ProcTable::new();
+    let _ = table.register_root(Pid(1), Uid(0), Gid(0))?;
+    let _ = table.spawn_child(Pid(1), Pid(10))?;
+    let _ = table.spawn_child(Pid(10), Pid(20))?;
+    let _ = table.spawn_child(Pid(10), Pid(21))?;
+    let _ = table.spawn_child(Pid(10), Pid(22))?;
+
+    // Unrelated caller (Pid(20)) cannot modify sibling Pid(21) -> ESRCH.
+    assert_eq!(
+        table.setpgid_checked(Pid(20), Pid(21), Pid(0)),
+        Err(Errno::Esrch)
+    );
+    // Grandparent (Pid(1)) cannot modify grandchild Pid(20) -> ESRCH.
+    assert_eq!(
+        table.setpgid_checked(Pid(1), Pid(20), Pid(0)),
+        Err(Errno::Esrch)
+    );
+
+    // Session leader (Pid(1)) cannot call setpgid on itself -> EPERM.
+    assert_eq!(
+        table.setpgid_checked(Pid(1), Pid(0), Pid(0)),
+        Err(Errno::Eperm)
+    );
+
+    // Parent Pid(10) can change pre-exec child Pid(20) into its own process group.
+    table.setpgid_checked(Pid(10), Pid(20), Pid(0))?;
+    assert_eq!(table.getpgid(Pid(20))?, Pid(20));
+
+    // Once child Pid(21) calls execve, parent gets EACCES.
+    table.mark_exec(Pid(21))?;
+    assert!(table.get(Pid(21)).ok_or(Errno::Esrch)?.has_execed());
+    assert_eq!(
+        table.setpgid_checked(Pid(10), Pid(21), Pid(0)),
+        Err(Errno::Eacces)
+    );
+    // Child Pid(21) can still set its own pgid after execve.
+    table.setpgid_checked(Pid(21), Pid(0), Pid(20))?;
+    assert_eq!(table.getpgid(Pid(21))?, Pid(20));
+
+    // Child Pid(22) starts a new session -> parent Pid(10) gets EPERM (different session).
+    assert_eq!(table.setsid(Pid(22))?, Pid(22));
+    assert_eq!(
+        table.setpgid_checked(Pid(10), Pid(22), Pid(0)),
+        Err(Errno::Eperm)
+    );
+
+    table.verify_invariants()
+}

@@ -3,6 +3,8 @@
 //!
 //! Digests are 32 bytes. Blocks are 64 bytes. `sm3_final` zeroizes the context.
 
+use crate::memneq::{memzero_explicit, memzero_explicit_u32};
+
 /// Linux `SM3_DIGEST_SIZE`.
 pub const SM3_DIGEST_SIZE: usize = 32;
 /// Linux `SM3_BLOCK_SIZE`.
@@ -41,6 +43,12 @@ impl Sm3BlockState {
     }
 }
 
+impl Drop for Sm3Ctx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl Sm3Ctx {
     /// Linux `sm3_init`.
     #[must_use]
@@ -53,9 +61,9 @@ impl Sm3Ctx {
     }
 
     fn zeroize(&mut self) {
-        self.state = Sm3BlockState { h: [0; 8] };
+        memzero_explicit_u32(&mut self.state.h);
         self.bytecount = 0;
-        self.buf = [0; SM3_BLOCK_SIZE];
+        memzero_explicit(&mut self.buf);
     }
 }
 
@@ -133,7 +141,7 @@ fn sm3_block(state: &mut Sm3BlockState, data: &[u8; SM3_BLOCK_SIZE]) {
     for i in 0..8 {
         state.h[i] ^= regs[i];
     }
-    w.fill(0);
+    memzero_explicit_u32(&mut w);
 }
 
 fn store_digest(state: &Sm3BlockState, out: &mut [u8; SM3_DIGEST_SIZE]) {

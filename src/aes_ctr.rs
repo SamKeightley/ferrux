@@ -6,6 +6,7 @@
 //! `ceil(len / 16)`, including a partial final block.
 
 use crate::aes::{AES_BLOCK_SIZE, AesEnckey, aes_encrypt};
+use crate::memneq::memzero_explicit;
 
 fn inc_be128_ctr(ctr: &mut [u8; AES_BLOCK_SIZE]) {
     if ctr[AES_BLOCK_SIZE - 1].wrapping_add(1) != 0 {
@@ -37,7 +38,7 @@ pub fn aes_ctr(dst: &mut [u8], src: &[u8], ctr: &mut [u8; AES_BLOCK_SIZE], key: 
             dst[offset + i] = src[offset + i] ^ keystream[i];
         }
         inc_be128_ctr(ctr);
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
         offset += AES_BLOCK_SIZE;
         len -= AES_BLOCK_SIZE;
     }
@@ -48,7 +49,7 @@ pub fn aes_ctr(dst: &mut [u8], src: &[u8], ctr: &mut [u8; AES_BLOCK_SIZE], key: 
             dst[offset + i] = src[offset + i] ^ keystream[i];
         }
         inc_be128_ctr(ctr);
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
     }
 }
 
@@ -63,7 +64,7 @@ pub fn aes_ctr_in_place(buf: &mut [u8], ctr: &mut [u8; AES_BLOCK_SIZE], key: &Ae
             buf[offset + i] ^= keystream[i];
         }
         inc_be128_ctr(ctr);
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
         offset += AES_BLOCK_SIZE;
         len -= AES_BLOCK_SIZE;
     }
@@ -74,7 +75,7 @@ pub fn aes_ctr_in_place(buf: &mut [u8], ctr: &mut [u8; AES_BLOCK_SIZE], key: &Ae
             buf[offset + i] ^= keystream[i];
         }
         inc_be128_ctr(ctr);
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
     }
 }
 
@@ -103,7 +104,7 @@ pub fn aes_xctr(
         for i in 0..AES_BLOCK_SIZE {
             dst[offset + i] = src[offset + i] ^ keystream[i];
         }
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
         offset += AES_BLOCK_SIZE;
         len -= AES_BLOCK_SIZE;
     }
@@ -115,7 +116,7 @@ pub fn aes_xctr(
         for i in 0..len {
             dst[offset + i] = src[offset + i] ^ keystream[i];
         }
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
     }
 }
 
@@ -136,7 +137,7 @@ pub fn aes_xctr_in_place(
         for i in 0..AES_BLOCK_SIZE {
             buf[offset + i] ^= keystream[i];
         }
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
         offset += AES_BLOCK_SIZE;
         len -= AES_BLOCK_SIZE;
     }
@@ -148,7 +149,7 @@ pub fn aes_xctr_in_place(
         for i in 0..len {
             buf[offset + i] ^= keystream[i];
         }
-        keystream.fill(0);
+        memzero_explicit(&mut keystream);
     }
 }
 

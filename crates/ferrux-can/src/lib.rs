@@ -26,6 +26,8 @@ pub const CAN_EFF_FLAG: u32 = 0x8000_0000;
 pub const CAN_RTR_FLAG: u32 = 0x4000_0000;
 /// Error message frame flag.
 pub const CAN_ERR_FLAG: u32 = 0x2000_0000;
+/// Inverted filter flag (set in `CanFilter::can_id` to negate the match).
+pub const CAN_INV_FILTER: u32 = 0x2000_0000;
 
 /// Mask for standard 11-bit CAN identifier.
 pub const CAN_SFF_MASK: u32 = 0x0000_07FF;
@@ -123,17 +125,19 @@ impl CanFrame {
 
     #[must_use]
     pub const fn id_value(&self) -> u32 {
-        if self.is_extended() {
+        if self.is_extended() || self.is_error() {
             self.can_id & CAN_EFF_MASK
         } else {
             self.can_id & CAN_SFF_MASK
         }
     }
 
-    /// Encodes the frame into the first 16 bytes of `dst` in little-endian layout.
+    /// Encodes the frame into the first 16 bytes of `dst` in little-endian layout,
+    /// zeroing unused padding bytes `data[can_dlc..]`.
     pub fn encode(&self, dst: &mut [u8]) -> Result<usize, Errno> {
         validate_can_id(self.can_id)?;
-        if usize::from(self.can_dlc) > CAN_MAX_DLEN {
+        let dlc = usize::from(self.can_dlc);
+        if dlc > CAN_MAX_DLEN {
             return Err(Errno::Einval);
         }
         if dst.len() < CAN_FRAME_LEN {
@@ -153,12 +157,16 @@ impl CanFrame {
             *b = self.len8_dlc;
         }
         if let Some(data_dst) = dst.get_mut(8..CAN_FRAME_LEN) {
-            data_dst.copy_from_slice(&self.data);
+            data_dst.fill(0);
+            if let (Some(d), Some(s)) = (data_dst.get_mut(..dlc), self.data.get(..dlc)) {
+                d.copy_from_slice(s);
+            }
         }
         Ok(CAN_FRAME_LEN)
     }
 
-    /// Decodes a 16-byte little-endian classical CAN frame from `src`.
+    /// Decodes a 16-byte little-endian classical CAN frame from `src`,
+    /// zeroing unused padding bytes `data[can_dlc..]`.
     pub fn decode(src: &[u8]) -> Result<Self, Errno> {
         if src.len() < CAN_FRAME_LEN {
             return Err(Errno::Einval);
@@ -166,7 +174,8 @@ impl CanFrame {
         let can_id = read_u32_le(src, 0)?;
         validate_can_id(can_id)?;
         let can_dlc = *src.get(4).ok_or(Errno::Einval)?;
-        if usize::from(can_dlc) > CAN_MAX_DLEN {
+        let dlc = usize::from(can_dlc);
+        if dlc > CAN_MAX_DLEN {
             return Err(Errno::Einval);
         }
         let pad = *src.get(5).ok_or(Errno::Einval)?;
@@ -174,7 +183,9 @@ impl CanFrame {
         let len8_dlc = *src.get(7).ok_or(Errno::Einval)?;
         let data_slice = src.get(8..CAN_FRAME_LEN).ok_or(Errno::Einval)?;
         let mut data = [0u8; CAN_MAX_DLEN];
-        data.copy_from_slice(data_slice);
+        if let (Some(d), Some(s)) = (data.get_mut(..dlc), data_slice.get(..dlc)) {
+            d.copy_from_slice(s);
+        }
         Ok(Self {
             can_id,
             can_dlc,
@@ -222,8 +233,13 @@ impl Default for CanFdFrame {
 
 impl CanFdFrame {
     /// Constructs a validated CAN FD frame from `can_id`, `flags`, and `payload` (`<= 64` bytes).
+    ///
+    /// Rejects `CAN_RTR_FLAG` because CAN FD does not support remote transmission requests.
     pub fn new(can_id: u32, flags: u8, payload: &[u8]) -> Result<Self, Errno> {
         validate_can_id(can_id)?;
+        if (can_id & CAN_RTR_FLAG) != 0 {
+            return Err(Errno::Einval);
+        }
         if (flags & !CANFD_VALID_FLAGS) != 0 || payload.len() > CANFD_MAX_DLEN {
             return Err(Errno::Einval);
         }
@@ -259,17 +275,22 @@ impl CanFdFrame {
 
     #[must_use]
     pub const fn id_value(&self) -> u32 {
-        if self.is_extended() {
+        if self.is_extended() || self.is_error() {
             self.can_id & CAN_EFF_MASK
         } else {
             self.can_id & CAN_SFF_MASK
         }
     }
 
-    /// Encodes the frame into the first 72 bytes of `dst` in little-endian layout.
+    /// Encodes the frame into the first 72 bytes of `dst` in little-endian layout,
+    /// rejecting `CAN_RTR_FLAG` and zeroing unused padding bytes `data[len..]`.
     pub fn encode(&self, dst: &mut [u8]) -> Result<usize, Errno> {
         validate_can_id(self.can_id)?;
-        if (self.flags & !CANFD_VALID_FLAGS) != 0 || usize::from(self.len) > CANFD_MAX_DLEN {
+        let len = usize::from(self.len);
+        if (self.can_id & CAN_RTR_FLAG) != 0
+            || (self.flags & !CANFD_VALID_FLAGS) != 0
+            || len > CANFD_MAX_DLEN
+        {
             return Err(Errno::Einval);
         }
         if dst.len() < CANFD_FRAME_LEN {
@@ -289,20 +310,28 @@ impl CanFdFrame {
             *b = self.res1;
         }
         if let Some(data_dst) = dst.get_mut(8..CANFD_FRAME_LEN) {
-            data_dst.copy_from_slice(&self.data);
+            data_dst.fill(0);
+            if let (Some(d), Some(s)) = (data_dst.get_mut(..len), self.data.get(..len)) {
+                d.copy_from_slice(s);
+            }
         }
         Ok(CANFD_FRAME_LEN)
     }
 
-    /// Decodes a 72-byte little-endian CAN FD frame from `src`.
+    /// Decodes a 72-byte little-endian CAN FD frame from `src`,
+    /// rejecting `CAN_RTR_FLAG` and zeroing unused padding bytes `data[len..]`.
     pub fn decode(src: &[u8]) -> Result<Self, Errno> {
         if src.len() < CANFD_FRAME_LEN {
             return Err(Errno::Einval);
         }
         let can_id = read_u32_le(src, 0)?;
         validate_can_id(can_id)?;
+        if (can_id & CAN_RTR_FLAG) != 0 {
+            return Err(Errno::Einval);
+        }
         let len = *src.get(4).ok_or(Errno::Einval)?;
-        if usize::from(len) > CANFD_MAX_DLEN {
+        let len_usize = usize::from(len);
+        if len_usize > CANFD_MAX_DLEN {
             return Err(Errno::Einval);
         }
         let flags = *src.get(5).ok_or(Errno::Einval)?;
@@ -313,7 +342,9 @@ impl CanFdFrame {
         let res1 = *src.get(7).ok_or(Errno::Einval)?;
         let data_slice = src.get(8..CANFD_FRAME_LEN).ok_or(Errno::Einval)?;
         let mut data = [0u8; CANFD_MAX_DLEN];
-        data.copy_from_slice(data_slice);
+        if let (Some(d), Some(s)) = (data.get_mut(..len_usize), data_slice.get(..len_usize)) {
+            d.copy_from_slice(s);
+        }
         Ok(Self {
             can_id,
             len,
@@ -343,10 +374,31 @@ pub struct CanFilter {
 }
 
 impl CanFilter {
-    /// Returns `true` when `(rx_id & can_mask) == (can_id & can_mask)`.
+    /// Evaluates the SocketCAN filter against `rx_id`, matching Linux `net/can/af_can.c`:
+    /// - Error-frame filters (`can_mask & CAN_ERR_FLAG != 0`) match ONLY error frames
+    ///   (`rx_id & CAN_ERR_FLAG != 0`) with `(rx_id & (can_mask & CAN_ERR_MASK)) != 0`.
+    /// - Normal filters never match error frames.
+    /// - Inverted filters (`can_id & CAN_INV_FILTER != 0`) negate the normal match result
+    ///   with `CAN_INV_FILTER` stripped from the compared ID.
     #[must_use]
     pub const fn matches(&self, rx_id: u32) -> bool {
-        (rx_id & self.can_mask) == (self.can_id & self.can_mask)
+        if (self.can_mask & CAN_ERR_FLAG) != 0 {
+            if (rx_id & CAN_ERR_FLAG) == 0 {
+                return false;
+            }
+            return (rx_id & (self.can_mask & CAN_ERR_MASK)) != 0;
+        }
+        if (rx_id & CAN_ERR_FLAG) != 0 {
+            return false;
+        }
+        let inv = (self.can_id & CAN_INV_FILTER) != 0;
+        let mut mask = self.can_mask & !CAN_ERR_FLAG;
+        if (mask & CAN_EFF_FLAG) != 0 && (self.can_id & CAN_EFF_FLAG) == 0 {
+            mask &= CAN_SFF_MASK | CAN_EFF_FLAG | CAN_RTR_FLAG;
+        }
+        let filter_id = (self.can_id & !CAN_INV_FILTER) & mask;
+        let matched = (rx_id & mask) == filter_id;
+        if inv { !matched } else { matched }
     }
 
     fn hash_into(&self, hasher: &mut DeterministicHasher) {

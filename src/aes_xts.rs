@@ -4,19 +4,37 @@
 //! Keys are 32, 48, or 64 bytes. Length must be at least 16. A non-multiple of
 //! 16 uses ciphertext stealing. The tweak is updated after whole-block calls.
 
+use core::fmt;
+
 use crate::aes::{
     AES_BLOCK_SIZE, AesEnckey, AesKey, aes_decrypt, aes_encrypt, aes_prepareenckey, aes_preparekey,
 };
 use crate::errno::Errno;
+use crate::memneq::{crypto_memneq, memzero_explicit};
 
 /// Linux `XTS_FORBID_WEAK_KEYS`.
 pub const XTS_FORBID_WEAK_KEYS: i32 = 1;
 
 /// Linux `aes_xts_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesXtsKey {
     main_key: AesKey,
     tweak_key: AesEnckey,
+}
+
+impl fmt::Debug for AesXtsKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesXtsKey")
+            .field("main_key", &"[REDACTED]")
+            .field("tweak_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for AesXtsKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl AesXtsKey {
@@ -32,7 +50,7 @@ impl AesXtsKey {
     /// Linux `aes_xts_zeroize_key`.
     pub fn zeroize(&mut self) {
         self.main_key.zeroize();
-        self.tweak_key = AesEnckey::new();
+        self.tweak_key.zeroize();
     }
 }
 
@@ -47,7 +65,7 @@ fn xts_verify_key(key: &[u8], flags: i32) -> Result<(), Errno> {
         return Err(Errno::Inval);
     }
     let half = key.len() / 2;
-    if (flags & XTS_FORBID_WEAK_KEYS) != 0 && key[..half] == key[half..] {
+    if (flags & XTS_FORBID_WEAK_KEYS) != 0 && crypto_memneq(&key[..half], &key[half..], half) == 0 {
         return Err(Errno::Inval);
     }
     Ok(())
@@ -77,7 +95,7 @@ fn gf128mul_x_ble(tweak: &mut [u8; AES_BLOCK_SIZE]) {
     let a = u64::from_le_bytes([
         tweak[8], tweak[9], tweak[10], tweak[11], tweak[12], tweak[13], tweak[14], tweak[15],
     ]);
-    let mask = if (a as i64) < 0 { 0x87 } else { 0 };
+    let mask = (((a as i64) >> 63) as u64) & 0x87;
     tweak[..8].copy_from_slice(&((b << 1) ^ mask).to_le_bytes());
     tweak[8..].copy_from_slice(&((a << 1) | (b >> 63)).to_le_bytes());
 }
@@ -117,7 +135,7 @@ fn crypt_nocts(
         offset += AES_BLOCK_SIZE;
     }
     *tweak = t;
-    t.fill(0);
+    memzero_explicit(&mut t);
 }
 
 fn crypt_nocts_in_place(
@@ -150,7 +168,7 @@ fn crypt_nocts_in_place(
         offset += AES_BLOCK_SIZE;
     }
     *tweak = t;
-    t.fill(0);
+    memzero_explicit(&mut t);
 }
 
 fn encrypt_cts(
@@ -181,7 +199,7 @@ fn encrypt_cts(
     let mut out = [0u8; AES_BLOCK_SIZE];
     aes_encrypt(&key.main_key.enc, &mut out, &block);
     xor_block(&mut dst[last..nocts_len], &out, tweak);
-    partial.fill(0);
+    memzero_explicit(&mut partial);
 }
 
 fn decrypt_cts(
@@ -228,8 +246,8 @@ fn decrypt_cts(
     );
     aes_decrypt(&key.main_key, &mut out, &block);
     xor_block(&mut dst[nocts_len..nocts_len + AES_BLOCK_SIZE], &out, tweak);
-    next.fill(0);
-    partial.fill(0);
+    memzero_explicit(&mut next);
+    memzero_explicit(&mut partial);
 }
 
 /// Linux `aes_xts_encrypt`.
@@ -299,6 +317,10 @@ pub fn aes_xts_encrypt_in_place(
         let mut out = [0u8; AES_BLOCK_SIZE];
         aes_encrypt(&key.main_key.enc, &mut out, &block);
         xor_block(&mut buf[last..nocts_len], &out, tweak);
+        memzero_explicit(&mut partial);
+        memzero_explicit(&mut stolen);
+        memzero_explicit(&mut block);
+        memzero_explicit(&mut out);
         return;
     }
     crypt_nocts_in_place(buf, len, tweak, key, cont, true);
@@ -316,12 +338,49 @@ pub fn aes_xts_decrypt_in_place(
         return;
     }
     if !len.is_multiple_of(AES_BLOCK_SIZE) {
-        let mut tmp = [0u8; 64];
-        if len <= tmp.len() {
-            tmp[..len].copy_from_slice(buf);
-            aes_xts_decrypt(buf, &tmp[..len], tweak, key, cont);
-            tmp[..len].fill(0);
+        let partial_len = len % AES_BLOCK_SIZE;
+        let nocts_len = (len - partial_len) - AES_BLOCK_SIZE;
+        let mut partial = [0u8; AES_BLOCK_SIZE];
+        partial[..partial_len].copy_from_slice(&buf[len - partial_len..len]);
+        let mut last_ct = [0u8; AES_BLOCK_SIZE];
+        last_ct.copy_from_slice(&buf[nocts_len..nocts_len + AES_BLOCK_SIZE]);
+
+        if nocts_len != 0 {
+            crypt_nocts_in_place(buf, nocts_len, tweak, key, cont, false);
+        } else if !cont {
+            let input = *tweak;
+            aes_encrypt(&key.tweak_key, tweak, &input);
         }
+
+        let mut next = *tweak;
+        gf128mul_x_ble(&mut next);
+        let mut block = [0u8; AES_BLOCK_SIZE];
+        xor_block(&mut block, &last_ct, &next);
+        let mut out = [0u8; AES_BLOCK_SIZE];
+        aes_decrypt(&key.main_key, &mut out, &block);
+        xor_block(&mut buf[nocts_len..nocts_len + AES_BLOCK_SIZE], &out, &next);
+
+        let mut stolen = [0u8; AES_BLOCK_SIZE];
+        stolen.copy_from_slice(&buf[nocts_len..nocts_len + AES_BLOCK_SIZE]);
+        buf[nocts_len + AES_BLOCK_SIZE..len].copy_from_slice(&stolen[..partial_len]);
+        buf[nocts_len..nocts_len + partial_len].copy_from_slice(&partial[..partial_len]);
+        buf[nocts_len + partial_len..nocts_len + AES_BLOCK_SIZE]
+            .copy_from_slice(&stolen[partial_len..AES_BLOCK_SIZE]);
+
+        xor_block(
+            &mut block,
+            &buf[nocts_len..nocts_len + AES_BLOCK_SIZE],
+            tweak,
+        );
+        aes_decrypt(&key.main_key, &mut out, &block);
+        xor_block(&mut buf[nocts_len..nocts_len + AES_BLOCK_SIZE], &out, tweak);
+
+        memzero_explicit(&mut next);
+        memzero_explicit(&mut partial);
+        memzero_explicit(&mut last_ct);
+        memzero_explicit(&mut stolen);
+        memzero_explicit(&mut block);
+        memzero_explicit(&mut out);
         return;
     }
     crypt_nocts_in_place(buf, len, tweak, key, cont, false);
@@ -517,7 +576,8 @@ mod tests {
             aes_xts_preparekey(&mut key, &weak, XTS_FORBID_WEAK_KEYS),
             Err(Errno::Inval)
         );
-        assert_eq!(key, AesXtsKey::new());
+        assert_eq!(key.main_key.enc.len, 0);
+        assert_eq!(key.tweak_key.len, 0);
         aes_xts_preparekey(&mut key, &weak, 0).unwrap();
 
         let fips_key = [
@@ -560,5 +620,42 @@ mod tests {
         aes_xts_encrypt(&mut streamed[..16], &ptext2[..16], &mut tweak, &key, false);
         aes_xts_encrypt(&mut streamed[16..], &ptext2[16..], &mut tweak, &key, true);
         assert_eq!(streamed, oneshot);
+    }
+
+    #[test]
+    fn aes_xts_decrypt_in_place_handles_cts_over_64_bytes() {
+        let raw_key = [
+            0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+            0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c,
+            0x2d, 0x2e, 0x2f, 0x30,
+        ];
+        let iv = [
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+            0x0f, 0x10,
+        ];
+        let mut key = AesXtsKey::new();
+        aes_xts_preparekey(&mut key, &raw_key, XTS_FORBID_WEAK_KEYS).unwrap();
+        let plain_all = seq256();
+        for len in [17usize, 33, 63, 65, 79, 81, 100, 127, 255] {
+            let mut ct_ref = [0u8; 256];
+            let mut tweak = iv;
+            aes_xts_encrypt(
+                &mut ct_ref[..len],
+                &plain_all[..len],
+                &mut tweak,
+                &key,
+                false,
+            );
+
+            let mut buf = [0u8; 256];
+            buf[..len].copy_from_slice(&plain_all[..len]);
+            tweak = iv;
+            aes_xts_encrypt_in_place(&mut buf[..len], &mut tweak, &key, false);
+            assert_eq!(&buf[..len], &ct_ref[..len], "encrypt in place len={len}");
+
+            tweak = iv;
+            aes_xts_decrypt_in_place(&mut buf[..len], &mut tweak, &key, false);
+            assert_eq!(&buf[..len], &plain_all[..len], "decrypt in place len={len}");
+        }
     }
 }

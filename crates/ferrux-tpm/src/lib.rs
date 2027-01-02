@@ -219,24 +219,34 @@ impl TpmRspHeader {
     }
 }
 
-/// Returns `true` if `locality` (`0..=4`) is permitted to extend `pcr_idx`.
+/// Returns `true` if `locality` (`0..=4`) is permitted to extend `pcr_idx`
+/// per the TCG PC Client Platform TPM Profile (PTP) PCR locality matrix:
+/// - PCRs `0..=16`, `23`: localities `0..=4`
+/// - PCRs `17..=18`: localities `2..=4`
+/// - PCR `19`: localities `2..=3`
+/// - PCR `20`: localities `1..=3`
+/// - PCRs `21..=22`: locality `2` only
 #[must_use]
 pub const fn extend_allowed(pcr_idx: usize, locality: u8) -> bool {
     if pcr_idx >= TPM_PCR_COUNT || locality > TPM_MAX_LOCALITY {
         return false;
     }
     match pcr_idx {
-        17..=20 => locality >= 1,
-        21..=22 => locality >= 2,
+        17 | 18 => matches!(locality, 2..=4),
+        19 => matches!(locality, 2..=3),
+        20 => matches!(locality, 1..=3),
+        21 | 22 => locality == 2,
         _ => true,
     }
 }
 
-/// Returns `true` if `locality` (`0..=4`) is permitted to reset `pcr_idx`.
-///
-/// Static PCRs `0..=15` are never resettable. Debug/application PCRs `16` and
-/// `23` are resettable at localities `0..=4`. DRTM PCRs `17..=22` are
-/// resettable only at locality `4`.
+/// Returns `true` if `locality` (`0..=4`) is permitted to reset `pcr_idx`
+/// per the TCG PC Client Platform TPM Profile (PTP) PCR locality matrix:
+/// - PCRs `0..=15`: never resettable
+/// - PCRs `16`, `23`: localities `0..=4`
+/// - PCRs `17..=19`: locality `4` only
+/// - PCR `20`: localities `2` or `4`
+/// - PCRs `21..=22`: locality `2` only
 #[must_use]
 pub const fn reset_allowed(pcr_idx: usize, locality: u8) -> bool {
     if pcr_idx >= TPM_PCR_COUNT || locality > TPM_MAX_LOCALITY {
@@ -244,38 +254,23 @@ pub const fn reset_allowed(pcr_idx: usize, locality: u8) -> bool {
     }
     match pcr_idx {
         16 | 23 => true,
-        17..=22 => locality == TPM_MAX_LOCALITY,
+        17..=19 => locality == 4,
+        20 => locality == 2 || locality == 4,
+        21 | 22 => locality == 2,
         _ => false,
     }
 }
 
-/// Deterministic software mixing replacing SHA-256 extend for this `no_std`,
-/// zero-dependency state-machine model.
-///
-/// Uses four domain-separated FNV-1a 64-bit lanes over `(pcr_idx, old, digest)`.
-fn mix_pcr_digest(
-    pcr_idx: usize,
+/// Computes the standard TPM 2.0 SHA-256 PCR extend: `SHA-256(old_pcr || incoming)`.
+fn sha256_pcr_extend(
     old: &[u8; TPM_DIGEST_SIZE],
     incoming: &[u8; TPM_DIGEST_SIZE],
 ) -> [u8; TPM_DIGEST_SIZE] {
+    let mut ctx = ferrux::sha256::sha256_init();
+    ferrux::sha256::sha256_update(&mut ctx, old);
+    ferrux::sha256::sha256_update(&mut ctx, incoming);
     let mut out = [0u8; TPM_DIGEST_SIZE];
-    let idx_u32 = u32::try_from(pcr_idx).unwrap_or(0);
-    for lane in 0u32..4 {
-        let mut h = DeterministicHasher::new();
-        h.write_u32(0x5043_5232 ^ lane.wrapping_mul(0x9E37_79B9));
-        h.write_u32(idx_u32);
-        h.write_bytes(old);
-        h.write_bytes(incoming);
-        h.write_u32(lane);
-        let word = h.finish().to_le_bytes();
-        let start = (lane as usize).saturating_mul(8);
-        let end = start.saturating_add(8);
-        if let Some(dst) = out.get_mut(start..end) {
-            for (d, &s) in dst.iter_mut().zip(word.iter()) {
-                *d = s;
-            }
-        }
-    }
+    ferrux::sha256::sha256_final(&mut ctx, &mut out);
     out
 }
 
@@ -333,7 +328,7 @@ impl PcrBank {
             return Err(Errno::Eperm);
         }
         let slot = self.pcrs.get_mut(pcr_idx).ok_or(Errno::Einval)?;
-        let next = mix_pcr_digest(pcr_idx, slot, digest);
+        let next = sha256_pcr_extend(slot, digest);
         *slot = next;
         if let Some(cnt) = self.extend_counts.get_mut(pcr_idx) {
             *cnt = cnt.saturating_add(1);

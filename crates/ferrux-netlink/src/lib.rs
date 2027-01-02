@@ -59,8 +59,10 @@ pub const NLM_F_DUMP: u16 = NLM_F_ROOT | NLM_F_MATCH;
 pub const NLA_F_NESTED: u16 = 1 << 15;
 /// Attribute flag: payload is stored in network byte order.
 pub const NLA_F_NET_BYTEORDER: u16 = 1 << 14;
+/// Mask of all valid `NLA_F_*` attribute flags.
+pub const NLA_FLAGS_MASK: u16 = NLA_F_NESTED | NLA_F_NET_BYTEORDER;
 /// Mask extracting the base attribute type without `NLA_F_*` flags.
-pub const NLA_TYPE_MASK: u16 = !(NLA_F_NESTED | NLA_F_NET_BYTEORDER);
+pub const NLA_TYPE_MASK: u16 = !NLA_FLAGS_MASK;
 
 /// Rounds `len` up to a 4-byte boundary (`align` must be a non-zero power of two).
 const fn align_up_4(len: usize) -> Result<usize, Errno> {
@@ -309,11 +311,13 @@ impl<'a> Iterator for NlMsgIter<'a> {
                 return Some(Err(e));
             }
         };
-        if aligned > self.remaining.len() {
-            self.remaining = &[];
-            return Some(Err(Errno::Einval));
-        }
-        self.remaining = self.remaining.get(aligned..).unwrap_or(&[]);
+        // Match Linux `NLMSG_OK` / `NLMSG_NEXT`: an unpadded final message is valid
+        // as long as `msg_len <= remaining.len()`; advance past aligned padding if present.
+        self.remaining = if aligned >= self.remaining.len() {
+            &[]
+        } else {
+            self.remaining.get(aligned..).unwrap_or(&[])
+        };
         Some(Ok((hdr, payload)))
     }
 }
@@ -507,11 +511,13 @@ impl<'a> Iterator for NlAttrIter<'a> {
                 return Some(Err(e));
             }
         };
-        if aligned > self.remaining.len() {
-            self.remaining = &[];
-            return Some(Err(Errno::Einval));
-        }
-        self.remaining = self.remaining.get(aligned..).unwrap_or(&[]);
+        // Match Linux `nla_ok` / `nla_next`: an unpadded final attribute is valid
+        // when `len_usize <= remaining.len()`.
+        self.remaining = if aligned >= self.remaining.len() {
+            &[]
+        } else {
+            self.remaining.get(aligned..).unwrap_or(&[])
+        };
         Some(Ok(NlAttr {
             nla_len,
             raw_type,
@@ -564,7 +570,7 @@ impl<'a> NlAttrBuilder<'a> {
             .buf
             .get_mut(self.cursor..next_cursor)
             .ok_or(Errno::Enospc)?;
-        let raw_type = (attr_type & NLA_TYPE_MASK) | flags;
+        let raw_type = (attr_type & NLA_TYPE_MASK) | (flags & NLA_FLAGS_MASK);
         write_u16_le(target, 0, nla_len)?;
         write_u16_le(target, 2, raw_type)?;
         if let Some(p_dst) = target.get_mut(NLA_HDRLEN..unaligned_len) {

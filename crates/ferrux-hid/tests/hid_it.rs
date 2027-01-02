@@ -186,3 +186,37 @@ fn rejects_truncated_long_and_unbalanced_collections() {
         Err(Errno::Einval)
     );
 }
+
+#[test]
+fn rejects_report_size_count_caps_zero_report_id_and_reserved_tags() -> Result<(), Errno> {
+    // ReportSize <= 256 allowed; 257 rejected.
+    assert!(parse_report_descriptor(&[0x76, 0x00, 0x01, 0x81, 0x02]).is_ok());
+    assert_eq!(
+        parse_report_descriptor(&[0x76, 0x01, 0x01, 0x81, 0x02]),
+        Err(Errno::Einval)
+    );
+
+    // ReportCount <= 12288 (0x3000) allowed; 12289 (0x3001) rejected.
+    assert!(parse_report_descriptor(&[0x96, 0x00, 0x30, 0x81, 0x02]).is_ok());
+    assert_eq!(
+        parse_report_descriptor(&[0x96, 0x01, 0x30, 0x81, 0x02]),
+        Err(Errno::Einval)
+    );
+
+    // ReportId == 0 rejected; ReportId == 1 allowed.
+    assert_eq!(
+        parse_report_descriptor(&[0x85, 0x00, 0x81, 0x02]),
+        Err(Errno::Einval)
+    );
+    let ok_rid = parse_report_descriptor(&[0x85, 0x01, 0x81, 0x02])?;
+    assert!(ok_rid.has_report_id);
+
+    // Reserved tags 0xFC..=0xFF all rejected.
+    for prefix in 0xFCu8..=0xFFu8 {
+        assert_eq!(
+            decode_short_item(&[prefix, 0x00, 0x00, 0x00, 0x00]),
+            Err(Errno::Einval)
+        );
+    }
+    Ok(())
+}

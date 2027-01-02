@@ -10,7 +10,7 @@ pub use select::*;
 
 pub use readiness::{
     EpollNotification, ReadinessProvider, ReadinessSnapshot, ReadinessSource, ReadinessSourceKind,
-    eventfd_readiness, pipe_readiness, socket_readiness, tty_readiness,
+    eventfd_readiness, pipe_readiness, pipe_write_end_readiness, socket_readiness, tty_readiness,
 };
 
 /// Maximum number of watched file descriptors per [`EpollInstance`].
@@ -200,6 +200,7 @@ struct WatchEntry {
 pub struct EpollInstance {
     entries: [Option<WatchEntry>; MAX_EPOLL_WATCHES],
     len: usize,
+    self_fd: Option<Fd>,
 }
 
 impl Default for EpollInstance {
@@ -215,7 +216,30 @@ impl EpollInstance {
         Self {
             entries: [None; MAX_EPOLL_WATCHES],
             len: 0,
+            self_fd: None,
         }
+    }
+
+    /// Creates an empty [`EpollInstance`] bound to its own descriptor `self_fd` so attempts
+    /// to watch itself via [`Self::ctl_add`] are rejected with `Errno::Einval`.
+    #[must_use]
+    pub const fn with_self_fd(self_fd: Fd) -> Self {
+        Self {
+            entries: [None; MAX_EPOLL_WATCHES],
+            len: 0,
+            self_fd: Some(self_fd),
+        }
+    }
+
+    /// Associates this instance with its own file descriptor for self-watch rejection.
+    pub fn set_self_fd(&mut self, self_fd: Fd) {
+        self.self_fd = Some(self_fd);
+    }
+
+    /// Returns the descriptor associated with this epoll instance, if set.
+    #[must_use]
+    pub const fn self_fd(&self) -> Option<Fd> {
+        self.self_fd
     }
 
     /// Returns the number of registered file descriptors.
@@ -254,9 +278,13 @@ impl EpollInstance {
 
     /// Implements `EPOLL_CTL_ADD`: registers `fd` with `event`.
     ///
-    /// Returns `Err(Errno::Eexist)` if `fd` is already registered, or
+    /// Returns `Err(Errno::Einval)` if `fd` matches this instance's own `self_fd`
+    /// (self-watch), `Err(Errno::Eexist)` if `fd` is already registered, or
     /// `Err(Errno::Enospc)` if the interest list is at capacity.
     pub fn ctl_add(&mut self, fd: Fd, event: EpollEvent) -> Result<(), Errno> {
+        if self.self_fd == Some(fd) {
+            return Err(Errno::Einval);
+        }
         if self.find_index(fd).is_some() {
             return Err(Errno::Eexist);
         }
@@ -478,6 +506,9 @@ impl EpollInstance {
             };
             if idx < self.len {
                 let entry = slot.as_ref().ok_or(Errno::Einval)?;
+                if self.self_fd == Some(entry.fd) {
+                    return Err(Errno::Einval);
+                }
                 if let Some(p) = prev_fd
                     && entry.fd <= p
                 {
@@ -499,6 +530,12 @@ impl EpollInstance {
 
     /// Feeds the canonical state of this instance into `hasher`.
     pub fn hash_state(&self, hasher: &mut DeterministicHasher) {
+        if let Some(sfd) = self.self_fd {
+            hasher.write_u32(1);
+            hasher.write_u32(sfd.0);
+        } else {
+            hasher.write_u32(0);
+        }
         hasher.write_u64(u64::try_from(self.len).unwrap_or(0));
         for idx in 0..self.len {
             if let Some(entry) = self.entries.get(idx).and_then(Option::as_ref) {
@@ -584,6 +621,11 @@ impl EpollTable {
         self.instances.insert(EpollInstance::new())
     }
 
+    /// Allocates a new [`EpollInstance`] bound to `self_fd` for self-watch protection.
+    pub fn create_with_fd(&mut self, self_fd: Fd) -> Result<EpollId, Errno> {
+        self.instances.insert(EpollInstance::with_self_fd(self_fd))
+    }
+
     /// Returns a shared reference to the instance identified by `id`.
     #[must_use]
     pub fn get(&self, id: EpollId) -> Option<&EpollInstance> {
@@ -605,6 +647,20 @@ impl EpollTable {
     pub fn ctl_add(&mut self, id: EpollId, fd: Fd, event: EpollEvent) -> Result<(), Errno> {
         let inst = self.instances.get_mut(id).ok_or(Errno::Ebadf)?;
         inst.ctl_add(fd, event)
+    }
+
+    /// Delegates `EPOLL_CTL_ADD` while explicitly rejecting self-watch (`epfd == fd`) with `EINVAL`.
+    pub fn ctl_add_checked(
+        &mut self,
+        id: EpollId,
+        epfd: Fd,
+        fd: Fd,
+        event: EpollEvent,
+    ) -> Result<(), Errno> {
+        if epfd == fd {
+            return Err(Errno::Einval);
+        }
+        self.ctl_add(id, fd, event)
     }
 
     /// Delegates `EPOLL_CTL_MOD` to the instance identified by `id`.

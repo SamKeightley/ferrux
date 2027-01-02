@@ -238,12 +238,18 @@ fn execve_loads_static_et_exec_and_et_dyn_and_closes_cloexec() {
         };
         let cloexec_fd = k.sys_dup3(keep_fd, Fd(9), O_CLOEXEC)?;
 
-        // Block SIGUSR1 and ignore SIGUSR2 before execve.
+        // Block SIGUSR1, ignore SIGUSR2, and catch SIGTERM before execve.
         let mut mask = SigSet::EMPTY;
         mask.insert(Signal::Sigusr1);
         let _ = k.signals.sigprocmask(pid, SigHow::Block, Some(mask))?;
         let ignore = SigAction::new(SigDisposition::Ignore, SigSet::EMPTY, 0)?;
         let _ = k.signals.sigaction(pid, Signal::Sigusr2, Some(ignore))?;
+        let caught = SigAction::new(
+            SigDisposition::Handler(VirtAddr(0x0040_2000)),
+            SigSet::EMPTY,
+            0,
+        )?;
+        let _ = k.signals.sigaction(pid, Signal::Sigterm, Some(caught))?;
 
         let elf_exec = build_elf64_image(ET_EXEC, 0x0040_1000, 0x0040_1000, PF_R | PF_X, false);
         let state = k.sys_execve(
@@ -271,11 +277,15 @@ fn execve_loads_static_et_exec_and_et_dyn_and_closes_cloexec() {
         assert!(pstate.get_fd(keep_fd).is_some());
         assert!(pstate.get_fd(cloexec_fd).is_none());
 
-        // Signal mask preserved; catchable handler reset to default.
+        // Signal mask and SIG_IGN preserved per POSIX; caught handler reset to SIG_DFL.
         let sig = k.signals.get(pid).ok_or(Errno::Esrch)?;
         assert_eq!(sig.blocked, mask);
         assert_eq!(
             sig.actions.get(Signal::Sigusr2).disposition,
+            SigDisposition::Ignore
+        );
+        assert_eq!(
+            sig.actions.get(Signal::Sigterm).disposition,
             SigDisposition::Default
         );
 

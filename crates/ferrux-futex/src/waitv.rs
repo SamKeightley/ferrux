@@ -75,9 +75,7 @@ impl WaitvTable {
             return Err(Errno::Einval);
         }
         for entry in entries {
-            if !entry.key.is_aligned() {
-                return Err(Errno::Einval);
-            }
+            entry.key.validate()?;
             if entry.current_val != entry.expected_val {
                 return Err(Errno::Eagain);
             }
@@ -115,9 +113,7 @@ impl WaitvTable {
         max_wake: usize,
         out: &mut [Pid],
     ) -> Result<usize, Errno> {
-        if !key.is_aligned() {
-            return Err(Errno::Einval);
-        }
+        key.validate()?;
         let limit = max_wake.min(out.len());
         let mut woken = 0usize;
 
@@ -184,9 +180,7 @@ impl WaitvTable {
                 return Err(Errno::Einval);
             }
             for k in g.keys.iter().flatten() {
-                if !k.is_aligned() {
-                    return Err(Errno::Einval);
-                }
+                k.validate()?;
             }
             for other in self.groups.iter().skip(i.saturating_add(1)).flatten() {
                 if other.pid == g.pid || other.seq == g.seq {

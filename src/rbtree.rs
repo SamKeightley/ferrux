@@ -484,7 +484,7 @@ impl<'a, K, V> RbTree<'a, K, V> {
         self.nodes[*parent].right = tmp2;
         self.nodes[sibling].left = Some(*parent);
         if let Some(tmp1) = tmp1 {
-            self.nodes[tmp1].color = Color::Black;
+            self.set_parent_color(tmp1, Some(sibling), Color::Black);
         }
         if let Some(tmp2) = tmp2 {
             self.nodes[tmp2].parent = Some(*parent);
@@ -540,7 +540,7 @@ impl<'a, K, V> RbTree<'a, K, V> {
         self.nodes[*parent].left = tmp2;
         self.nodes[sibling].right = Some(*parent);
         if let Some(tmp1) = tmp1 {
-            self.nodes[tmp1].color = Color::Black;
+            self.set_parent_color(tmp1, Some(sibling), Color::Black);
         }
         if let Some(tmp2) = tmp2 {
             self.nodes[tmp2].parent = Some(*parent);
@@ -551,42 +551,85 @@ impl<'a, K, V> RbTree<'a, K, V> {
 }
 
 #[cfg(test)]
-impl<K, V> RbTree<'_, K, V> {
+impl<K: Ord, V> RbTree<'_, K, V> {
     fn assert_invariants(&self) {
+        let mut count = 0usize;
         if let Some(root) = self.root {
             assert_eq!(self.nodes[root].color, Color::Black);
             assert!(self.nodes[root].parent.is_none());
-            let _ = self.black_height(Some(root));
-            self.assert_red_property(Some(root));
-        } else {
-            assert_eq!(self.len, 0);
+            let _ = self.verify_subtree(Some(root), None, None, None, &mut count);
         }
+        assert_eq!(count, self.len);
+        // Verify forward/reverse iteration matches count and strict sorted order.
+        let mut fwd = 0usize;
+        let mut prev_key: Option<&K> = None;
+        let mut cursor = self.first();
+        while let Some(idx) = cursor {
+            if let Some(pk) = prev_key {
+                assert!(pk < &self.nodes[idx].key);
+            }
+            prev_key = Some(&self.nodes[idx].key);
+            fwd += 1;
+            assert!(fwd <= self.len);
+            cursor = self.next(idx);
+        }
+        assert_eq!(fwd, self.len);
+
+        let mut rev = 0usize;
+        let mut next_key: Option<&K> = None;
+        let mut cursor = self.last();
+        while let Some(idx) = cursor {
+            if let Some(nk) = next_key {
+                assert!(&self.nodes[idx].key < nk);
+            }
+            next_key = Some(&self.nodes[idx].key);
+            rev += 1;
+            assert!(rev <= self.len);
+            cursor = self.prev(idx);
+        }
+        assert_eq!(rev, self.len);
     }
 
-    fn black_height(&self, node: Option<usize>) -> u32 {
+    fn verify_subtree(
+        &self,
+        node: Option<usize>,
+        expected_parent: Option<usize>,
+        min_key: Option<&K>,
+        max_key: Option<&K>,
+        count: &mut usize,
+    ) -> u32 {
         let Some(index) = node else {
             return 1;
         };
+        assert!(self.nodes[index].linked);
+        assert_eq!(self.nodes[index].parent, expected_parent);
+        if let Some(lo) = min_key {
+            assert!(lo < &self.nodes[index].key);
+        }
+        if let Some(hi) = max_key {
+            assert!(&self.nodes[index].key < hi);
+        }
         if self.nodes[index].color == Color::Red {
             assert_eq!(self.color(self.nodes[index].left), Color::Black);
             assert_eq!(self.color(self.nodes[index].right), Color::Black);
         }
-        let left = self.black_height(self.nodes[index].left);
-        let right = self.black_height(self.nodes[index].right);
+        *count += 1;
+        let left = self.verify_subtree(
+            self.nodes[index].left,
+            Some(index),
+            min_key,
+            Some(&self.nodes[index].key),
+            count,
+        );
+        let right = self.verify_subtree(
+            self.nodes[index].right,
+            Some(index),
+            Some(&self.nodes[index].key),
+            max_key,
+            count,
+        );
         assert_eq!(left, right);
         left + u32::from(self.nodes[index].color == Color::Black)
-    }
-
-    fn assert_red_property(&self, node: Option<usize>) {
-        let Some(index) = node else {
-            return;
-        };
-        if self.nodes[index].color == Color::Red {
-            assert_ne!(self.color(self.nodes[index].left), Color::Red);
-            assert_ne!(self.color(self.nodes[index].right), Color::Red);
-        }
-        self.assert_red_property(self.nodes[index].left);
-        self.assert_red_property(self.nodes[index].right);
     }
 }
 
@@ -663,5 +706,51 @@ mod tests {
         assert_eq!(tree.prev(second), Some(first));
         assert_eq!(tree.next(last), None);
         assert_eq!(tree.prev(first), None);
+    }
+
+    #[test]
+    fn erase_case3_to_case4_preserves_parent_pointers_and_invariants() {
+        // Explicit left and right Case 3->4 triggers plus multi-seed stress test.
+        let mut state = 0x1234_5678u32;
+        let next_rand = |s: &mut u32| -> usize {
+            *s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            (*s >> 16) as usize
+        };
+
+        for round in 0..40 {
+            let mut nodes: [RbNode<u32, u32>; 32] =
+                core::array::from_fn(|i| RbNode::new(i as u32, i as u32));
+            let mut order: [usize; 32] = core::array::from_fn(|i| i);
+            // Fisher-Yates shuffle for insertion order.
+            for i in (1..32).rev() {
+                let j = next_rand(&mut state) % (i + 1);
+                order.swap(i, j);
+            }
+            let mut erase_order = order;
+            for i in (1..32).rev() {
+                let j = next_rand(&mut state) % (i + 1);
+                erase_order.swap(i, j);
+            }
+            if round == 0 {
+                // Ascending insert, descending erase.
+                order = core::array::from_fn(|i| i);
+                erase_order = core::array::from_fn(|i| 31 - i);
+            } else if round == 1 {
+                // Descending insert, ascending erase.
+                order = core::array::from_fn(|i| 31 - i);
+                erase_order = core::array::from_fn(|i| i);
+            }
+            let mut tree = RbTree::new(&mut nodes);
+            for &idx in &order {
+                tree.insert(idx).unwrap();
+                tree.assert_invariants();
+            }
+            for &idx in &erase_order {
+                tree.erase(idx).unwrap();
+                tree.assert_invariants();
+                assert_eq!(tree.find(&(idx as u32)), None);
+            }
+            assert!(tree.is_empty());
+        }
     }
 }

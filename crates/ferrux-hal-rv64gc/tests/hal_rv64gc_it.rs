@@ -221,3 +221,107 @@ fn mock_backend_page_table_contract_invariants_and_determinism() -> Result<(), E
 
     Ok(())
 }
+
+#[test]
+fn rv64_forbids_user_higher_half_branch_uad_bad_sstatus_clint_oob_and_plic_threshold()
+-> Result<(), Errno> {
+    use ferrux_hal_rv64gc::csr::{SSTATUS_FS_MASK, SSTATUS_SD};
+    use ferrux_hal_rv64gc::irq::CLINT_MAX_HARTS;
+    use ferrux_hal_rv64gc::paging::{PTE_A, PTE_D};
+
+    // Non-leaf (branch) PTE with U, A, or D bit set must fail verify_invariants.
+    let base_branch = SvPte::branch(PhysAddr(0x8030_0000))?;
+    assert_eq!(
+        SvPte(base_branch.raw() | PTE_U).verify_invariants(),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        SvPte(base_branch.raw() | PTE_A).verify_invariants(),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        SvPte(base_branch.raw() | PTE_D).verify_invariants(),
+        Err(Errno::Einval)
+    );
+
+    // Higher-half (kernel) VA with PTE_U=1 forbidden in verify_for_va and map_page.
+    let rw = ProtFlags {
+        read: true,
+        write: true,
+        exec: false,
+    };
+    let u_leaf = SvPte::leaf(PhysAddr(0x8100_0000), PteFlags::from_prot(rw, true, false)?)?;
+    assert_eq!(
+        u_leaf.verify_for_va(PagingMode::Sv39, VirtAddr(0xffff_ffc0_0000_1000)),
+        Err(Errno::Eperm)
+    );
+
+    let mut backend: MockRv64Backend<8> =
+        MockRv64Backend::new(PagingMode::Sv39, Asid(1), PhysAddr(0x8020_0000))?;
+    assert_eq!(
+        backend.map_page(
+            Pid(1),
+            VirtAddr(0xffff_ffc0_0000_1000),
+            PhysAddr(0x8100_0000),
+            rw
+        ),
+        Err(Errno::Eperm)
+    );
+
+    // Sstatus validation: reject missing UXL=64, reserved bits, inconsistent SD, and SUM on U-return.
+    assert_eq!(Sstatus(0).validate(), Err(Errno::Einval));
+    assert_eq!(
+        Sstatus(SSTATUS_UXL_64 | (1u64 << 40)).validate(),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        Sstatus(SSTATUS_UXL_64 | SSTATUS_SD).validate(),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        Sstatus(SSTATUS_UXL_64 | SSTATUS_FS_MASK).validate(),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        Sstatus(SSTATUS_UXL_64 | SSTATUS_FS_MASK | SSTATUS_SD).validate(),
+        Ok(())
+    );
+    assert_eq!(
+        Sstatus::new_user_return(true)
+            .with_sum(true)
+            .sret_transition(),
+        Err(Errno::Eperm)
+    );
+    let after_sret = Sstatus::new_user_return(true).sret_transition()?;
+    assert!(after_sret.sie());
+    assert!(after_sret.spie());
+    assert!(!after_sret.spp_supervisor());
+    assert_eq!(backend.set_sstatus(Sstatus(0)), Err(Errno::Einval));
+
+    // CLINT hart ID bounds prevent msip/mtimecmp aliasing into mtime.
+    let clint = ClintLayout::new(PhysAddr(CLINT_DEFAULT_BASE))?;
+    assert!(clint.msip_addr(CLINT_MAX_HARTS.saturating_sub(1)).is_ok());
+    assert_eq!(clint.msip_addr(CLINT_MAX_HARTS), Err(Errno::Erange));
+    assert!(
+        clint
+            .mtimecmp_addr(CLINT_MAX_HARTS.saturating_sub(1))
+            .is_ok()
+    );
+    assert_eq!(clint.mtimecmp_addr(CLINT_MAX_HARTS), Err(Errno::Erange));
+
+    // PLIC claim enforces priority > threshold and highest-priority selection.
+    backend.plic_set_enabled(5, true)?;
+    backend.plic_set_enabled(12, true)?;
+    backend.plic_set_priority(5, 2)?;
+    backend.plic_set_priority(12, 5)?;
+    backend.plic_raise_irq(5)?;
+    backend.plic_raise_irq(12)?;
+    backend.plic_set_threshold(5);
+    assert_eq!(backend.plic_claim(), None);
+    backend.plic_set_threshold(2);
+    assert_eq!(backend.plic_claim(), Some(12));
+    assert_eq!(backend.plic_claim(), None);
+    backend.plic_set_threshold(1);
+    assert_eq!(backend.plic_claim(), Some(5));
+    Ok(())
+}

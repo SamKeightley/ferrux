@@ -13,7 +13,7 @@
 //!   with [`MockX86Hal::verify_invariants`] and [`MockX86Hal::hash_state`].
 
 use ferrux_abi::ProtFlags;
-use ferrux_hal_tcb::{IoMemRegion, IoPortRange, PageTableContract, PhysAddr};
+use ferrux_hal_tcb::{IoMemRegion, IoPortRange, PageTableContract, PhysAddr, RingBSubstrateGrant};
 use ferrux_types::{DeterministicHasher, Errno, PAGE_MASK, PAGE_SIZE, Pid, VirtAddr};
 
 /// Number of entries in each 4 KiB `x86_64` paging table level (PML4, PDPT, PD, PT).
@@ -361,9 +361,9 @@ pub struct TssDescriptor64 {
 }
 
 impl TssDescriptor64 {
-    /// Builds a 64-bit Available TSS descriptor (type `0x9`, DPL 0, Present).
+    /// Builds a 64-bit Available TSS descriptor (type `0x9`, DPL 0, Present) with canonical base.
     pub const fn new(base: u64, limit: u32) -> Result<Self, Errno> {
-        if limit == 0 || limit > 0x000F_FFFF {
+        if !is_canonical_va(base) || limit == 0 || limit > 0x000F_FFFF {
             return Err(Errno::Einval);
         }
         let limit_lo = (limit as u64) & 0xFFFF;
@@ -393,11 +393,13 @@ impl TssDescriptor64 {
         (limit_lo | (limit_hi << 16)) as u32
     }
 
-    /// Returns `true` when the Present bit is set and type equals `0x9`.
+    /// Returns `true` when the Present bit is set, type equals `0x9`, and `base` is canonical.
     #[must_use]
     pub const fn is_valid(self) -> bool {
         let access = (self.low >> 40) & 0xFF;
-        access == 0x89 && self.limit() >= (TSS_SIZE_BYTES.saturating_sub(1) as u32)
+        access == 0x89
+            && is_canonical_va(self.base())
+            && self.limit() >= (TSS_SIZE_BYTES.saturating_sub(1) as u32)
     }
 }
 
@@ -649,8 +651,18 @@ impl IdtLayout {
         }
     }
 
+    /// Returns `true` if `dpl` is permitted for interrupt `vector`.
+    /// Only `DPL 0` is allowed generally; `DPL 3` is restricted to `int3` (3) and `int 0x80`.
+    #[must_use]
+    pub const fn is_allowed_dpl(vector: u8, dpl: u8) -> bool {
+        dpl == 0 || (dpl == 3 && (vector == 3 || vector == 0x80))
+    }
+
     /// Installs an entry at interrupt `vector`.
     pub fn set_entry(&mut self, vector: u8, entry: IdtEntry64) -> Result<(), Errno> {
+        if entry.is_present() && !Self::is_allowed_dpl(vector, entry.dpl()) {
+            return Err(Errno::Einval);
+        }
         let slot = self
             .entries
             .get_mut(usize::from(vector))
@@ -665,13 +677,16 @@ impl IdtLayout {
         self.entries.get(usize::from(vector)).copied()
     }
 
-    /// Verifies that every present entry has a valid gate type, canonical handler, and kernel CS.
+    /// Verifies that every present entry has a valid gate type, canonical handler, kernel CS,
+    /// and allowed DPL.
     pub fn verify(&self) -> Result<(), Errno> {
-        for entry in &self.entries {
+        for (vec, entry) in self.entries.iter().enumerate() {
+            let vector = u8::try_from(vec).map_err(|_| Errno::Erange)?;
             if entry.is_present()
                 && (entry.gate_type().is_none()
                     || !is_canonical_va(entry.handler_addr())
-                    || entry.selector() != KERNEL_CS_SELECTOR)
+                    || entry.selector() != KERNEL_CS_SELECTOR
+                    || !Self::is_allowed_dpl(vector, entry.dpl()))
             {
                 return Err(Errno::Einval);
             }
@@ -738,14 +753,17 @@ impl PageTableEntry {
     }
 
     /// Builds a leaf page-table entry mapping a 4 KiB physical frame.
+    ///
+    /// Masks `flags` against `!PTE_ADDR_MASK` so stray flag bits cannot corrupt `pa`.
     pub const fn new_leaf(pa: PhysAddr, flags: PteFlags) -> Result<Self, Errno> {
         if !pa.is_page_aligned() || !is_valid_phys_addr(pa.0) {
             return Err(Errno::Einval);
         }
-        if (flags.0 & PteFlags::WRITABLE) != 0 && (flags.0 & PteFlags::NO_EXECUTE) == 0 {
+        let clean_flags = flags.0 & !PTE_ADDR_MASK;
+        if (clean_flags & PteFlags::WRITABLE) != 0 && (clean_flags & PteFlags::NO_EXECUTE) == 0 {
             return Err(Errno::Einval);
         }
-        Ok(Self((pa.0 & PTE_ADDR_MASK) | flags.0))
+        Ok(Self((pa.0 & PTE_ADDR_MASK) | clean_flags))
     }
 
     /// Builds an intermediate directory/table entry pointing to the next table level.
@@ -920,8 +938,19 @@ pub struct SyscallMsrLayout {
 }
 
 impl SyscallMsrLayout {
-    /// Default `RFLAGS` bits cleared on `SYSCALL` entry (`TF|IF|DF|NT|AC`).
-    pub const DEFAULT_FMASK: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 14) | (1 << 18);
+    /// Mandatory `RFLAGS` bits cleared on `SYSCALL` entry (`TF|IF|DF|IOPL|NT|AC`).
+    pub const REQUIRED_FMASK: u64 =
+        (1 << 8) | (1 << 9) | (1 << 10) | (3 << 12) | (1 << 14) | (1 << 18);
+    /// Default `RFLAGS` bits cleared on `SYSCALL` entry (`TF|IF|DF|IOPL|NT|RF|AC|ID`).
+    pub const DEFAULT_FMASK: u64 = Self::REQUIRED_FMASK | (1 << 16) | (1 << 21);
+
+    const fn is_valid_star_selectors(kernel_cs: u16, user_sysret_base: u16) -> bool {
+        kernel_cs == KERNEL_CS_SELECTOR && (user_sysret_base & !0x3) == 0x10
+    }
+
+    const fn is_valid_fmask(fmask: u64) -> bool {
+        (fmask >> 32) == 0 && (fmask & Self::REQUIRED_FMASK) == Self::REQUIRED_FMASK
+    }
 
     /// Constructs a validated `SYSCALL`/`SYSRET` MSR layout.
     pub const fn new(
@@ -931,7 +960,11 @@ impl SyscallMsrLayout {
         fmask: u64,
         kernel_gs_base: u64,
     ) -> Result<Self, Errno> {
-        if kernel_cs == 0 || !is_canonical_va(lstar) || !is_canonical_va(kernel_gs_base) {
+        if !Self::is_valid_star_selectors(kernel_cs, user_sysret_base)
+            || !Self::is_valid_fmask(fmask)
+            || !is_canonical_va(lstar)
+            || !is_canonical_va(kernel_gs_base)
+        {
             return Err(Errno::Einval);
         }
         let star = ((kernel_cs as u64) << 32) | ((user_sysret_base as u64) << 48);
@@ -956,10 +989,12 @@ impl SyscallMsrLayout {
         )
     }
 
-    /// Validates canonical addresses and non-zero `IA32_STAR` kernel CS selector.
+    /// Validates canonical addresses, `IA32_STAR` selectors, and mandatory `IA32_FMASK` bits.
     pub const fn validate(&self) -> Result<(), Errno> {
         let kernel_cs = ((self.star >> 32) & 0xFFFF) as u16;
-        if kernel_cs != KERNEL_CS_SELECTOR
+        let user_sysret_base = ((self.star >> 48) & 0xFFFF) as u16;
+        if !Self::is_valid_star_selectors(kernel_cs, user_sysret_base)
+            || !Self::is_valid_fmask(self.fmask)
             || !is_canonical_va(self.lstar)
             || !is_canonical_va(self.cstar)
             || !is_canonical_va(self.kernel_gs_base)
@@ -1014,7 +1049,8 @@ impl LapicTimerConfig {
 
     /// Returns the validated [`IoMemRegion`] covering the Local APIC MMIO page.
     pub const fn region(&self) -> Result<IoMemRegion, Errno> {
-        IoMemRegion::new(self.base_phys, LAPIC_MMIO_SIZE)
+        let grant = RingBSubstrateGrant::new_ring_b();
+        IoMemRegion::new_privileged(self.base_phys, LAPIC_MMIO_SIZE, &grant)
     }
 
     /// Validates vector (`>= 0x20`), page alignment of MMIO base, and DCR mask.
@@ -1324,14 +1360,16 @@ impl PageTableContract for MockX86Hal {
         pa: PhysAddr,
         prot: ProtFlags,
     ) -> Result<(), Errno> {
-        if !va.is_page_aligned() || !is_canonical_va(va.0) {
+        if va.0 == 0 || !va.is_page_aligned() || !is_canonical_va(va.0) {
             return Err(Errno::Einval);
+        }
+        if va.0 > USER_CANONICAL_MAX {
+            return Err(Errno::Eperm);
         }
         if !pa.is_page_aligned() || !is_valid_phys_addr(pa.0) {
             return Err(Errno::Einval);
         }
-        let user = va.0 <= USER_CANONICAL_MAX;
-        let flags = PteFlags::from_prot(prot, user)?;
+        let flags = PteFlags::from_prot(prot, true)?;
         if !flags.contains(PteFlags::PRESENT) {
             return Err(Errno::Einval);
         }
@@ -1382,8 +1420,12 @@ impl PageTableContract for MockX86Hal {
         {
             return Err(Errno::Einval);
         }
-        if start.checked_add(len).is_none() {
-            return Err(Errno::Eoverflow);
+        let end = start.checked_add(len).ok_or(Errno::Eoverflow)?;
+        let last_byte = end.0.saturating_sub(1);
+        if !is_canonical_va(last_byte)
+            || (start.0 <= USER_CANONICAL_MAX) != (last_byte <= USER_CANONICAL_MAX)
+        {
+            return Err(Errno::Einval);
         }
         self.tlb_flushes = self.tlb_flushes.saturating_add(1);
         self.last_flushed_range = Some((pid, start, len));

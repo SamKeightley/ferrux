@@ -100,14 +100,13 @@ impl TmpfsError {
             Self::Enfile => Some(Errno::Enfile),
             Self::Enospc => Some(Errno::Enospc),
             Self::Ebusy => Some(Errno::Ebusy),
-            Self::Enametoolong | Self::Enotempty | Self::Eloop => None,
+            Self::Enametoolong => Some(Errno::Enametoolong),
+            Self::Enotempty => Some(Errno::Enotempty),
+            Self::Eloop => Some(Errno::Eloop),
         }
     }
 
-    /// Maps every `TmpfsError` variant to a `ferrux_types::Errno` for VFS adapter calls.
-    ///
-    /// Variants without a direct `ferrux_types::Errno` representation (`Enametoolong`,
-    /// `Enotempty`, `Eloop`) map deterministically to `Errno::Einval`.
+    /// Maps every `TmpfsError` variant to its canonical `ferrux_types::Errno` for VFS adapter calls.
     #[must_use]
     pub const fn into_errno(self) -> Errno {
         match self.to_ferrux_errno() {
@@ -247,7 +246,7 @@ impl<const N: usize> FixedBytes<N> {
         Ok(())
     }
 
-    fn take_component(&mut self) -> Option<FixedBytes<MAX_NAME_LEN>> {
+    fn take_component(&mut self) -> Result<Option<FixedBytes<MAX_NAME_LEN>>, TmpfsError> {
         let bytes = self.as_bytes();
         let mut start = 0usize;
         while let Some(&b) = bytes.get(start) {
@@ -259,7 +258,7 @@ impl<const N: usize> FixedBytes<N> {
         }
         if start >= bytes.len() {
             self.len = 0;
-            return None;
+            return Ok(None);
         }
         let mut end = start;
         while let Some(&b) = bytes.get(end) {
@@ -268,8 +267,8 @@ impl<const N: usize> FixedBytes<N> {
             }
             end = end.saturating_add(1);
         }
-        let comp_slice = bytes.get(start..end)?;
-        let comp = FixedBytes::from_slice(comp_slice).ok()?;
+        let comp_slice = bytes.get(start..end).ok_or(TmpfsError::Einval)?;
+        let comp = FixedBytes::from_slice(comp_slice)?;
         let rest_slice = bytes.get(end..).unwrap_or(&[]);
         let rest_len = rest_slice.len();
         let mut next = [0u8; N];
@@ -278,7 +277,7 @@ impl<const N: usize> FixedBytes<N> {
         }
         self.buf = next;
         self.len = rest_len;
-        Some(comp)
+        Ok(Some(comp))
     }
 
     fn has_more_components(&self) -> bool {
@@ -587,6 +586,9 @@ impl<
 
     /// Creates a new empty regular file at `path`.
     pub fn create(&mut self, path: &str, mode: u16) -> Result<u64, TmpfsError> {
+        if path.as_bytes().ends_with(b"/") {
+            return Err(TmpfsError::Enotdir);
+        }
         let loc = self.resolve_parent(path)?;
         self.ensure_dir(loc.parent)?;
         if self.find_entry(loc.parent, loc.name.as_bytes()).is_some() {
@@ -827,6 +829,9 @@ impl<
 
     /// Creates a hard link at `new_path` referencing the existing non-directory inode at `old_path`.
     pub fn hardlink(&mut self, old_path: &str, new_path: &str) -> Result<(), TmpfsError> {
+        if new_path.as_bytes().ends_with(b"/") {
+            return Err(TmpfsError::Enotdir);
+        }
         let target_id = self.resolve_path(old_path, false)?;
         let kind = self.inodes.get(target_id).ok_or(TmpfsError::Enoent)?.kind;
         if kind == FileKind::Directory {
@@ -858,8 +863,11 @@ impl<
 
     /// Creates a symbolic link at `link_path` pointing to `target`.
     pub fn symlink(&mut self, target: &str, link_path: &str) -> Result<u64, TmpfsError> {
-        if target.is_empty() {
+        if target.is_empty() || target.as_bytes().contains(&0) {
             return Err(TmpfsError::Einval);
+        }
+        if link_path.as_bytes().ends_with(b"/") {
+            return Err(TmpfsError::Enotdir);
         }
         let target_bytes = FixedBytes::<MAX_SYMLINK_LEN>::from_slice(target.as_bytes())?;
         let loc = self.resolve_parent(link_path)?;
@@ -903,6 +911,7 @@ impl<
     /// Unlinks a non-directory entry at `path`.
     /// When `nlink` drops to 0, releases all data blocks and the inode slot.
     pub fn unlink(&mut self, path: &str) -> Result<(), TmpfsError> {
+        let trailing_slash = path.as_bytes().ends_with(b"/");
         let loc = self.resolve_parent(path)?;
         let (entry_id, target_id) = self
             .find_entry(loc.parent, loc.name.as_bytes())
@@ -910,6 +919,9 @@ impl<
         let kind = self.inodes.get(target_id).ok_or(TmpfsError::Enoent)?.kind;
         if kind == FileKind::Directory {
             return Err(TmpfsError::Eisdir);
+        }
+        if trailing_slash {
+            return Err(TmpfsError::Enotdir);
         }
         let _ = self.entries.remove(entry_id);
         self.decrement_nlink_and_reap(target_id);
@@ -969,6 +981,11 @@ impl<
 
         let old_is_dir =
             self.inodes.get(old_target).ok_or(TmpfsError::Enoent)?.kind == FileKind::Directory;
+        if !old_is_dir
+            && (old_path.as_bytes().ends_with(b"/") || new_path.as_bytes().ends_with(b"/"))
+        {
+            return Err(TmpfsError::Enotdir);
+        }
         if old_is_dir && self.is_ancestor_or_self(old_target, new_loc.parent) {
             return Err(TmpfsError::Einval);
         }
@@ -1239,11 +1256,18 @@ impl<
         if bytes.is_empty() {
             return Err(TmpfsError::Enoent);
         }
+        if bytes.contains(&0) {
+            return Err(TmpfsError::Einval);
+        }
+        let trailing_slash = bytes.ends_with(b"/");
+        let follow_final = follow_last || trailing_slash;
         let mut rem = FixedBytes::<MAX_PATH_BUF>::from_slice(bytes)?;
         let mut cur = self.root;
         let mut sym_depth = 0usize;
 
-        while let Some(comp) = rem.take_component() {
+        while let Some(comp) = rem.take_component()? {
+            // Verify current node is a directory BEFORE handling `.` or `..` components.
+            self.ensure_dir(cur)?;
             let name = comp.as_bytes();
             if name == b"." {
                 continue;
@@ -1256,11 +1280,10 @@ impl<
                     .unwrap_or(self.root);
                 continue;
             }
-            self.ensure_dir(cur)?;
             let (_, next_id) = self.find_entry(cur, name).ok_or(TmpfsError::Enoent)?;
             let next_inode = self.inodes.get(next_id).ok_or(TmpfsError::Enoent)?;
             let is_last = !rem.has_more_components();
-            if next_inode.kind == FileKind::Symlink && (!is_last || follow_last) {
+            if next_inode.kind == FileKind::Symlink && (!is_last || follow_final) {
                 if sym_depth >= MAX_SYMLINK_DEPTH {
                     return Err(TmpfsError::Eloop);
                 }
@@ -1273,6 +1296,9 @@ impl<
                 cur = next_id;
             }
         }
+        if trailing_slash {
+            self.ensure_dir(cur)?;
+        }
         Ok(cur)
     }
 
@@ -1280,6 +1306,9 @@ impl<
         let bytes = path.as_bytes();
         if bytes.is_empty() {
             return Err(TmpfsError::Enoent);
+        }
+        if bytes.contains(&0) {
+            return Err(TmpfsError::Einval);
         }
         let trimmed = trim_trailing_slashes(bytes);
         if trimmed.is_empty() {
@@ -1415,8 +1444,8 @@ mod tests {
     fn tmpfs_error_into_errno_maps_all_variants() {
         assert_eq!(TmpfsError::Enoent.into_errno(), Errno::Enoent);
         assert_eq!(TmpfsError::Enospc.into_errno(), Errno::Enospc);
-        assert_eq!(TmpfsError::Enametoolong.into_errno(), Errno::Einval);
-        assert_eq!(TmpfsError::Enotempty.into_errno(), Errno::Einval);
-        assert_eq!(TmpfsError::Eloop.into_errno(), Errno::Einval);
+        assert_eq!(TmpfsError::Enametoolong.into_errno(), Errno::Enametoolong);
+        assert_eq!(TmpfsError::Enotempty.into_errno(), Errno::Enotempty);
+        assert_eq!(TmpfsError::Eloop.into_errno(), Errno::Eloop);
     }
 }

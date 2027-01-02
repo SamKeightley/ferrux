@@ -59,11 +59,15 @@ pub fn find_cpio_data<'a>(path: &[u8], data: &'a [u8], nextoff: Option<&mut i64>
         let Some(name_end) = pos.checked_add(fields[C_NAMESIZE] as usize) else {
             return found;
         };
-        let dptr = align4(name_end);
+        let Some(dptr) = align4(name_end) else {
+            return found;
+        };
         let Some(data_end) = dptr.checked_add(fields[C_FILESIZE] as usize) else {
             return found;
         };
-        let nptr = align4(data_end);
+        let Some(nptr) = align4(data_end) else {
+            return found;
+        };
         let buf_end = match pos.checked_add(len) {
             Some(end) => end,
             None => return found,
@@ -72,17 +76,20 @@ pub fn find_cpio_data<'a>(path: &[u8], data: &'a [u8], nextoff: Option<&mut i64>
             return found;
         }
         let namesize = fields[C_NAMESIZE] as usize;
+        let path_end = match pos.checked_add(path.len()) {
+            Some(end) => end,
+            None => return found,
+        };
         if fields[C_MODE] & S_IFMT == S_IFREG
             && namesize >= path.len()
-            && data.get(pos..pos + path.len()) == Some(path)
+            && data.get(pos..path_end) == Some(path)
         {
             if let Some(slot) = nextoff {
                 *slot = nptr as i64;
             }
-            let rest = data.get(pos + path.len()..).unwrap_or(&[]);
+            let rest = data.get(path_end..name_end.min(data.len())).unwrap_or(&[]);
             let _ = sized_strscpy(&mut found.name, rest, MAX_CPIO_FILE_NAME);
-            let size = fields[C_FILESIZE] as usize;
-            found.data = data.get(dptr..dptr + size);
+            found.data = data.get(dptr..data_end);
             return found;
         }
         let skip = nptr - pos;
@@ -132,8 +139,8 @@ fn hex_digit(c: u8) -> Option<u32> {
     None
 }
 
-fn align4(value: usize) -> usize {
-    value.saturating_add(3) & !3
+fn align4(value: usize) -> Option<usize> {
+    Some(value.checked_add(3)? & !3)
 }
 
 #[cfg(test)]

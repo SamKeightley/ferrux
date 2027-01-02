@@ -351,15 +351,9 @@ fn reap_exited_four_full_max_tasks_churn_cycles() -> Result<(), Errno> {
         sched.verify_invariants()?;
     }
 
-    // Each cycle also performs one overflowing spawn_task probe (returning Enomem)
-    // which still advances next_pid_num before arena insertion fails, so the
-    // final spawned PID accounts for (cycles - 1) prior failed probes.
-    let expected_highest_pid = u32::try_from(
-        MAX_TASKS
-            .saturating_mul(cycles)
-            .saturating_add(cycles.saturating_sub(1)),
-    )
-    .unwrap_or(0);
+    // Overflowing spawn_task probes (returning Enomem) must NOT leak/consume PIDs,
+    // so the final spawned PID equals exact MAX_TASKS * cycles.
+    let expected_highest_pid = u32::try_from(MAX_TASKS.saturating_mul(cycles)).unwrap_or(0);
     assert_eq!(highest_seen_pid, expected_highest_pid);
     Ok(())
 }

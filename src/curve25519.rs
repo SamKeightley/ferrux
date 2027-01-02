@@ -5,6 +5,8 @@
 //! false when the result is the all-zero point. Secret generation needs an RNG
 //! and is left for a later slice.
 
+use crate::memneq::{crypto_memneq, memzero_explicit, memzero_explicit_u64};
+
 /// Linux `CURVE25519_KEY_SIZE`.
 pub const CURVE25519_KEY_SIZE: usize = 32;
 
@@ -399,11 +401,8 @@ fn fcontract(output: &mut [u8; 32], input: &mut Fe) {
 }
 
 fn memneq_zero(data: &[u8; 32]) -> bool {
-    let mut diff = 0u8;
-    for byte in data {
-        diff |= *byte;
-    }
-    diff != 0
+    const ZEROS: [u8; 32] = [0u8; 32];
+    crypto_memneq(data, &ZEROS, 32) != 0
 }
 
 /// Linux `curve25519_clamp_secret`.
@@ -427,14 +426,19 @@ pub fn curve25519_generic(
     curve25519_clamp_secret(&mut e);
     let mut nq = [0u64; 10];
     ladder_cmult(&mut nq, &e, &q);
-    let x = fe_of(&nq, false);
-    let z = fe_of(&nq, true);
+    let mut x = fe_of(&nq, false);
+    let mut z = fe_of(&nq, true);
     let mut zmone = [0u64; 5];
     crecip(&mut zmone, &z);
     let mut sc = [0u64; 5];
     fmul(&mut sc, &x, &zmone);
     fcontract(out, &mut sc);
-    e.fill(0);
+    memzero_explicit(&mut e);
+    memzero_explicit_u64(&mut nq);
+    memzero_explicit_u64(&mut x);
+    memzero_explicit_u64(&mut z);
+    memzero_explicit_u64(&mut zmone);
+    memzero_explicit_u64(&mut sc);
 }
 
 /// Linux `curve25519`. Returns false if the result is the all-zero point.

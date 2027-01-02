@@ -181,3 +181,64 @@ fn deterministic_hash_state_matches_identical_sequences() {
         .unwrap();
     assert_eq!(a.hash_state(), b.hash_state());
 }
+
+#[test]
+fn full_hook_log_ring_overwrites_and_never_bricks_suspend_or_reboot() -> Result<(), Errno> {
+    // Tiny capacity of 4 hooks: multiple suspend/resume cycles + reboot must all succeed.
+    let mut pm: PowerManager<4> = PowerManager::new();
+    for cycle in 0u64..5 {
+        let base_tick = cycle.saturating_mul(10);
+        assert_eq!(
+            pm.suspend(true, SuspendState::Mem, LogicalTick(base_tick)),
+            Ok(SystemPowerState::Suspended(SuspendState::Mem))
+        );
+        assert_eq!(
+            pm.resume(
+                WakeSource::RtcAlarm,
+                LogicalTick(base_tick.saturating_add(5))
+            ),
+            Ok(SystemPowerState::Running)
+        );
+    }
+    assert_eq!(pm.log_len(), 4);
+    assert_eq!(
+        pm.reboot(
+            true,
+            LINUX_REBOOT_MAGIC1,
+            LINUX_REBOOT_MAGIC2,
+            RebootCmd::PowerOff,
+            LogicalTick(100),
+        ),
+        Ok(SystemPowerState::PoweredOff)
+    );
+    assert_eq!(pm.log_len(), 4);
+    // Most recent two entries in the ring are SyncFilesystems and PowerTransition from PowerOff.
+    assert_eq!(
+        pm.log_entry(2).map(|r| r.kind),
+        Some(HookKind::SyncFilesystems)
+    );
+    assert_eq!(
+        pm.log_entry(3).map(|r| r.kind),
+        Some(HookKind::PowerTransition)
+    );
+    // Sequences remain strictly increasing in chronological order.
+    let s0 = pm.log_entry(0).map(|r| r.seq).unwrap_or(0);
+    let s3 = pm.log_entry(3).map(|r| r.seq).unwrap_or(0);
+    assert!(s3 > s0);
+
+    // Zero-capacity log also never bricks reboot.
+    let mut pm_zero: PowerManager<0> = PowerManager::new();
+    assert_eq!(
+        pm_zero.reboot(
+            true,
+            LINUX_REBOOT_MAGIC1,
+            LINUX_REBOOT_MAGIC2,
+            RebootCmd::Restart,
+            LogicalTick(1),
+        ),
+        Ok(SystemPowerState::Restarting)
+    );
+    assert_eq!(pm_zero.log_len(), 0);
+    assert_eq!(pm_zero.log_entry(0), None);
+    Ok(())
+}

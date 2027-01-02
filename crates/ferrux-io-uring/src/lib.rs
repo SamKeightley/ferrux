@@ -223,7 +223,9 @@ impl IoUringSqe {
     /// - `flags` contains only recognized `IOSQE_*` bits (`Errno::Einval`),
     /// - reserved `pad2` words are zero (`Errno::Einval`),
     /// - `fd >= 0` for fd-bearing opcodes (`Errno::Ebadf`),
-    /// - `addr != 0` when `len > 0` for `Read`/`Write` (`Errno::Efault`).
+    /// - `IOSQE_BUFFER_SELECT` is only accepted on `Read` (else `Errno::Eopnotsupp`) and
+    ///   allows/requires `addr == 0` (rejecting non-zero `addr` with `Errno::Einval`),
+    /// - without `IOSQE_BUFFER_SELECT`, `addr != 0` when `len > 0` for `Read`/`Write` (`Errno::Efault`).
     pub const fn validate_for_dispatch(&self) -> Result<IoUringOpcode, Errno> {
         let op = match IoUringOpcode::from_raw(self.opcode) {
             Ok(v) => v,
@@ -238,7 +240,15 @@ impl IoUringSqe {
         if op.requires_fd() && self.fd < 0 {
             return Err(Errno::Ebadf);
         }
-        if matches!(op, IoUringOpcode::Read | IoUringOpcode::Write)
+        let buf_select = (self.flags & IOSQE_BUFFER_SELECT) != 0;
+        if buf_select {
+            if !matches!(op, IoUringOpcode::Read) {
+                return Err(Errno::Eopnotsupp);
+            }
+            if self.addr != 0 {
+                return Err(Errno::Einval);
+            }
+        } else if matches!(op, IoUringOpcode::Read | IoUringOpcode::Write)
             && self.len > 0
             && self.addr == 0
         {
@@ -347,17 +357,20 @@ impl<T: Copy, const N: usize> Ring<T, N> {
     }
 
     const fn slot_index(cursor: u32) -> Option<usize> {
-        if N == 0 {
+        if !N.is_power_of_two() {
             return None;
         }
-        (cursor as usize).checked_rem(N)
+        Some((cursor as usize) & N.saturating_sub(1))
     }
 
     fn push(&mut self, item: T) -> Result<(), Errno> {
+        if !N.is_power_of_two() {
+            return Err(Errno::Einval);
+        }
         if self.len() >= N {
             return Err(Errno::Eagain);
         }
-        let idx = Self::slot_index(self.tail).ok_or(Errno::Eagain)?;
+        let idx = Self::slot_index(self.tail).ok_or(Errno::Einval)?;
         let slot = self.slots.get_mut(idx).ok_or(Errno::Eagain)?;
         *slot = Some(item);
         self.tail = self.tail.wrapping_add(1);
@@ -384,7 +397,7 @@ impl<T: Copy, const N: usize> Ring<T, N> {
     }
 
     fn verify_invariants(&self) -> Result<(), Errno> {
-        if N == 0 {
+        if !N.is_power_of_two() {
             return Err(Errno::Einval);
         }
         let count = self.len();
@@ -446,12 +459,22 @@ impl<const SQ_CAP: usize, const CQ_CAP: usize> Default for IoUring<SQ_CAP, CQ_CA
 
 impl<const SQ_CAP: usize, const CQ_CAP: usize> IoUring<SQ_CAP, CQ_CAP> {
     /// Creates an empty submission and completion ring pair.
+    ///
+    /// Prefer [`Self::try_new`] when validating that `SQ_CAP` and `CQ_CAP` are powers of two.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             sq: Ring::new(),
             cq: Ring::new(),
         }
+    }
+
+    /// Creates an empty ring pair, enforcing Linux's power-of-two ring capacity invariant.
+    pub const fn try_new() -> Result<Self, Errno> {
+        if !SQ_CAP.is_power_of_two() || !CQ_CAP.is_power_of_two() {
+            return Err(Errno::Einval);
+        }
+        Ok(Self::new())
     }
 
     #[must_use]

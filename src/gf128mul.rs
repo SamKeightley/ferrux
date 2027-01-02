@@ -70,7 +70,7 @@ fn xor16(dst: &mut [u8; 16], src: &[u8; 16]) {
 pub fn gf128mul_x_lle(r: &mut [u8; 16], x: &[u8; 16]) {
     let a = be64_at(x, 0);
     let b = be64_at(x, 8);
-    let mask = if b & 1 != 0 { u64::MAX } else { 0 };
+    let mask = 0u64.wrapping_sub(b & 1);
     put_be64(r, 8, (b >> 1) | (a << 63));
     put_be64(r, 0, (a >> 1) ^ (mask & (0xe1u64 << 56)));
 }
@@ -79,7 +79,7 @@ pub fn gf128mul_x_lle(r: &mut [u8; 16], x: &[u8; 16]) {
 pub fn gf128mul_x_bbe(r: &mut [u8; 16], x: &[u8; 16]) {
     let a = be64_at(x, 0);
     let b = be64_at(x, 8);
-    let mask = if (a as i64) < 0 { u64::MAX } else { 0 };
+    let mask = ((a as i64) >> 63) as u64;
     put_be64(r, 0, (a << 1) | (b >> 63));
     put_be64(r, 8, (b << 1) ^ (mask & 0x87));
 }
@@ -88,7 +88,7 @@ pub fn gf128mul_x_bbe(r: &mut [u8; 16], x: &[u8; 16]) {
 pub fn gf128mul_x_ble(r: &mut [u8; 16], x: &[u8; 16]) {
     let b = le64_at(x, 0);
     let a = le64_at(x, 8);
-    let mask = if (a as i64) < 0 { 0x87 } else { 0 };
+    let mask = (((a as i64) >> 63) as u64) & 0x87;
     put_le64(r, 0, (b << 1) ^ mask);
     put_le64(r, 8, (a << 1) | (b >> 63));
 }

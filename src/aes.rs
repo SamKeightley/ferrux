@@ -4,7 +4,10 @@
 //! Blocks are 16 bytes. Keys are 16, 24, or 32 bytes. ECB encrypts and
 //! decrypts whole blocks. CBC lives in [`crate::aes_cbc`].
 
+use core::fmt;
+
 use crate::errno::Errno;
+use crate::memneq::{memzero_explicit, memzero_explicit_u32};
 
 /// Linux `AES_MIN_KEY_SIZE`.
 pub const AES_MIN_KEY_SIZE: usize = 16;
@@ -127,8 +130,19 @@ pub const AES_ENC_TAB: [u32; 256] = build_enc_tab();
 /// Linux `aes_dec_tab`.
 pub const AES_DEC_TAB: [u32; 256] = build_dec_tab();
 
+#[repr(align(64))]
+struct AlignedU8Table([u8; 256]);
+
+#[repr(align(64))]
+struct AlignedU32Table([u32; 256]);
+
+static ALIGNED_SBOX: AlignedU8Table = AlignedU8Table(CRYPTO_AES_SBOX);
+static ALIGNED_INV_SBOX: AlignedU8Table = AlignedU8Table(CRYPTO_AES_INV_SBOX);
+static ALIGNED_ENC_TAB: AlignedU32Table = AlignedU32Table(AES_ENC_TAB);
+static ALIGNED_DEC_TAB: AlignedU32Table = AlignedU32Table(AES_DEC_TAB);
+
 /// Linux `aes_enckey`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesEnckey {
     /// Key length in bytes.
     pub len: u32,
@@ -138,7 +152,7 @@ pub struct AesEnckey {
 }
 
 /// Linux `aes_key`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct AesKey {
     /// Encryption half of the prepared key.
     pub enc: AesEnckey,
@@ -146,7 +160,7 @@ pub struct AesKey {
 }
 
 /// Linux `crypto_aes_ctx`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct CryptoAesCtx {
     /// Encryption round keys.
     pub key_enc: [u32; AES_MAX_KEYLENGTH_U32],
@@ -154,6 +168,53 @@ pub struct CryptoAesCtx {
     pub key_dec: [u32; AES_MAX_KEYLENGTH_U32],
     /// Key length in bytes.
     pub key_length: u32,
+}
+
+impl fmt::Debug for AesEnckey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesEnckey")
+            .field("len", &self.len)
+            .field("nrounds", &self.nrounds)
+            .field("rndkeys", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for AesKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AesKey")
+            .field("enc", &"[REDACTED]")
+            .field("inv_rndkeys", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for CryptoAesCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CryptoAesCtx")
+            .field("key_enc", &"[REDACTED]")
+            .field("key_dec", &"[REDACTED]")
+            .field("key_length", &self.key_length)
+            .finish()
+    }
+}
+
+impl Drop for AesEnckey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for AesKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl Drop for CryptoAesCtx {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl AesEnckey {
@@ -167,10 +228,11 @@ impl AesEnckey {
         }
     }
 
-    fn zeroize(&mut self) {
+    /// Zeroize encryption round keys explicitly.
+    pub fn zeroize(&mut self) {
         self.len = 0;
         self.nrounds = 0;
-        self.rndkeys.fill(0);
+        memzero_explicit_u32(&mut self.rndkeys);
     }
 }
 
@@ -193,7 +255,7 @@ impl AesKey {
     /// Linux `aes_zeroize_key`.
     pub fn zeroize(&mut self) {
         self.enc.zeroize();
-        self.inv_rndkeys.fill(0);
+        memzero_explicit_u32(&mut self.inv_rndkeys);
     }
 }
 
@@ -206,8 +268,8 @@ impl Default for AesKey {
 impl CryptoAesCtx {
     /// Linux `aes_zeroize_ctx`.
     pub fn zeroize(&mut self) {
-        self.key_enc.fill(0);
-        self.key_dec.fill(0);
+        memzero_explicit_u32(&mut self.key_enc);
+        memzero_explicit_u32(&mut self.key_dec);
         self.key_length = 0;
     }
 }
@@ -257,10 +319,10 @@ fn inv_mix_columns(x: u32) -> u32 {
 }
 
 fn subw(input: u32) -> u32 {
-    u32::from(CRYPTO_AES_SBOX[(input & 0xff) as usize])
-        ^ (u32::from(CRYPTO_AES_SBOX[((input >> 8) & 0xff) as usize]) << 8)
-        ^ (u32::from(CRYPTO_AES_SBOX[((input >> 16) & 0xff) as usize]) << 16)
-        ^ (u32::from(CRYPTO_AES_SBOX[((input >> 24) & 0xff) as usize]) << 24)
+    u32::from(ALIGNED_SBOX.0[(input & 0xff) as usize])
+        ^ (u32::from(ALIGNED_SBOX.0[((input >> 8) & 0xff) as usize]) << 8)
+        ^ (u32::from(ALIGNED_SBOX.0[((input >> 16) & 0xff) as usize]) << 16)
+        ^ (u32::from(ALIGNED_SBOX.0[((input >> 24) & 0xff) as usize]) << 24)
 }
 
 fn aes_expandkey_generic(
@@ -270,7 +332,7 @@ fn aes_expandkey_generic(
 ) {
     let key_len = in_key.len();
     let kwords = key_len / 4;
-    rndkeys.fill(0);
+    memzero_explicit_u32(rndkeys);
     for (i, word) in rndkeys.iter_mut().enumerate().take(kwords) {
         *word = le32_at(in_key, i * 4);
     }
@@ -303,7 +365,7 @@ fn aes_expandkey_generic(
     }
 
     if let Some(inv) = inv_rndkeys {
-        inv.fill(0);
+        memzero_explicit_u32(inv);
         inv[0] = rndkeys[key_len + 24];
         inv[1] = rndkeys[key_len + 25];
         inv[2] = rndkeys[key_len + 26];
@@ -328,31 +390,31 @@ fn aes_expandkey_generic(
 }
 
 fn enc_quarterround(w: &[u32; 4], i: usize, rk: u32) -> u32 {
-    rk ^ AES_ENC_TAB[(w[i] as u8) as usize]
-        ^ AES_ENC_TAB[((w[(i + 1) % 4] >> 8) as u8) as usize].rotate_left(8)
-        ^ AES_ENC_TAB[((w[(i + 2) % 4] >> 16) as u8) as usize].rotate_left(16)
-        ^ AES_ENC_TAB[((w[(i + 3) % 4] >> 24) as u8) as usize].rotate_left(24)
+    rk ^ ALIGNED_ENC_TAB.0[(w[i] as u8) as usize]
+        ^ ALIGNED_ENC_TAB.0[((w[(i + 1) % 4] >> 8) as u8) as usize].rotate_left(8)
+        ^ ALIGNED_ENC_TAB.0[((w[(i + 2) % 4] >> 16) as u8) as usize].rotate_left(16)
+        ^ ALIGNED_ENC_TAB.0[((w[(i + 3) % 4] >> 24) as u8) as usize].rotate_left(24)
 }
 
 fn enclast_quarterround(w: &[u32; 4], i: usize, rk: u32) -> u32 {
-    rk ^ ((AES_ENC_TAB[(w[i] as u8) as usize] & 0x0000_ff00) >> 8)
-        ^ (AES_ENC_TAB[((w[(i + 1) % 4] >> 8) as u8) as usize] & 0x0000_ff00)
-        ^ ((AES_ENC_TAB[((w[(i + 2) % 4] >> 16) as u8) as usize] & 0x0000_ff00) << 8)
-        ^ ((AES_ENC_TAB[((w[(i + 3) % 4] >> 24) as u8) as usize] & 0x0000_ff00) << 16)
+    rk ^ ((ALIGNED_ENC_TAB.0[(w[i] as u8) as usize] & 0x0000_ff00) >> 8)
+        ^ (ALIGNED_ENC_TAB.0[((w[(i + 1) % 4] >> 8) as u8) as usize] & 0x0000_ff00)
+        ^ ((ALIGNED_ENC_TAB.0[((w[(i + 2) % 4] >> 16) as u8) as usize] & 0x0000_ff00) << 8)
+        ^ ((ALIGNED_ENC_TAB.0[((w[(i + 3) % 4] >> 24) as u8) as usize] & 0x0000_ff00) << 16)
 }
 
 fn dec_quarterround(w: &[u32; 4], i: usize, rk: u32) -> u32 {
-    rk ^ AES_DEC_TAB[(w[i] as u8) as usize]
-        ^ AES_DEC_TAB[((w[(i + 3) % 4] >> 8) as u8) as usize].rotate_left(8)
-        ^ AES_DEC_TAB[((w[(i + 2) % 4] >> 16) as u8) as usize].rotate_left(16)
-        ^ AES_DEC_TAB[((w[(i + 1) % 4] >> 24) as u8) as usize].rotate_left(24)
+    rk ^ ALIGNED_DEC_TAB.0[(w[i] as u8) as usize]
+        ^ ALIGNED_DEC_TAB.0[((w[(i + 3) % 4] >> 8) as u8) as usize].rotate_left(8)
+        ^ ALIGNED_DEC_TAB.0[((w[(i + 2) % 4] >> 16) as u8) as usize].rotate_left(16)
+        ^ ALIGNED_DEC_TAB.0[((w[(i + 1) % 4] >> 24) as u8) as usize].rotate_left(24)
 }
 
 fn declast_quarterround(w: &[u32; 4], i: usize, rk: u32) -> u32 {
-    rk ^ u32::from(CRYPTO_AES_INV_SBOX[(w[i] as u8) as usize])
-        ^ (u32::from(CRYPTO_AES_INV_SBOX[((w[(i + 3) % 4] >> 8) as u8) as usize]) << 8)
-        ^ (u32::from(CRYPTO_AES_INV_SBOX[((w[(i + 2) % 4] >> 16) as u8) as usize]) << 16)
-        ^ (u32::from(CRYPTO_AES_INV_SBOX[((w[(i + 1) % 4] >> 24) as u8) as usize]) << 24)
+    rk ^ u32::from(ALIGNED_INV_SBOX.0[(w[i] as u8) as usize])
+        ^ (u32::from(ALIGNED_INV_SBOX.0[((w[(i + 3) % 4] >> 8) as u8) as usize]) << 8)
+        ^ (u32::from(ALIGNED_INV_SBOX.0[((w[(i + 2) % 4] >> 16) as u8) as usize]) << 16)
+        ^ (u32::from(ALIGNED_INV_SBOX.0[((w[(i + 1) % 4] >> 24) as u8) as usize]) << 24)
 }
 
 fn aes_encrypt_generic(
@@ -361,6 +423,10 @@ fn aes_encrypt_generic(
     out: &mut [u8; AES_BLOCK_SIZE],
     input: &[u8; AES_BLOCK_SIZE],
 ) {
+    if !(2..=14).contains(&nrounds) {
+        out.fill(0);
+        return;
+    }
     let mut rkp = 0;
     let mut w = [
         le32_at(input, 0) ^ rndkeys[rkp],
@@ -395,6 +461,10 @@ fn aes_decrypt_generic(
     out: &mut [u8; AES_BLOCK_SIZE],
     input: &[u8; AES_BLOCK_SIZE],
 ) {
+    if !(2..=14).contains(&nrounds) {
+        out.fill(0);
+        return;
+    }
     let mut rkp = 0;
     let mut w = [
         le32_at(input, 0) ^ inv_rndkeys[rkp],
@@ -451,14 +521,16 @@ pub fn aes_prepareenckey(key: &mut AesEnckey, in_key: &[u8]) -> Result<(), Errno
 
 /// Linux `aes_encrypt`.
 pub fn aes_encrypt(key: &AesEnckey, out: &mut [u8; AES_BLOCK_SIZE], input: &[u8; AES_BLOCK_SIZE]) {
-    let block = *input;
+    let mut block = *input;
     aes_encrypt_generic(&key.rndkeys, key.nrounds, out, &block);
+    memzero_explicit(&mut block);
 }
 
 /// Linux `aes_decrypt`.
 pub fn aes_decrypt(key: &AesKey, out: &mut [u8; AES_BLOCK_SIZE], input: &[u8; AES_BLOCK_SIZE]) {
-    let block = *input;
+    let mut block = *input;
     aes_decrypt_generic(&key.inv_rndkeys, key.enc.nrounds, out, &block);
+    memzero_explicit(&mut block);
 }
 
 fn block_len(len: usize) -> usize {
@@ -671,5 +743,46 @@ mod tests {
         key.zeroize();
         assert_eq!(ctx.key_length, 0);
         assert_eq!(key.enc.nrounds, 0);
+    }
+
+    #[test]
+    fn aes_lookup_tables_are_64_byte_aligned() {
+        assert_eq!((core::ptr::from_ref(&ALIGNED_SBOX.0) as usize) % 64, 0);
+        assert_eq!((core::ptr::from_ref(&ALIGNED_INV_SBOX.0) as usize) % 64, 0);
+        assert_eq!((core::ptr::from_ref(&ALIGNED_ENC_TAB.0) as usize) % 64, 0);
+        assert_eq!((core::ptr::from_ref(&ALIGNED_DEC_TAB.0) as usize) % 64, 0);
+    }
+
+    #[test]
+    fn aes_redacted_debug_hides_key_material() {
+        struct Buf {
+            data: [u8; 128],
+            len: usize,
+        }
+        impl core::fmt::Write for Buf {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let bytes = s.as_bytes();
+                let n = bytes.len().min(self.data.len() - self.len);
+                self.data[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+                self.len += n;
+                Ok(())
+            }
+        }
+        let mut key = AesKey::new();
+        aes_preparekey(&mut key, &KEY128).unwrap();
+        let mut buf = Buf {
+            data: [0; 128],
+            len: 0,
+        };
+        let _ = core::fmt::write(&mut buf, format_args!("{key:?}"));
+        let text = core::str::from_utf8(&buf.data[..buf.len]).unwrap();
+        assert!(text.contains("[REDACTED]"));
+        let mut word_buf = Buf {
+            data: [0; 128],
+            len: 0,
+        };
+        let _ = core::fmt::write(&mut word_buf, format_args!("{}", key.enc.rndkeys[0]));
+        let leaked = core::str::from_utf8(&word_buf.data[..word_buf.len]).unwrap();
+        assert!(!text.contains(leaked));
     }
 }

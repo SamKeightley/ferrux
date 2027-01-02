@@ -338,16 +338,100 @@ fn interpreter_fuel_exhaustion_and_determinism() {
 }
 
 #[test]
-fn interpreter_runtime_div_by_zero_rejected() {
-    // Unknown runtime argument R1 = 0 passes static verifier, caught safely at runtime.
-    let prog = [
+fn interpreter_runtime_div_and_mod_by_zero_follow_linux_isa() {
+    // Unknown runtime argument R1 = 0 passes static verifier; per Linux eBPF ISA,
+    // x / 0 == 0 and x % 0 == x without panicking.
+    let div64 = [
         BpfInsn::alu64_imm(BPF_MOV, 0, 42),
         BpfInsn::alu64_reg(BPF_DIV, 0, 1),
         BpfInsn::exit(),
     ];
-    let verified = verify_program(&prog).unwrap();
+    let verified = verify_program(&div64).unwrap();
     let mut vm = BpfVm::new();
     vm.reset(0, 32);
-    assert_eq!(vm.run(&verified), Err(BpfError::DivByZero { pc: 1 }));
+    assert_eq!(vm.run(&verified), Ok(0));
     assert_eq!(vm.verify_invariants(), Ok(()));
+
+    let mod64 = [
+        BpfInsn::alu64_imm(BPF_MOV, 0, 42),
+        BpfInsn::alu64_reg(BPF_MOD, 0, 1),
+        BpfInsn::exit(),
+    ];
+    let v_mod64 = verify_program(&mod64).unwrap();
+    vm.reset(0, 32);
+    assert_eq!(vm.run(&v_mod64), Ok(42));
+
+    // ALU32: R1 = 1 << 32 has low 32 bits == 0; runtime ALU32 DIV yields 0, MOD yields low32(dst).
+    let div32 = [
+        BpfInsn::alu64_imm(BPF_MOV, 0, 99),
+        BpfInsn::alu32_reg(BPF_DIV, 0, 1),
+        BpfInsn::exit(),
+    ];
+    let v_div32 = verify_program(&div32).unwrap();
+    vm.reset(1u64 << 32, 32);
+    assert_eq!(vm.run(&v_div32), Ok(0));
+
+    let mod32 = [
+        BpfInsn::alu64_imm(BPF_MOV, 0, -1), // 0xffff_ffff_ffff_ffff
+        BpfInsn::alu32_reg(BPF_MOD, 0, 1),
+        BpfInsn::exit(),
+    ];
+    let v_mod32 = verify_program(&mod32).unwrap();
+    vm.reset(1u64 << 32, 32);
+    assert_eq!(vm.run(&v_mod32), Ok(u64::from(u32::MAX)));
+}
+
+#[test]
+fn verifier_catches_alu32_low32_zero_dead_code_and_nonzero_alu_off() {
+    // ALU32 divisor with upper bits set (1 << 32) has low 32 bits == 0 -> caught statically!
+    let alu32_zero = [
+        BpfInsn::alu64_imm(BPF_MOV, 0, 100),
+        BpfInsn::alu64_imm(BPF_MOV, 2, 1),
+        BpfInsn::alu64_imm(BPF_LSH, 2, 32),
+        BpfInsn::alu32_reg(BPF_DIV, 0, 2),
+        BpfInsn::exit(),
+    ];
+    assert_eq!(
+        verify_program(&alu32_zero),
+        Err(BpfError::DivByZero { pc: 3 })
+    );
+
+    // Dead code containing malformed opcode or bad register must be rejected upfront.
+    let dead_bad_reg = [
+        BpfInsn::alu64_imm(BPF_MOV, 0, 1),
+        BpfInsn::ja(1),
+        BpfInsn::new(BPF_ALU64 | BPF_MOV, 15, 0, 0, 0), // unreachable but malformed
+        BpfInsn::exit(),
+    ];
+    assert_eq!(
+        verify_program(&dead_bad_reg),
+        Err(BpfError::InvalidRegister(15))
+    );
+
+    let dead_backward = [
+        BpfInsn::alu64_imm(BPF_MOV, 0, 1),
+        BpfInsn::ja(1),
+        BpfInsn::ja(-1), // unreachable backward jump
+        BpfInsn::exit(),
+    ];
+    assert!(matches!(
+        verify_program(&dead_backward),
+        Err(BpfError::BackwardJump { pc: 2, target: 2 })
+    ));
+
+    // Non-zero `off` field on ALU / ALU64 instructions must be rejected.
+    let nonzero_off_alu64 = BpfInsn::new(BPF_ALU64 | BPF_ADD, 0, 0, 1, 5);
+    assert_eq!(
+        nonzero_off_alu64.decode(),
+        Err(BpfError::InvalidOpcode(BPF_ALU64 | BPF_ADD))
+    );
+    let nonzero_off_alu32 = BpfInsn::new(BPF_ALU | BPF_DIV, 0, 0, 1, 2);
+    assert_eq!(
+        verify_program(&[
+            BpfInsn::alu64_imm(BPF_MOV, 0, 10),
+            nonzero_off_alu32,
+            BpfInsn::exit(),
+        ]),
+        Err(BpfError::InvalidOpcode(BPF_ALU | BPF_DIV))
+    );
 }

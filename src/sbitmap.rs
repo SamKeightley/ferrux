@@ -41,16 +41,17 @@ pub fn sbitmap_calculate_shift(depth: u32) -> u32 {
 }
 
 fn map_depth(depth: u32, shift: u32, map_nr: u32, index: u32) -> u32 {
-    if index == map_nr - 1 {
-        depth - (index << shift)
+    if index + 1 == map_nr {
+        depth.saturating_sub(index << shift)
     } else {
         1u32 << shift
     }
 }
 
 fn find_next_zero(word: u64, depth: u32, start: u32) -> u32 {
+    let limit = depth.min(64);
     let mut bit = start;
-    while bit < depth {
+    while bit < limit {
         if word & (1u64 << bit) == 0 {
             return bit;
         }
@@ -143,7 +144,11 @@ impl<'a> Sbitmap<'a> {
                 (1u64 << depth) - 1
             };
             if !wrap && alloc_hint != 0 {
-                word_mask &= !((1u64 << alloc_hint) - 1);
+                if alloc_hint >= 64 {
+                    word_mask = 0;
+                } else {
+                    word_mask &= !((1u64 << alloc_hint) - 1);
+                }
             }
             return (word.word & word_mask) != word_mask;
         }
@@ -227,7 +232,7 @@ impl<'a> Sbitmap<'a> {
         let mut shallow_word = u64::from(word_depth) * u64::from(shallow_depth);
         let reminder = (shallow_word % u64::from(self.depth)) as u32;
         shallow_word /= u64::from(self.depth);
-        if reminder >= (index + 1) * word_depth {
+        if u64::from(reminder) >= u64::from(index.saturating_add(1)) * u64::from(word_depth) {
             shallow_word += 1;
         }
         shallow_word as u32
@@ -253,7 +258,7 @@ impl<'a> Sbitmap<'a> {
         match nr {
             None => self.alloc_hint = 0,
             Some(bit) if bit == hint || self.round_robin => {
-                let mut next = bit + 1;
+                let mut next = bit.saturating_add(1);
                 if next >= self.depth.saturating_sub(1) {
                     next = 0;
                 }
@@ -271,7 +276,10 @@ impl<'a> Sbitmap<'a> {
         }
         let index = (bitnr >> self.shift) as usize;
         let bit = bitnr & ((1u32 << self.shift) - 1);
-        self.map[index].cleared |= 1u64 << bit;
+        let mask = 1u64 << bit;
+        if self.map[index].word & mask != 0 {
+            self.map[index].cleared |= mask;
+        }
         if !self.round_robin {
             self.alloc_hint = bitnr;
         }
@@ -285,7 +293,9 @@ impl<'a> Sbitmap<'a> {
         }
         let index = (bitnr >> self.shift) as usize;
         let bit = bitnr & ((1u32 << self.shift) - 1);
-        self.map[index].word |= 1u64 << bit;
+        let mask = 1u64 << bit;
+        self.map[index].word |= mask;
+        self.map[index].cleared &= !mask;
         Ok(())
     }
 
@@ -296,7 +306,9 @@ impl<'a> Sbitmap<'a> {
         }
         let index = (bitnr >> self.shift) as usize;
         let bit = bitnr & ((1u32 << self.shift) - 1);
-        self.map[index].word &= !(1u64 << bit);
+        let mask = 1u64 << bit;
+        self.map[index].word &= !mask;
+        self.map[index].cleared &= !mask;
         Ok(())
     }
 
@@ -323,14 +335,13 @@ impl<'a> Sbitmap<'a> {
     /// Linux `sbitmap_weight`.
     #[must_use]
     pub fn weight(&self) -> u32 {
-        let mut set = 0;
-        let mut cleared = 0;
+        let mut total = 0u32;
         for index in 0..self.map_nr {
             let depth = map_depth(self.depth, self.shift, self.map_nr, index);
-            set += weight_word(self.map[index as usize].word, depth);
-            cleared += weight_word(self.map[index as usize].cleared, depth);
+            let w = &self.map[index as usize];
+            total += weight_word(w.word & !w.cleared, depth);
         }
-        set - cleared
+        total
     }
 
     /// Linux `sbitmap_resize`. The new depth must fit in the original map.
@@ -514,5 +525,19 @@ mod tests {
         }
         assert_eq!(sb.weight(), 0);
         assert!(!sb.any_bit_set());
+    }
+
+    #[test]
+    fn weight_does_not_underflow_on_double_put() {
+        let mut map = words();
+        let mut sb = Sbitmap::init(&mut map, 16, -1, false).unwrap();
+        // Putting an already-clear bit must not underflow weight().
+        sb.put(0).unwrap();
+        assert_eq!(sb.weight(), 0);
+        let bit = sb.get().unwrap();
+        assert_eq!(sb.weight(), 1);
+        sb.put(bit).unwrap();
+        sb.put(bit).unwrap();
+        assert_eq!(sb.weight(), 0);
     }
 }

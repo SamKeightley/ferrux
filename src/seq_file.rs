@@ -95,6 +95,9 @@ impl<'a> SeqFile<'a> {
     /// Copies from `from` into `dest`, then advances `from`, shrinks `count`,
     /// and updates `read_pos` and `ppos`. An empty destination returns 0.
     pub fn read(&mut self, dest: &mut [u8], ppos: &mut i64) -> Result<usize, Errno> {
+        if *ppos < 0 {
+            return Err(Errno::Inval);
+        }
         self.copy_out(dest, ppos)
     }
 
@@ -105,6 +108,9 @@ impl<'a> SeqFile<'a> {
         ppos: &mut i64,
         ops: &mut O,
     ) -> Result<usize, Errno> {
+        if *ppos < 0 {
+            return Err(Errno::Inval);
+        }
         if dest.is_empty() {
             return Ok(0);
         }
@@ -127,8 +133,8 @@ impl<'a> SeqFile<'a> {
         if self.count > 0 {
             copied = self.copy_bytes(&mut dest[..])?;
             if self.count > 0 {
-                self.read_pos += copied as i64;
-                *ppos += copied as i64;
+                self.read_pos = self.read_pos.saturating_add(copied as i64);
+                *ppos = ppos.saturating_add(copied as i64);
                 return Ok(copied);
             }
         }
@@ -161,8 +167,8 @@ impl<'a> SeqFile<'a> {
                 if copied == 0 {
                     return err.map(|()| 0);
                 }
-                self.read_pos += copied as i64;
-                *ppos += copied as i64;
+                self.read_pos = self.read_pos.saturating_add(copied as i64);
+                *ppos = ppos.saturating_add(copied as i64);
                 return Ok(copied);
             }
             ops.stop();
@@ -174,8 +180,8 @@ impl<'a> SeqFile<'a> {
         if copied == 0 {
             err.map(|()| 0)
         } else {
-            self.read_pos += copied as i64;
-            *ppos += copied as i64;
+            self.read_pos = self.read_pos.saturating_add(copied as i64);
+            *ppos = ppos.saturating_add(copied as i64);
             Ok(copied)
         }
     }
@@ -185,21 +191,21 @@ impl<'a> SeqFile<'a> {
             return Ok(0);
         }
         let n = self.copy_bytes(dest)?;
-        self.read_pos += n as i64;
-        *ppos += n as i64;
+        self.read_pos = self.read_pos.saturating_add(n as i64);
+        *ppos = ppos.saturating_add(n as i64);
         Ok(n)
     }
 
     fn copy_bytes(&mut self, dest: &mut [u8]) -> Result<usize, Errno> {
-        let available = self.used();
+        let start = self.from.min(self.buf.len());
+        let available = self.used().min(self.buf.len() - start);
         let n = core::cmp::min(dest.len(), available);
         if n == 0 {
             return Ok(0);
         }
-        let start = self.from;
         dest[..n].copy_from_slice(&self.buf[start..start + n]);
-        self.count -= n;
-        self.from += n;
+        self.count = self.count.saturating_sub(n);
+        self.from = start + n;
         Ok(n)
     }
 
@@ -231,6 +237,9 @@ impl<'a> SeqFile<'a> {
     }
 
     fn traverse<O: SeqShow>(&mut self, offset: i64, ops: &mut O) -> Result<(), Errno> {
+        if offset < 0 {
+            return Err(Errno::Inval);
+        }
         let mut pos = 0i64;
         self.index = 0;
         self.count = 0;
@@ -256,13 +265,13 @@ impl<'a> SeqFile<'a> {
                 return Err(Errno::Nomem);
             }
             item = ops.next(current, &mut self.index);
-            if pos + self.count as i64 > offset {
+            if pos.saturating_add(self.count as i64) > offset {
                 self.from = (offset - pos) as usize;
-                self.count -= self.from;
+                self.count = self.count.saturating_sub(self.from);
                 ops.stop();
                 return Ok(());
             }
-            pos += self.count as i64;
+            pos = pos.saturating_add(self.count as i64);
             self.count = 0;
             if pos == offset {
                 break;
@@ -290,14 +299,16 @@ impl<'a> SeqFile<'a> {
             return Err(Errno::Inval);
         }
         if offset != self.read_pos {
-            let filled = self.from.saturating_add(self.used());
-            let target = offset as usize;
-            if target <= filled {
-                self.from = target;
-                self.count = filled - target;
-            } else {
-                self.from = filled;
-                self.count = 0;
+            let filled = self.from.saturating_add(self.used()).min(self.size());
+            match usize::try_from(offset) {
+                Ok(target) if target <= filled => {
+                    self.from = target;
+                    self.count = filled - target;
+                }
+                _ => {
+                    self.from = filled;
+                    self.count = 0;
+                }
             }
             self.read_pos = offset;
         }
@@ -345,10 +356,12 @@ impl<'a> SeqFile<'a> {
 
     /// Linux `seq_write`. Returns `0` on success and `-1` on overflow.
     pub fn write(&mut self, data: &[u8]) -> i32 {
-        if self.count + data.len() < self.size() {
+        if let Some(end) = self.count.checked_add(data.len())
+            && end < self.size()
+        {
             let start = self.count;
-            self.buf[start..start + data.len()].copy_from_slice(data);
-            self.count += data.len();
+            self.buf[start..end].copy_from_slice(data);
+            self.count = end;
             return 0;
         }
         self.set_overflow();
@@ -375,7 +388,7 @@ impl<'a> SeqFile<'a> {
             let start = self.count;
             let room = self.size() - start;
             if let Ok(len) = vsnprintf(&mut self.buf[start..start + room], fmt, args)
-                && self.count + len < self.size()
+                && len < room
             {
                 self.count += len;
                 return;
@@ -390,7 +403,7 @@ impl<'a> SeqFile<'a> {
             let start = self.count;
             let room = self.size() - start;
             if let Ok(len) = bstr_printf(&mut self.buf[start..start + room], fmt, binary)
-                && self.count + len < self.size()
+                && len < room
             {
                 self.count += len;
                 return;
@@ -498,26 +511,29 @@ impl<'a> SeqFile<'a> {
             self.set_overflow();
             return;
         }
-        self.count += num as usize;
+        match self.count.checked_add(num as usize) {
+            Some(next) if next <= self.size() => self.count = next,
+            _ => self.set_overflow(),
+        }
     }
 
     /// Linux `seq_setwidth`.
     pub fn setwidth(&mut self, size: usize) {
-        self.pad_until = self.count + size;
+        self.pad_until = self.count.saturating_add(size);
     }
 
     /// Linux `seq_pad`. Pads with spaces up to `pad_until`, then appends `c`
     /// when it is not zero.
     pub fn pad(&mut self, c: u8) {
         if self.pad_until > self.count {
-            let pad = self.pad_until - self.count;
-            if pad + self.count > self.size() {
+            if self.pad_until > self.size() {
                 self.set_overflow();
                 return;
             }
             let start = self.count;
-            self.buf[start..start + pad].fill(b' ');
-            self.count += pad;
+            let end = self.pad_until;
+            self.buf[start..end].fill(b' ');
+            self.count = end;
         }
         if c != 0 {
             self.putc(c);
@@ -547,7 +563,7 @@ impl<'a> SeqFile<'a> {
 
     /// Linux `seq_put_decimal_ull_width`.
     pub fn put_decimal_ull_width(&mut self, delimiter: &[u8], num: u64, mut width: u32) {
-        if self.count + 2 >= self.size() {
+        if self.size().saturating_sub(self.count) <= 2 {
             self.set_overflow();
             return;
         }
@@ -555,7 +571,7 @@ impl<'a> SeqFile<'a> {
         if width == 0 {
             width = 1;
         }
-        if self.count + width as usize >= self.size() {
+        if self.size().saturating_sub(self.count) <= width as usize {
             self.set_overflow();
             return;
         }
@@ -576,12 +592,12 @@ impl<'a> SeqFile<'a> {
 
     /// Linux `seq_put_decimal_ll`.
     pub fn put_decimal_ll(&mut self, delimiter: &[u8], num: i64) {
-        if self.count + 3 >= self.size() {
+        if self.size().saturating_sub(self.count) <= 3 {
             self.set_overflow();
             return;
         }
         self.put_delimiter(delimiter);
-        if self.count + 2 >= self.size() {
+        if self.size().saturating_sub(self.count) <= 2 {
             self.set_overflow();
             return;
         }
@@ -621,7 +637,11 @@ impl<'a> SeqFile<'a> {
         if len < width as usize {
             len = width as usize;
         }
-        if self.count + len > self.size() {
+        let Some(end) = self.count.checked_add(len) else {
+            self.set_overflow();
+            return;
+        };
+        if end > self.size() {
             self.set_overflow();
             return;
         }
@@ -631,7 +651,7 @@ impl<'a> SeqFile<'a> {
             self.buf[self.count + i] = HEX_ASC[(value & 0xf) as usize];
             value >>= 4;
         }
-        self.count += len;
+        self.count = end;
     }
 
     fn put_delimiter(&mut self, delimiter: &[u8]) {
@@ -666,6 +686,9 @@ pub fn seq_list_start<T>(
     head: ListHead,
     mut pos: i64,
 ) -> Result<Option<usize>, Errno> {
+    if pos < 0 {
+        return Ok(None);
+    }
     let mut cursor = head.first();
     while let Some(index) = cursor {
         if pos == 0 {
@@ -692,7 +715,9 @@ pub fn seq_list_start_head<T>(
     head: ListHead,
     pos: i64,
 ) -> Result<Option<SeqListIter>, Errno> {
-    if pos == 0 {
+    if pos < 0 {
+        Ok(None)
+    } else if pos == 0 {
         Ok(Some(SeqListIter::Head))
     } else {
         Ok(seq_list_start(nodes, head, pos - 1)?.map(SeqListIter::Node))
@@ -706,7 +731,7 @@ pub fn seq_list_next<T>(
     iter: SeqListIter,
     ppos: &mut i64,
 ) -> Result<Option<usize>, Errno> {
-    *ppos += 1;
+    *ppos = ppos.saturating_add(1);
     match iter {
         SeqListIter::Head => Ok(head.first()),
         SeqListIter::Node(entry) => list_next(nodes, entry),
@@ -719,6 +744,9 @@ pub fn seq_hlist_start<T>(
     head: HlistHead,
     mut pos: i64,
 ) -> Result<Option<usize>, Errno> {
+    if pos < 0 {
+        return Ok(None);
+    }
     let mut cursor = head.first();
     while let Some(index) = cursor {
         if pos == 0 {
@@ -736,7 +764,9 @@ pub fn seq_hlist_start_head<T>(
     head: HlistHead,
     pos: i64,
 ) -> Result<Option<SeqHlistIter>, Errno> {
-    if pos == 0 {
+    if pos < 0 {
+        Ok(None)
+    } else if pos == 0 {
         Ok(Some(SeqHlistIter::StartToken))
     } else {
         Ok(seq_hlist_start(nodes, head, pos - 1)?.map(SeqHlistIter::Node))
@@ -750,7 +780,7 @@ pub fn seq_hlist_next<T>(
     iter: SeqHlistIter,
     ppos: &mut i64,
 ) -> Result<Option<usize>, Errno> {
-    *ppos += 1;
+    *ppos = ppos.saturating_add(1);
     match iter {
         SeqHlistIter::StartToken => Ok(head.first()),
         SeqHlistIter::Node(index) => hlist_next(nodes, index),
@@ -830,6 +860,10 @@ pub fn seq_hlist_start_percpu<T>(
     cpu: &mut usize,
     mut pos: i64,
 ) -> Result<Option<usize>, Errno> {
+    if pos < 0 {
+        *cpu = heads.len();
+        return Ok(None);
+    }
     for (index, head) in heads.iter().enumerate() {
         *cpu = index;
         let mut cursor = head.first();

@@ -131,7 +131,7 @@ impl Scheduler {
         let valid_nice = validate_nice(nice)?;
         let weight = nice_to_weight(valid_nice);
         let pid = Pid(self.next_pid_num);
-        self.next_pid_num = self.next_pid_num.checked_add(1).ok_or(Errno::Eoverflow)?;
+        let next_pid = self.next_pid_num.checked_add(1).ok_or(Errno::Eoverflow)?;
         let min_vruntime = self.min_vruntime_ns();
         let slice_ns = self.policy.base_slice_ns;
         let deadline_ns = eevdf_deadline(min_vruntime, slice_ns, valid_nice);
@@ -150,12 +150,40 @@ impl Scheduler {
             address_space,
             fd_table,
         })?;
+        self.next_pid_num = next_pid;
         self.total_runnable_weight = self.total_runnable_weight.saturating_add(weight);
 
         if self.current.is_none() {
             self.schedule();
         }
         Ok((pid, task_id))
+    }
+
+    /// Removes a task directly from the scheduler arena (used for rollback or cleanup),
+    /// maintaining `total_runnable_weight` and rescheduling if the removed task was current.
+    pub fn remove_task(&mut self, task_id: GenId<Task>) -> Result<Task, Errno> {
+        let task = self.tasks.remove(task_id).ok_or(Errno::Esrch)?;
+        if matches!(task.state, TaskState::Runnable | TaskState::Running) {
+            self.total_runnable_weight = self.total_runnable_weight.saturating_sub(task.weight);
+        }
+        if self.current == Some(task_id) {
+            self.current = None;
+            let _ = self.schedule();
+        }
+        Ok(task)
+    }
+
+    /// Replaces the currently running task's `AddressSpace` handle (used by `execve`) and
+    /// returns the previous handle so the caller can reclaim it.
+    pub fn replace_current_address_space(
+        &mut self,
+        new_space: GenId<AddressSpace>,
+    ) -> Result<GenId<AddressSpace>, Errno> {
+        let curr_id = self.current.ok_or(Errno::Esrch)?;
+        let task = self.tasks.get_mut(curr_id).ok_or(Errno::Esrch)?;
+        let old = task.address_space;
+        task.address_space = new_space;
+        Ok(old)
     }
 
     /// Updates a task's nice level (`-20..=19`), recalculates its CFS weight and EEVDF deadline,
@@ -731,6 +759,10 @@ impl Scheduler {
             hasher.write_u64(task.weight);
             hasher.write_u64(task.slice_ns);
             hasher.write_u64(task.deadline_ns);
+            hasher.write_u32(task.address_space.index());
+            hasher.write_u32(task.address_space.generation());
+            hasher.write_u32(task.fd_table.index());
+            hasher.write_u32(task.fd_table.generation());
             match task.state {
                 TaskState::Runnable => hasher.write_u32(1),
                 TaskState::Running => hasher.write_u32(2),
@@ -1011,5 +1043,63 @@ mod tests {
         sched.current = None;
         assert_eq!(sched.verify_invariants(), Err(Errno::Einval));
         Ok(())
+    }
+
+    #[test]
+    fn remove_task_cleans_up_and_full_arena_does_not_leak_pids() -> Result<(), Errno> {
+        let mut mm = MemoryManager::new();
+        let mut vfs = VfsState::new();
+        let space_a = mm.create_space(Pid(1))?;
+        let space_b = mm.create_space(Pid(2))?;
+        let fd_a = vfs.create_fd_table()?;
+        let fd_b = vfs.create_fd_table()?;
+
+        let mut sched = Scheduler::new();
+        let mut last_tid = None;
+        for i in 0..MAX_TASKS {
+            let (pid, tid) = sched.spawn_task(Uid(1000), Gid(1000), space_a, fd_a)?;
+            assert_eq!(pid.0, u32::try_from(i).unwrap_or(0).saturating_add(1));
+            last_tid = Some(tid);
+        }
+        let expected_next_pid = u32::try_from(MAX_TASKS).unwrap_or(0).saturating_add(1);
+
+        // Full arena failure must NOT increment next_pid_num.
+        assert_eq!(
+            sched.spawn_task(Uid(1000), Gid(1000), space_a, fd_a),
+            Err(Errno::Enomem)
+        );
+        assert_eq!(
+            sched.spawn_task(Uid(1000), Gid(1000), space_a, fd_a),
+            Err(Errno::Enomem)
+        );
+
+        // Removing a task frees the slot cleanly and updates runnable weight.
+        let removed_tid = last_tid.ok_or(Errno::Esrch)?;
+        let removed = sched.remove_task(removed_tid)?;
+        assert_eq!(removed.pid.0, u32::try_from(MAX_TASKS).unwrap_or(0));
+        assert_eq!(sched.remove_task(removed_tid).err(), Some(Errno::Esrch));
+        sched.verify_invariants()?;
+
+        // Next spawned task gets exact expected_next_pid (no PID gap from failed spawns).
+        let (new_pid, new_tid) = sched.spawn_task(Uid(1000), Gid(1000), space_a, fd_a)?;
+        assert_eq!(new_pid.0, expected_next_pid);
+
+        // Changing address_space or fd_table must alter hash_state.
+        let mut h1 = DeterministicHasher::new();
+        sched.hash_state(&mut h1);
+        let d1 = h1.finish();
+
+        let _ = sched.remove_task(new_tid)?;
+        let (_, new_tid2) = sched.spawn_task(Uid(1000), Gid(1000), space_b, fd_a)?;
+        let mut h2 = DeterministicHasher::new();
+        sched.hash_state(&mut h2);
+        assert_ne!(d1, h2.finish());
+
+        let _ = sched.remove_task(new_tid2)?;
+        let _ = sched.spawn_task(Uid(1000), Gid(1000), space_b, fd_b)?;
+        let mut h3 = DeterministicHasher::new();
+        sched.hash_state(&mut h3);
+        assert_ne!(h2.finish(), h3.finish());
+        sched.verify_invariants()
     }
 }
