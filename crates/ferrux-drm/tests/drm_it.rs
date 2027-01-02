@@ -17,6 +17,7 @@ fn atomic_modeset_commit_and_rollback_on_invalid_requests() {
     };
 
     let mode_720p = DisplayMode::new(1280, 720, 60_000);
+    assert_eq!(mode_720p.pixel_count(), Some(921_600));
     let ok_req = ModesetRequest {
         crtc_id: crtc,
         connector_id: conn_ok,
@@ -78,6 +79,48 @@ fn atomic_modeset_commit_and_rollback_on_invalid_requests() {
 }
 
 #[test]
+fn page_flip_disable_crtc_and_busy_fb_destroy() -> Result<(), Errno> {
+    let mut drm: DrmDevice = DrmDevice::new();
+    let crtc = drm.add_crtc()?;
+    let conn = drm.add_connector(true)?;
+    let fb1 = drm.create_dumb_fb(1280, 720, 32)?;
+    let fb2 = drm.create_dumb_fb(1280, 720, 32)?;
+    let fb_small = drm.create_dumb_fb(640, 480, 32)?;
+
+    // Page flip on inactive CRTC rejected.
+    assert_eq!(drm.page_flip(crtc, fb1), Err(Errno::Einval));
+
+    let req = ModesetRequest {
+        crtc_id: crtc,
+        connector_id: conn,
+        fb_id: fb1,
+        mode: DisplayMode::new(1280, 720, 60_000),
+    };
+    drm.commit_modeset(&req)?;
+
+    // Active FB cannot be destroyed.
+    assert_eq!(drm.destroy_dumb_fb(fb1), Err(Errno::Ebusy));
+
+    // Undersized page flip rejected without changing scanout FB.
+    assert_eq!(drm.page_flip(crtc, fb_small), Err(Errno::Einval));
+    assert_eq!(drm.crtc(crtc).and_then(|c| c.fb_id), Some(fb1));
+
+    // Valid page flip swaps FB and releases old FB for destruction.
+    drm.page_flip(crtc, fb2)?;
+    assert_eq!(drm.crtc(crtc).and_then(|c| c.fb_id), Some(fb2));
+    drm.destroy_dumb_fb(fb1)?;
+    assert!(drm.fb(fb1).is_none());
+
+    // Disabling CRTC unbinds connector and allows freeing fb2.
+    drm.disable_crtc(crtc)?;
+    assert_eq!(drm.crtc(crtc).and_then(|c| c.active_mode), None);
+    assert_eq!(drm.connector(conn).and_then(|c| c.crtc_id), None);
+    drm.destroy_dumb_fb(fb2)?;
+    assert!(drm.fb(fb2).is_none());
+    Ok(())
+}
+
+#[test]
 fn dumb_fb_checked_overflow_and_alignment() {
     let mut drm: DrmDevice = DrmDevice::new();
 
@@ -96,6 +139,9 @@ fn dumb_fb_checked_overflow_and_alignment() {
     {
         assert_eq!(fb.pitch, 1920 * 4);
         assert_eq!(fb.size, (1920 * 4) * 1080);
+        assert_eq!(fb.validate_stride_alignment(64), Ok(()));
+        assert_eq!(fb.validate_stride_alignment(4096), Err(Errno::Einval));
+        assert_eq!(fb.validate_stride_alignment(3), Err(Errno::Einval));
     }
 }
 
