@@ -685,6 +685,7 @@ impl Timerfd {
         }
         if self.interval_ns == 0 {
             self.armed = false;
+            self.next_expiry_ns = 0;
             self.expirations = self.expirations.saturating_add(1);
             return 1;
         }
@@ -902,13 +903,16 @@ impl<const N: usize, const MAX_PENDING: usize> EventTable<N, MAX_PENDING> {
 
     /// Writes an 8-byte little-endian `u64` delta to an `eventfd`.
     ///
-    /// Matches Linux `write(2)` ABI: returns `Errno::Einval` when `src.len() < 8`
+    /// Matches Linux `write(2)` ABI: returns `Errno::Einval` when `src.len() != 8`
     /// or when `id` does not refer to an `eventfd`.
     pub fn write_u64_bytes(
         &mut self,
         id: EventId<MAX_PENDING>,
         src: &[u8],
     ) -> Result<usize, Errno> {
+        if src.len() != 8 {
+            return Err(Errno::Einval);
+        }
         let slice = src.get(..8).ok_or(Errno::Einval)?;
         let mut raw = [0u8; 8];
         raw.copy_from_slice(slice);

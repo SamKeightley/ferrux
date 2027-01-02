@@ -136,3 +136,62 @@ fn empty_output_succeeds_when_seeded() {
     assert_eq!(rng.getrandom(&mut empty, 0), Ok(0));
     assert_eq!(rng.bytes_generated(), 0);
 }
+
+#[test]
+fn fast_key_erasure_overwrites_key_and_scrubs_emitted_bytes() {
+    let mut rng = ChaCha20Csprng::from_seed(b"fast-key-erasure-seed").unwrap();
+    let initial_key = rng.snapshot().key;
+
+    let mut out = [0u8; 16];
+    rng.fill_bytes(&mut out).unwrap();
+
+    // Active key must have been immediately overwritten (fast key erasure).
+    let after = rng.snapshot();
+    assert_ne!(after.key, initial_key);
+    // First 32 bytes (new key portion) and already-emitted 16 bytes must be scrubbed to zero.
+    assert_eq!(after.block_buf.get(..48), Some([0u8; 48].as_slice()));
+}
+
+#[test]
+fn full_64_byte_pool_affects_derived_key_and_output() {
+    // Flipping a single bit in byte 60 of a 64-byte seed (past byte 48) must change output.
+    let seed_a = [0x11u8; 64];
+    let mut seed_b = [0x11u8; 64];
+    if let Some(b) = seed_b.get_mut(60) {
+        *b ^= 0x01;
+    }
+
+    let mut a = ChaCha20Csprng::from_seed(&seed_a).unwrap();
+    let mut b = ChaCha20Csprng::from_seed(&seed_b).unwrap();
+    assert_ne!(a.snapshot().key, b.snapshot().key);
+
+    let mut out_a = [0u8; 32];
+    let mut out_b = [0u8; 32];
+    a.fill_bytes(&mut out_a).unwrap();
+    b.fill_bytes(&mut out_b).unwrap();
+    assert_ne!(out_a, out_b);
+}
+
+#[test]
+fn grnd_insecure_and_random_combined_rejected() {
+    use ferrux_csprng::{GRND_INSECURE, GetRandomFlags};
+
+    let combined = GRND_INSECURE | GRND_RANDOM;
+    assert_eq!(
+        GetRandomFlags::from_raw(combined),
+        Err(CsprngError::InvalidFlags(combined))
+    );
+    let mut rng = ChaCha20Csprng::from_seed(b"flags-seed").unwrap();
+    let mut buf = [0u8; 8];
+    assert_eq!(
+        rng.getrandom(&mut buf, combined),
+        Err(CsprngError::InvalidFlags(combined))
+    );
+    assert_eq!(
+        rng.getrandom(&mut buf, combined | GRND_NONBLOCK),
+        Err(CsprngError::InvalidFlags(combined | GRND_NONBLOCK))
+    );
+    // Individual flags still accepted.
+    assert_eq!(rng.getrandom(&mut buf, GRND_INSECURE), Ok(8));
+    assert_eq!(rng.getrandom(&mut buf, GRND_RANDOM), Ok(8));
+}

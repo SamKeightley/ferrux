@@ -15,6 +15,10 @@ use ferrux_types::{Arena, DeterministicHasher, Errno, GenId};
 /// Fixed per-pipe ring buffer capacity in bytes (must be a power of two).
 pub const PIPE_BUF_SIZE: usize = 256;
 
+/// POSIX atomic pipe write threshold: writes of `<= PIPE_BUF` bytes are atomic
+/// (either all bytes are written or `Errno::Eagain` is returned with no partial write).
+pub const PIPE_BUF: usize = PIPE_BUF_SIZE;
+
 /// Bitmask used for wrap-around indexing without modulo arithmetic.
 const PIPE_BUF_MASK: usize = PIPE_BUF_SIZE.saturating_sub(1);
 
@@ -118,24 +122,28 @@ impl Pipe {
 
     /// Writes bytes into the pipe ring buffer.
     ///
-    /// Returns:
-    /// - `Err(Errno::Epipe)` if no readers remain.
+    /// Matches POSIX / Linux `fs/pipe.c` semantics:
+    /// - `Ok(0)` immediately if `src` is empty (and a write end is open; `Err(Errno::Ebadf)` if no writers remain).
+    /// - `Err(Errno::Epipe)` if no readers remain (for non-empty writes).
     /// - `Err(Errno::Ebadf)` if no writers remain.
-    /// - `Ok(0)` if `src` is empty (when both ends are open).
-    /// - `Err(Errno::Eagain)` if the buffer is full.
-    /// - `Ok(n)` with `1 <= n <= src.len()` bytes written (partial write if near full).
+    /// - Atomic for writes `<= PIPE_BUF`: returns `Err(Errno::Eagain)` if `available() < src.len()`.
+    /// - Non-atomic for writes `> PIPE_BUF`: returns `Err(Errno::Eagain)` if full, else writes `min(src.len(), available())`.
     pub fn write(&mut self, src: &[u8]) -> Result<usize, Errno> {
+        if src.is_empty() {
+            return if self.writers == 0 {
+                Err(Errno::Ebadf)
+            } else {
+                Ok(0)
+            };
+        }
         if self.readers == 0 {
             return Err(Errno::Epipe);
         }
         if self.writers == 0 {
             return Err(Errno::Ebadf);
         }
-        if src.is_empty() {
-            return Ok(0);
-        }
         let avail = self.available();
-        if avail == 0 {
+        if avail == 0 || (src.len() <= PIPE_BUF && src.len() > avail) {
             return Err(Errno::Eagain);
         }
         let take = src.len().min(avail);
@@ -151,11 +159,16 @@ impl Pipe {
 
     /// Reads bytes from the pipe ring buffer in FIFO order.
     ///
-    /// Buffered unread bytes are always drained before reporting EOF:
+    /// Matches POSIX / Linux `fs/pipe.c` semantics:
+    /// - `Ok(0)` immediately if `dst` is empty (zero-length read never blocks or fails with `Eagain`).
+    /// - Buffered unread bytes are always drained before reporting EOF:
     /// - `Ok(n)` with `n > 0` if buffered bytes were copied into `dst`.
     /// - `Ok(0)` if the buffer is empty and no writers remain (EOF).
     /// - `Err(Errno::Eagain)` if the buffer is empty and writers remain.
     pub fn read(&mut self, dst: &mut [u8]) -> Result<usize, Errno> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
         if self.len == 0 {
             if self.writers == 0 {
                 return Ok(0);
@@ -347,14 +360,18 @@ mod tests {
     }
 
     #[test]
-    fn full_buffer_returns_eagain_and_clamps_partial_write() {
+    fn full_buffer_returns_eagain_and_enforces_pipe_buf_atomicity() {
         let mut p = Pipe::new();
-        let full = [0xABu8; PIPE_BUF_SIZE];
+        let atomic_full = [0xABu8; PIPE_BUF];
+        let oversized = [0xEEu8; PIPE_BUF + 1];
         let half = [0xCDu8; 200];
 
         assert_eq!(p.write(&half), Ok(200));
-        // Only 56 bytes remain before reaching PIPE_BUF_SIZE.
-        assert_eq!(p.write(&full), Ok(PIPE_BUF_SIZE.saturating_sub(200)));
+        // Only 56 bytes remain: a write <= PIPE_BUF must fail atomically with EAGAIN.
+        assert_eq!(p.write(&atomic_full), Err(Errno::Eagain));
+        assert_eq!(p.len(), 200);
+        // A write > PIPE_BUF is non-atomic and writes the remaining 56 bytes.
+        assert_eq!(p.write(&oversized), Ok(PIPE_BUF_SIZE.saturating_sub(200)));
         assert!(p.is_full());
         assert_eq!(p.available(), 0);
         assert_eq!(p.write(b"overflow"), Err(Errno::Eagain));

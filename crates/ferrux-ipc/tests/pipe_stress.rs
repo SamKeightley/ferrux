@@ -6,7 +6,7 @@
 //! `EBADF` / EOF transitions, and generational arena exhaustion/reuse
 //! determinism under the strict workspace lint profile.
 
-use ferrux_ipc::{MAX_PIPES, PIPE_BUF_SIZE, Pipe, PipeArena};
+use ferrux_ipc::{MAX_PIPES, PIPE_BUF, PIPE_BUF_SIZE, Pipe, PipeArena};
 use ferrux_types::{DeterministicHasher, Errno, GenId};
 
 /// Generates a deterministic byte from a monotonically increasing stream index.
@@ -187,7 +187,7 @@ fn repeated_ring_wrap_around_cycles_preserve_fifo_integrity() {
                     total_written = total_written.wrapping_add(u64::try_from(n).unwrap_or(0));
                 }
                 Err(Errno::Eagain) => {
-                    assert!(pipe.is_full());
+                    assert!(pipe.is_full() || (w_len <= PIPE_BUF && pipe.available() < w_len));
                     let _ = next_after_fill;
                 }
                 Err(other) => {
@@ -313,7 +313,7 @@ fn interleaved_partial_writes_and_reads_match_stream_model() {
             assert_eq!(pipe.available(), expected_avail);
             if let Some(src) = tx.get_mut(..req) {
                 let _ = fill_stream(src, write_seq);
-                if expected_avail == 0 {
+                if expected_avail == 0 || (req <= PIPE_BUF && req > expected_avail) {
                     assert_eq!(pipe.write(src), Err(Errno::Eagain));
                 } else {
                     let expected_n = req.min(expected_avail);
@@ -347,9 +347,9 @@ fn zero_length_read_and_write_edge_cases() {
     let mut pipe = Pipe::new();
     let mut empty_dst = [0u8; 0];
 
-    // Open and empty: zero-length write is Ok(0), zero-length read is Eagain.
+    // Open and empty: zero-length write and zero-length read both succeed immediately with Ok(0).
     assert_eq!(pipe.write(&[]), Ok(0));
-    assert_eq!(pipe.read(&mut empty_dst), Err(Errno::Eagain));
+    assert_eq!(pipe.read(&mut empty_dst), Ok(0));
 
     // Open and full: zero-length write is still Ok(0), zero-length read does not drain.
     let full = [0x7Eu8; PIPE_BUF_SIZE];
@@ -364,14 +364,17 @@ fn zero_length_read_and_write_edge_cases() {
     assert_eq!(pipe.read(&mut empty_dst), Ok(0));
     assert_eq!(pipe.len(), PIPE_BUF_SIZE);
 
-    // Drain completely, then confirm zero-length read reports EOF Ok(0).
+    // Drain completely, then confirm zero-length read reports Ok(0).
     let mut sink = [0u8; PIPE_BUF_SIZE];
     assert_eq!(pipe.read(&mut sink), Ok(PIPE_BUF_SIZE));
     assert_eq!(pipe.read(&mut empty_dst), Ok(0));
 
-    // Closed reader takes precedence: write(&[]) returns Epipe even with writers == 0.
-    pipe.close_read();
-    assert_eq!(pipe.write(&[]), Err(Errno::Epipe));
+    // Closed reader with open writer: 0-byte write succeeds immediately (Linux fs/pipe.c).
+    let mut pipe2 = Pipe::new();
+    pipe2.close_read();
+    assert_eq!(pipe2.write(&[]), Ok(0));
+    assert_eq!(pipe2.write(b"a"), Err(Errno::Epipe));
+    assert_eq!(pipe2.verify_invariants(), Ok(()));
     assert_eq!(pipe.verify_invariants(), Ok(()));
 }
 
@@ -456,7 +459,9 @@ fn epipe_eagain_ebadf_eof_transition_matrix() {
     assert_eq!(p.write(b"x"), Err(Errno::Eagain));
 
     assert_eq!(p.read(&mut one), Ok(1));
-    assert_eq!(p.write(b"YZ"), Ok(1));
+    // Only 1 byte free: 2-byte write (<= PIPE_BUF) must fail atomically with EAGAIN.
+    assert_eq!(p.write(b"YZ"), Err(Errno::Eagain));
+    assert_eq!(p.write(b"Y"), Ok(1));
     assert_eq!(p.write(b"W"), Err(Errno::Eagain));
 
     p.close_read();

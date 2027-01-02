@@ -13,6 +13,9 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+use core::hint::black_box;
+use core::sync::atomic::{Ordering, compiler_fence};
+
 use ferrux_types::{DeterministicHasher, Gid, LogicalTick, Uid};
 
 /// Maximum length in bytes of a key description.
@@ -74,6 +77,8 @@ pub enum KeyError {
     Einval = 22,
     /// No space left in fixed-capacity keyring or table (`ENOSPC`).
     Enospc = 28,
+    /// Linking keyrings would create a cycle (`EDEADLK`).
+    Edeadlk = 35,
     /// Required key not available (`ENOKEY`).
     Enokey = 126,
     /// Key has expired (`EKEYEXPIRED`).
@@ -90,6 +95,7 @@ impl KeyError {
             Self::Eacces => -13,
             Self::Einval => -22,
             Self::Enospc => -28,
+            Self::Edeadlk => -35,
             Self::Enokey => -126,
             Self::Ekeyexpired => -127,
             Self::Ekeyrevoked => -128,
@@ -217,7 +223,15 @@ impl KeyPerm {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
+fn zeroize_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        *byte = black_box(0u8);
+    }
+    black_box(&mut *buf);
+    compiler_fence(Ordering::SeqCst);
+}
+
+#[derive(Debug)]
 struct KeyEntry {
     serial: KeySerial,
     key_type: KeyType,
@@ -234,7 +248,18 @@ struct KeyEntry {
     link_count: usize,
 }
 
+impl Drop for KeyEntry {
+    fn drop(&mut self) {
+        self.zeroize_payload();
+    }
+}
+
 impl KeyEntry {
+    fn zeroize_payload(&mut self) {
+        zeroize_bytes(&mut self.payload);
+        self.payload_len = 0;
+    }
+
     fn desc_bytes(&self) -> &[u8] {
         self.desc.get(..self.desc_len).unwrap_or(&[])
     }
@@ -499,7 +524,7 @@ impl<const N: usize> KeyringTable<N> {
     }
 
     /// Searches `keyring` recursively (up to [`MAX_SEARCH_DEPTH`]) for a key matching
-    /// `key_type` and `description` (`request_key(2)`).
+    /// `key_type` and `description` (`request_key(2)`), without assuming possession.
     pub fn request_key(
         &self,
         key_type: KeyType,
@@ -507,10 +532,30 @@ impl<const N: usize> KeyringTable<N> {
         keyring: KeySerial,
         creds: KeyCreds,
     ) -> Result<KeySerial, KeyError> {
+        self.request_key_with_possession(key_type, description, keyring, creds, false)
+    }
+
+    /// Searches `keyring` recursively (up to [`MAX_SEARCH_DEPTH`]) for a key matching
+    /// `key_type` and `description` with an explicit `possessed` indicator.
+    pub fn request_key_with_possession(
+        &self,
+        key_type: KeyType,
+        description: &str,
+        keyring: KeySerial,
+        creds: KeyCreds,
+        possessed: bool,
+    ) -> Result<KeySerial, KeyError> {
         if description.is_empty() || description.len() > MAX_DESC_LEN {
             return Err(KeyError::Einval);
         }
-        self.search_keyring(key_type, description.as_bytes(), keyring, creds, 0)
+        self.search_keyring(
+            key_type,
+            description.as_bytes(),
+            keyring,
+            creds,
+            possessed,
+            0,
+        )
     }
 
     fn search_keyring(
@@ -519,6 +564,7 @@ impl<const N: usize> KeyringTable<N> {
         desc: &[u8],
         kr_serial: KeySerial,
         creds: KeyCreds,
+        possessed: bool,
         depth: usize,
     ) -> Result<KeySerial, KeyError> {
         if depth > MAX_SEARCH_DEPTH {
@@ -529,7 +575,7 @@ impl<const N: usize> KeyringTable<N> {
             return Err(KeyError::Einval);
         }
         kr.check_alive(self.now_tick)?;
-        kr.check_perm(PermRight::Search, creds, true)?;
+        kr.check_perm(PermRight::Search, creds, possessed)?;
 
         for child in kr.links.iter().flatten() {
             let Ok(entry) = self.get_entry(*child) else {
@@ -537,7 +583,7 @@ impl<const N: usize> KeyringTable<N> {
             };
             if entry.key_type == key_type && entry.desc_bytes() == desc {
                 entry.check_alive(self.now_tick)?;
-                entry.check_perm(PermRight::Search, creds, true)?;
+                entry.check_perm(PermRight::Search, creds, possessed)?;
                 return Ok(entry.serial);
             }
         }
@@ -548,10 +594,12 @@ impl<const N: usize> KeyringTable<N> {
             };
             if entry.key_type == KeyType::Keyring
                 && entry.check_alive(self.now_tick).is_ok()
-                && entry.check_perm(PermRight::Search, creds, true).is_ok()
+                && entry
+                    .check_perm(PermRight::Search, creds, possessed)
+                    .is_ok()
             {
                 let next_depth = depth.saturating_add(1);
-                match self.search_keyring(key_type, desc, *child, creds, next_depth) {
+                match self.search_keyring(key_type, desc, *child, creds, possessed, next_depth) {
                     Ok(found) => return Ok(found),
                     Err(KeyError::Enokey) => continue,
                     Err(other) => return Err(other),
@@ -596,7 +644,7 @@ impl<const N: usize> KeyringTable<N> {
         }
     }
 
-    /// Replaces the payload of a `user` key.
+    /// Replaces the payload of a `user` key, zeroizing prior payload bytes first.
     pub fn update(
         &mut self,
         serial: KeySerial,
@@ -611,12 +659,16 @@ impl<const N: usize> KeyringTable<N> {
         }
         entry.check_alive(now)?;
         entry.check_perm(PermRight::Write, creds, possessed)?;
+        if payload.len() > MAX_PAYLOAD_LEN {
+            return Err(KeyError::Enospc);
+        }
+        entry.zeroize_payload();
         let len = copy_into_fixed(&mut entry.payload, payload)?;
         entry.payload_len = len;
         Ok(())
     }
 
-    /// Marks a key as revoked. Requires `Write` or `SetAttr` permission.
+    /// Marks a key as revoked and zeroizes its payload. Requires `Write` or `SetAttr` permission.
     pub fn revoke(
         &mut self,
         serial: KeySerial,
@@ -633,11 +685,12 @@ impl<const N: usize> KeyringTable<N> {
         if !allowed {
             return Err(KeyError::Eacces);
         }
+        entry.zeroize_payload();
         entry.revoked = true;
         Ok(())
     }
 
-    /// Invalidates and removes a key from the table and from all keyrings linking to it.
+    /// Invalidates, zeroizes, and removes a key from the table and from all keyrings linking to it.
     /// Requires `Search` permission.
     pub fn invalidate(
         &mut self,
@@ -653,6 +706,9 @@ impl<const N: usize> KeyringTable<N> {
         }
 
         if let Some(slot) = self.slots.get_mut(idx) {
+            if let Some(entry) = slot.as_mut() {
+                entry.zeroize_payload();
+            }
             *slot = None;
             self.len = self.len.saturating_sub(1);
         }
@@ -664,7 +720,60 @@ impl<const N: usize> KeyringTable<N> {
         Ok(())
     }
 
+    /// Returns `true` if `target` is reachable from `start` by traversing keyring links.
+    fn keyring_reaches(&self, start: KeySerial, target: KeySerial) -> bool {
+        if start == target {
+            return true;
+        }
+        let mut visited = [false; N];
+        let mut stack = [KeySerial(0); N];
+        let mut top = 0usize;
+
+        if let Some(start_idx) = self.find_slot_index(start) {
+            if let Some(v) = visited.get_mut(start_idx) {
+                *v = true;
+            }
+            if let Some(s) = stack.get_mut(top) {
+                *s = start;
+                top = top.saturating_add(1);
+            }
+        } else {
+            return false;
+        }
+
+        while top > 0 {
+            top = top.saturating_sub(1);
+            let Some(&cur) = stack.get(top) else {
+                break;
+            };
+            let Ok(entry) = self.get_entry(cur) else {
+                continue;
+            };
+            if entry.key_type != KeyType::Keyring {
+                continue;
+            }
+            for &child in entry.links.iter().flatten() {
+                if child == target {
+                    return true;
+                }
+                if let Some(child_idx) = self.find_slot_index(child)
+                    && let Some(vis) = visited.get_mut(child_idx)
+                    && !*vis
+                {
+                    *vis = true;
+                    if let Some(s) = stack.get_mut(top) {
+                        *s = child;
+                        top = top.saturating_add(1);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Links `key` into `keyring`. Requires `Link` permission on `key` and `Write` on `keyring`.
+    ///
+    /// Rejects self-links and multi-hop keyring cycles with [`KeyError::Edeadlk`].
     pub fn link(
         &mut self,
         key: KeySerial,
@@ -673,20 +782,27 @@ impl<const N: usize> KeyringTable<N> {
         possessed: bool,
     ) -> Result<(), KeyError> {
         if key == keyring {
-            return Err(KeyError::Einval);
+            return Err(KeyError::Edeadlk);
         }
         let now = self.now_tick;
-        {
+        let is_target_keyring = {
             let target = self.get_entry(key)?;
             target.check_alive(now)?;
             target.check_perm(PermRight::Link, creds, possessed)?;
+            target.key_type == KeyType::Keyring
+        };
+        {
+            let kr = self.get_entry(keyring)?;
+            if kr.key_type != KeyType::Keyring {
+                return Err(KeyError::Einval);
+            }
+            kr.check_alive(now)?;
+            kr.check_perm(PermRight::Write, creds, possessed)?;
+        }
+        if is_target_keyring && self.keyring_reaches(key, keyring) {
+            return Err(KeyError::Edeadlk);
         }
         let kr = self.get_entry_mut(keyring)?;
-        if kr.key_type != KeyType::Keyring {
-            return Err(KeyError::Einval);
-        }
-        kr.check_alive(now)?;
-        kr.check_perm(PermRight::Write, creds, possessed)?;
         kr.add_link(key)
     }
 

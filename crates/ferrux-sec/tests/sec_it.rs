@@ -298,3 +298,35 @@ fn hash_state_is_deterministic_and_state_sensitive() -> Result<(), Errno> {
     assert_ne!(h_allow.finish(), h_strict.finish());
     Ok(())
 }
+
+#[test]
+fn drop_bounding_requires_effective_setpcap_and_cap_bounds() -> Result<(), Errno> {
+    assert_eq!(Cap::from_raw(40), Ok(Cap::CapCheckpointRestore));
+    assert_eq!(Cap::from_raw(41), Err(Errno::Einval));
+    assert_eq!(CapSet::from_raw(1u64 << 41), Err(Errno::Einval));
+
+    // CAP_SETPCAP in permitted only (dropped from effective) must fail drop_bounding with EPERM.
+    let mut caps = ProcessCaps::privileged();
+    caps.drop_effective(Cap::CapSetpcap);
+    assert_eq!(caps.drop_bounding(Cap::CapNetRaw), Err(Errno::Eperm));
+    assert!(caps.bounding().contains(Cap::CapNetRaw));
+
+    caps.raise_effective(Cap::CapSetpcap)?;
+    caps.drop_bounding(Cap::CapNetRaw)?;
+    assert!(!caps.bounding().contains(Cap::CapNetRaw));
+    Ok(())
+}
+
+#[test]
+fn seccomp_state_newest_filter_wins_on_equal_severity() -> Result<(), Errno> {
+    let mut state: SeccompState<4, 16> = SeccompState::new();
+    state.set_no_new_privs();
+    let older = SeccompFilter::new(&[BpfInsn::Ret(SeccompAction::Errno(Errno::Eperm))])?;
+    let newer = SeccompFilter::new(&[BpfInsn::Ret(SeccompAction::Errno(Errno::Enoent))])?;
+    state.push_filter(older, false)?;
+    state.push_filter(newer, false)?;
+
+    let data = sample_data(1, SeccompArch::X86_64, 0);
+    assert_eq!(state.eval(&data)?, SeccompAction::Errno(Errno::Enoent));
+    Ok(())
+}

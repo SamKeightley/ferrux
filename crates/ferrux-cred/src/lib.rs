@@ -29,27 +29,37 @@ pub const CAP_SYS_RAWIO: u32 = 17;
 pub const CAP_SYS_CHROOT: u32 = 18;
 pub const CAP_SYS_PTRACE: u32 = 19;
 pub const CAP_SYS_ADMIN: u32 = 21;
+/// Highest supported Linux capability bit index (`CAP_LAST_CAP`, Linux 7.4).
+pub const CAP_LAST_CAP: u32 = 40;
+/// Bitmask of all valid Linux capability bits (`0..=CAP_LAST_CAP`).
+pub const CAP_VALID_MASK: u64 = (1u64 << (CAP_LAST_CAP + 1)) - 1;
 
-/// 64-bit Linux capability bitset.
+/// 64-bit Linux capability bitset constrained to `0..=CAP_LAST_CAP`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub struct CapSet(pub u64);
 
 impl CapSet {
     pub const EMPTY: Self = Self(0);
-    pub const FULL: Self = Self(u64::MAX);
+    pub const FULL: Self = Self(CAP_VALID_MASK);
 
-    /// Constructs a single-bit capability set, returning `Errno::Einval` if `cap >= 64`.
+    /// Returns `true` if no capability bits above [`CAP_LAST_CAP`] are set.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        (self.0 & !CAP_VALID_MASK) == 0
+    }
+
+    /// Constructs a single-bit capability set, returning `Errno::Einval` if `cap > CAP_LAST_CAP`.
     pub const fn from_bit(cap: u32) -> Result<Self, Errno> {
-        if cap >= 64 {
+        if cap > CAP_LAST_CAP {
             return Err(Errno::Einval);
         }
         Ok(Self(1u64 << cap))
     }
 
-    /// Returns `true` if capability bit `cap` is set.
+    /// Returns `true` if capability bit `cap` is set (`false` for `cap > CAP_LAST_CAP`).
     #[must_use]
     pub const fn has_bit(self, cap: u32) -> bool {
-        if cap >= 64 {
+        if cap > CAP_LAST_CAP {
             return false;
         }
         (self.0 & (1u64 << cap)) != 0
@@ -73,18 +83,18 @@ impl CapSet {
         Self(self.0 & other.0)
     }
 
-    /// Returns a copy with bit `cap` cleared (no-op if `cap >= 64`).
+    /// Returns a copy with bit `cap` cleared (no-op if `cap > CAP_LAST_CAP`).
     #[must_use]
     pub const fn without_bit(self, cap: u32) -> Self {
-        if cap >= 64 {
+        if cap > CAP_LAST_CAP {
             return self;
         }
         Self(self.0 & !(1u64 << cap))
     }
 
-    /// Returns a copy with bit `cap` set (returns `Errno::Einval` if `cap >= 64`).
+    /// Returns a copy with bit `cap` set (returns `Errno::Einval` if `cap > CAP_LAST_CAP`).
     pub const fn with_bit(self, cap: u32) -> Result<Self, Errno> {
-        if cap >= 64 {
+        if cap > CAP_LAST_CAP {
             return Err(Errno::Einval);
         }
         Ok(Self(self.0 | (1u64 << cap)))
@@ -215,6 +225,11 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
     #[must_use]
     pub const fn verify_invariants(&self) -> bool {
         self.groups_len <= MAX_GROUPS
+            && self.caps.effective.is_valid()
+            && self.caps.permitted.is_valid()
+            && self.caps.inheritable.is_valid()
+            && self.caps.bounding.is_valid()
+            && self.caps.ambient.is_valid()
             && self.caps.effective.is_subset_of(self.caps.permitted)
             && self.caps.ambient.is_subset_of(self.caps.permitted)
             && self.caps.ambient.is_subset_of(self.caps.inheritable)
@@ -342,6 +357,9 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
         permitted: CapSet,
         inheritable: CapSet,
     ) -> Result<(), Errno> {
+        if !effective.is_valid() || !permitted.is_valid() || !inheritable.is_valid() {
+            return Err(Errno::Einval);
+        }
         if !permitted.is_subset_of(self.caps.permitted) {
             return Err(Errno::Eperm);
         }
@@ -368,9 +386,9 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
         Ok(())
     }
 
-    /// Drops capability `cap` from the bounding set (requires `CAP_SETPCAP`).
+    /// Drops capability `cap` from the bounding set (`PR_CAPBSET_DROP`, requires `CAP_SETPCAP`).
     pub fn drop_bounding_cap(&mut self, cap: u32) -> Result<(), Errno> {
-        if cap >= 64 {
+        if cap > CAP_LAST_CAP {
             return Err(Errno::Einval);
         }
         if !self.has_cap(CAP_SETPCAP) {
@@ -383,7 +401,7 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
     /// Raises capability `cap` in the ambient set (must already be in both
     /// `permitted` and `inheritable`).
     pub fn raise_ambient_cap(&mut self, cap: u32) -> Result<(), Errno> {
-        if cap >= 64 {
+        if cap > CAP_LAST_CAP {
             return Err(Errno::Einval);
         }
         if !self.caps.permitted.has_bit(cap) || !self.caps.inheritable.has_bit(cap) {
@@ -395,7 +413,7 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
 
     /// Clears capability `cap` from the ambient set.
     pub fn lower_ambient_cap(&mut self, cap: u32) -> Result<(), Errno> {
-        if cap >= 64 {
+        if cap > CAP_LAST_CAP {
             return Err(Errno::Einval);
         }
         self.caps.ambient = self.caps.ambient.without_bit(cap);
@@ -404,6 +422,9 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
 
     /// Applies Linux `execve(2)` credential and capability set transitions.
     ///
+    /// Matches Linux `fs/exec.c` / `security/commoncap.c`: `suid` and `fsuid` are
+    /// unconditionally updated to `euid` (and `sgid`/`fsgid` to `egid`) on every
+    /// `execve`, preventing stale saved IDs from surviving across execution.
     /// When `PR_SET_NO_NEW_PRIVS` is set, setuid/setgid transitions are
     /// suppressed and the resulting `permitted` set cannot exceed the
     /// pre-exec `permitted` set.
@@ -416,21 +437,27 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
                 && u != self.euid
             {
                 self.euid = u;
-                self.suid = u;
-                self.fsuid = u;
                 id_changed = true;
             }
             if let Some(g) = setgid
                 && g != self.egid
             {
                 self.egid = g;
-                self.sgid = g;
-                self.fsgid = g;
                 id_changed = true;
             }
         }
 
-        let privileged_exec = id_changed || file.is_privileged();
+        // Unconditionally mirror Linux `bprm_fill_uid` / `cap_bprm_creds_from_file`:
+        // saved and filesystem IDs are always synced to effective IDs on execve.
+        self.suid = self.euid;
+        self.fsuid = self.euid;
+        self.sgid = self.egid;
+        self.fsgid = self.egid;
+
+        let file_permitted = file.permitted.intersection(CapSet::FULL);
+        let file_inheritable = file.inheritable.intersection(CapSet::FULL);
+        let privileged_exec =
+            id_changed || file_permitted.0 != 0 || file_inheritable.0 != 0 || file.effective;
         let next_ambient = if privileged_exec {
             CapSet::EMPTY
         } else {
@@ -440,8 +467,8 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
         let mut next_permitted = self
             .caps
             .inheritable
-            .intersection(file.inheritable)
-            .union(file.permitted.intersection(self.caps.bounding))
+            .intersection(file_inheritable)
+            .union(file_permitted.intersection(self.caps.bounding))
             .union(next_ambient);
 
         if self.uid.0 == 0 || self.euid.0 == 0 {
@@ -451,6 +478,8 @@ impl<const MAX_GROUPS: usize> Cred<MAX_GROUPS> {
         if self.no_new_privs {
             next_permitted = next_permitted.intersection(pre_exec_permitted);
         }
+
+        next_permitted = next_permitted.intersection(CapSet::FULL);
 
         let next_effective = if file.effective || self.euid.0 == 0 {
             next_permitted

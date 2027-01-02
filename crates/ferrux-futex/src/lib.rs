@@ -20,20 +20,54 @@ pub const MAX_WAITERS: usize = 64;
 /// Canonical alignment requirement for Linux 32-bit futex words (`u32`).
 pub const FUTEX_ALIGN_MASK: u64 = 3;
 
+/// Exclusive upper bound of canonical 4-level x86_64 user-space virtual addresses.
+pub const USER_ADDR_LIMIT: u64 = 0x0000_8000_0000_0000;
+
+/// Opaque identifier for a virtual address space (`mm_struct` identity).
+///
+/// Threads sharing an address space share the same [`AddressSpaceId`] so private
+/// futexes synchronize across threads of the same process while remaining isolated
+/// from other processes even at identical virtual addresses.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AddressSpaceId(pub u64);
+
+/// Returns `true` if `addr` is a non-null, 4-byte aligned, canonical user-space
+/// address suitable for a 32-bit futex word.
+#[must_use]
+pub const fn is_valid_user_futex_addr(addr: VirtAddr) -> bool {
+    if addr.0 == 0 || (addr.0 & FUTEX_ALIGN_MASK) != 0 {
+        return false;
+    }
+    match addr.0.checked_add(4) {
+        Some(end) => end <= USER_ADDR_LIMIT,
+        None => false,
+    }
+}
+
 /// Canonical identity of a Linux futex word (`union futex_key` safe replacement).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FutexKey {
-    /// Process-private futex keyed by owning process ID and virtual address.
-    Private { pid: Pid, addr: VirtAddr },
+    /// Process-private futex keyed by owning address space and virtual address.
+    Private { mm: AddressSpaceId, addr: VirtAddr },
     /// Shared futex keyed by backing object/inode identifier and byte offset.
     Shared { object_id: u64, offset: u64 },
 }
 
 impl FutexKey {
-    /// Constructs a process-private futex key.
+    /// Constructs a process-private futex key scoped to an explicit [`AddressSpaceId`].
+    #[must_use]
+    pub const fn private_mm(mm: AddressSpaceId, addr: VirtAddr) -> Self {
+        Self::Private { mm, addr }
+    }
+
+    /// Constructs a process-private futex key derived from `pid` (backwards-compatible
+    /// single-address-space convenience wrapper around [`Self::private_mm`]).
     #[must_use]
     pub const fn private(pid: Pid, addr: VirtAddr) -> Self {
-        Self::Private { pid, addr }
+        Self::Private {
+            mm: AddressSpaceId(pid.0 as u64),
+            addr,
+        }
     }
 
     /// Constructs a shared futex key.
@@ -51,11 +85,40 @@ impl FutexKey {
         }
     }
 
+    /// Returns `true` if a private futex key's address is non-null and within canonical
+    /// user-space bounds (always `true` for shared keys).
+    #[must_use]
+    pub const fn has_valid_user_addr(self) -> bool {
+        match self {
+            Self::Private { addr, .. } => {
+                if addr.0 == 0 {
+                    return false;
+                }
+                match addr.0.checked_add(4) {
+                    Some(end) => end <= USER_ADDR_LIMIT,
+                    None => false,
+                }
+            }
+            Self::Shared { .. } => true,
+        }
+    }
+
+    /// Validates both alignment (`Errno::Einval`) and non-null user-space bounds (`Errno::Efault`).
+    pub const fn validate(self) -> Result<(), Errno> {
+        if !self.is_aligned() {
+            return Err(Errno::Einval);
+        }
+        if !self.has_valid_user_addr() {
+            return Err(Errno::Efault);
+        }
+        Ok(())
+    }
+
     fn hash_into(self, hasher: &mut DeterministicHasher) {
         match self {
-            Self::Private { pid, addr } => {
+            Self::Private { mm, addr } => {
                 hasher.write_u32(1);
-                hasher.write_u32(pid.0);
+                hasher.write_u64(mm.0);
                 hasher.write_u64(addr.0);
             }
             Self::Shared { object_id, offset } => {
@@ -141,9 +204,7 @@ impl FutexTable {
         current_val: u32,
         expected_val: u32,
     ) -> Result<(), Errno> {
-        if !key.is_aligned() {
-            return Err(Errno::Einval);
-        }
+        key.validate()?;
         if current_val != expected_val {
             return Err(Errno::Eagain);
         }
@@ -175,9 +236,7 @@ impl FutexTable {
         max_wake: usize,
         out: &mut [Pid],
     ) -> Result<usize, Errno> {
-        if !key.is_aligned() {
-            return Err(Errno::Einval);
-        }
+        key.validate()?;
         let limit = max_wake.min(out.len());
         let mut woken = 0usize;
 
@@ -214,17 +273,37 @@ impl FutexTable {
         max_requeue: usize,
         woken_out: &mut [Pid],
     ) -> Result<(usize, usize), Errno> {
-        if !from_key.is_aligned() || !to_key.is_aligned() {
+        from_key.validate()?;
+        to_key.validate()?;
+        if max_wake > i32::MAX as usize || max_requeue > i32::MAX as usize {
             return Err(Errno::Einval);
         }
 
+        let total_from = self.waiter_count(from_key);
+        let wake_limit = max_wake.min(woken_out.len());
+        let planned_wake = total_from.min(wake_limit);
+        let remaining_after_wake = total_from.saturating_sub(planned_wake);
+        // If `woken_out` could not fit all `max_wake` requested wakeups while waiters
+        // still remain on `from_key`, do not misclassify those un-woken waiters as requeued.
+        let planned_requeue = if from_key == to_key
+            || max_requeue == 0
+            || (planned_wake < max_wake && remaining_after_wake > 0)
+        {
+            0
+        } else {
+            remaining_after_wake.min(max_requeue)
+        };
+        if self.next_seq.checked_add(planned_requeue as u64).is_none() {
+            return Err(Errno::Eoverflow);
+        }
+
         let woken = self.wake(from_key, max_wake, woken_out)?;
-        if from_key == to_key || max_requeue == 0 {
+        if planned_requeue == 0 {
             return Ok((woken, 0));
         }
 
         let mut requeued = 0usize;
-        while requeued < max_requeue {
+        while requeued < planned_requeue {
             let Some(slot_idx) = self.find_oldest_slot(from_key) else {
                 break;
             };
@@ -268,7 +347,8 @@ impl FutexTable {
                 continue;
             };
             live = live.saturating_add(1);
-            if !w.key.is_aligned() || w.seq == 0 || w.seq >= self.next_seq {
+            w.key.validate()?;
+            if w.seq == 0 || w.seq >= self.next_seq {
                 return Err(Errno::Einval);
             }
             for other in self.slots.iter().skip(i.saturating_add(1)).flatten() {
@@ -486,6 +566,10 @@ mod kani_proofs {
             assert_eq!(res, Err(Errno::Einval));
             assert_eq!(ft.len(), 0);
             assert_eq!(ft.next_seq, seq_before);
+        } else if !key.has_valid_user_addr() {
+            assert_eq!(res, Err(Errno::Efault));
+            assert_eq!(ft.len(), 0);
+            assert_eq!(ft.next_seq, seq_before);
         } else if current_val != expected_val {
             assert_eq!(res, Err(Errno::Eagain));
             assert_eq!(ft.len(), 0);
@@ -511,7 +595,7 @@ mod kani_proofs {
     fn proof_wake_fifo_order_and_bounds() {
         let mut ft = FutexTable::new();
         let raw_addr: u64 = kani::any();
-        kani::assume((raw_addr & FUTEX_ALIGN_MASK) == 0);
+        kani::assume(is_valid_user_futex_addr(VirtAddr(raw_addr)));
         let key = FutexKey::private(Pid(1), VirtAddr(raw_addr));
 
         let p1 = Pid(kani::any());

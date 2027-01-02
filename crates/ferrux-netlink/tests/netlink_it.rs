@@ -160,12 +160,35 @@ fn truncated_packets_and_attrs_rejected() -> Result<(), Errno> {
     assert_eq!(m_iter.next(), Some(Err(Errno::Einval)));
     assert!(m_iter.next().is_none());
 
-    // Truncated alignment padding (header claims 19 bytes, 19 present, needs 20).
+    // Unpadded final Netlink message (19 bytes present, aligns to 20) succeeds cleanly.
     let mut unpadded_msg = [0u8; 19];
     let hdr2 = NlMsgHdr::new(NLMSG_MIN_TYPE, NLM_F_REQUEST, 1, 2, 3)?;
     let _ = hdr2.encode(&mut unpadded_msg)?;
+    if let Some(p) = unpadded_msg.get_mut(16..19) {
+        p.copy_from_slice(b"xyz");
+    }
     let mut m_iter2 = NlMsgIter::new(&unpadded_msg);
-    assert_eq!(m_iter2.next(), Some(Err(Errno::Einval)));
+    assert_eq!(m_iter2.next(), Some(Ok((hdr2, b"xyz".as_slice()))));
+    assert!(m_iter2.next().is_none());
+
+    // Unpadded final attribute (6 bytes present, aligns to 8) succeeds cleanly.
+    let unpadded_attr = [6u8, 0, 5, 0, b'h', b'i'];
+    let mut a_unpadded = NlAttrIter::new(&unpadded_attr);
+    let attr = a_unpadded.next().ok_or(Errno::Eio)??;
+    assert_eq!(attr.attr_type(), 5);
+    assert_eq!(attr.payload, b"hi");
+    assert!(a_unpadded.next().is_none());
+
+    // Reserved/non-flag bits in `flags` passed to `write_attr` must be masked off
+    // so they cannot corrupt `attr_type`.
+    let mut attr_buf = [0u8; 16];
+    let mut ab = NlAttrBuilder::new(&mut attr_buf);
+    ab.write_attr(7, NLA_F_NESTED | 0x00ff, b"ok")?;
+    let mut ab_iter = NlAttrIter::new(ab.finish());
+    let masked = ab_iter.next().ok_or(Errno::Eio)??;
+    assert_eq!(masked.attr_type(), 7);
+    assert!(masked.is_nested());
+    assert!(!masked.is_net_byteorder());
 
     // Truncated attribute header.
     let mut a_iter = NlAttrIter::new(&[0u8; 2]);

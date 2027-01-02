@@ -12,6 +12,7 @@
 //! - Minimal TCP header framing and handshake/data/close state machine
 //! - Deterministic `hash_state` and `verify_invariants` hooks
 
+use ferrux::checksum::{csum_fold, csum_partial, ip_compute_csum};
 use ferrux_types::{DeterministicHasher, Errno, LogicalTick};
 
 /// Ethernet II header size in bytes.
@@ -40,6 +41,10 @@ pub const ARP_OP_REPLY: u16 = 2;
 pub const IPV4_VERSION: u8 = 4;
 /// Minimum IPv4 header length in bytes (IHL = 5).
 pub const IPV4_MIN_HDR_LEN: usize = 20;
+/// IPv4 More Fragments (MF) flag bit in `flags_frag`.
+pub const IPV4_FLAG_MF: u16 = 0x2000;
+/// IPv4 fragment offset bitmask (bits 12..0) in `flags_frag`.
+pub const IPV4_FRAG_OFFSET_MASK: u16 = 0x1fff;
 /// IP protocol number: ICMP.
 pub const IP_PROTO_ICMP: u8 = 1;
 /// IP protocol number: TCP.
@@ -144,6 +149,11 @@ impl MacAddr {
     pub fn is_zero(self) -> bool {
         self == Self::ZERO
     }
+
+    #[must_use]
+    pub const fn is_multicast(self) -> bool {
+        (self.0[0] & 0x01) != 0
+    }
 }
 
 /// 32-bit IPv4 address stored in network byte order octets.
@@ -176,6 +186,11 @@ impl Ipv4Addr {
     #[must_use]
     pub fn is_broadcast(self) -> bool {
         self == Self::BROADCAST
+    }
+
+    #[must_use]
+    pub const fn is_multicast(self) -> bool {
+        (self.0[0] & 0xf0) == 0xe0
     }
 }
 
@@ -225,35 +240,16 @@ fn write_bytes(out: &mut [u8], offset: usize, src: &[u8]) -> Result<(), TcpIpErr
 }
 
 // ---------------------------------------------------------------------------
-// RFC 1071 Internet Checksum
+// RFC 1071 Internet Checksum (backed by `ferrux::checksum`)
 // ---------------------------------------------------------------------------
 
-fn fold_checksum(mut sum: u32) -> u16 {
-    while (sum >> 16) != 0 {
-        sum = (sum & 0xffff).wrapping_add(sum >> 16);
-    }
-    let truncated = (sum & 0xffff) as u16;
-    !truncated
-}
-
-fn accumulate_bytes(mut sum: u32, data: &[u8]) -> u32 {
-    let (chunks, remainder) = data.as_chunks::<2>();
-    for &[hi, lo] in chunks {
-        sum = sum.wrapping_add(u32::from(u16::from_be_bytes([hi, lo])));
-    }
-    if let Some(&rem) = remainder.first() {
-        sum = sum.wrapping_add(u32::from(u16::from_be_bytes([rem, 0])));
-    }
-    sum
-}
-
-/// Computes the RFC 1071 one's-complement internet checksum over `data`.
+/// Computes the RFC 1071 one's-complement internet checksum over `data` using [`ferrux::checksum`].
 #[must_use]
 pub fn internet_checksum(data: &[u8]) -> u16 {
-    fold_checksum(accumulate_bytes(0, data))
+    u16::from_be_bytes(ip_compute_csum(data).to_le_bytes())
 }
 
-/// Computes the transport-layer checksum with an IPv4 pseudo-header (UDP/TCP).
+/// Computes the transport-layer checksum with an IPv4 pseudo-header (UDP/TCP) using [`ferrux::checksum`].
 #[must_use]
 pub fn pseudo_header_checksum(
     src: Ipv4Addr,
@@ -262,13 +258,12 @@ pub fn pseudo_header_checksum(
     segment_len: u16,
     segment: &[u8],
 ) -> u16 {
-    let mut sum = 0u32;
-    sum = accumulate_bytes(sum, src.as_bytes());
-    sum = accumulate_bytes(sum, dst.as_bytes());
-    sum = sum.wrapping_add(u32::from(proto));
-    sum = sum.wrapping_add(u32::from(segment_len));
-    sum = accumulate_bytes(sum, segment);
-    fold_checksum(sum)
+    let [s0, s1, s2, s3] = *src.as_bytes();
+    let [d0, d1, d2, d3] = *dst.as_bytes();
+    let [l0, l1] = segment_len.to_be_bytes();
+    let pseudo = [s0, s1, s2, s3, d0, d1, d2, d3, 0, proto, l0, l1];
+    let sum = csum_partial(segment, csum_partial(&pseudo, 0));
+    u16::from_be_bytes(csum_fold(sum).to_le_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +351,22 @@ impl ArpPacket {
         let sender_ip = read_ipv4(buf, 14)?;
         let target_mac = read_mac(buf, 18)?;
         let target_ip = read_ipv4(buf, 24)?;
+
+        if sender_mac.is_zero() || sender_mac.is_broadcast() || sender_mac.is_multicast() {
+            return Err(TcpIpError::UnsupportedArp);
+        }
+        if sender_ip == Ipv4Addr::UNSPECIFIED
+            || sender_ip.is_broadcast()
+            || sender_ip.is_multicast()
+        {
+            return Err(TcpIpError::UnsupportedArp);
+        }
+        if target_ip == Ipv4Addr::UNSPECIFIED
+            || target_ip.is_broadcast()
+            || target_ip.is_multicast()
+        {
+            return Err(TcpIpError::UnsupportedArp);
+        }
 
         Ok(Self {
             operation,
@@ -620,6 +631,12 @@ impl Ipv4Header {
         (self.ihl as usize).saturating_mul(4)
     }
 
+    /// Returns `true` if the IPv4 MF flag or a non-zero fragment offset is set.
+    #[must_use]
+    pub const fn is_fragmented(&self) -> bool {
+        (self.flags_frag & (IPV4_FLAG_MF | IPV4_FRAG_OFFSET_MASK)) != 0
+    }
+
     /// Parses and validates an IPv4 header and returns `(header, payload)`.
     pub fn parse(buf: &[u8]) -> Result<(Self, &[u8]), TcpIpError> {
         if buf.len() < IPV4_MIN_HDR_LEN {
@@ -676,7 +693,8 @@ impl Ipv4Header {
         if out.len() < IPV4_MIN_HDR_LEN {
             return Err(TcpIpError::BufferTooSmall);
         }
-        let ver_ihl = (self.version << 4) | (self.ihl & 0x0f);
+        // `encode` always emits a 20-byte header with no options (`ihl = 5`).
+        let ver_ihl = (IPV4_VERSION << 4) | 5u8;
         write_bytes(out, 0, &[ver_ihl, self.dscp_ecn])?;
         write_bytes(out, 2, &self.total_len.to_be_bytes())?;
         write_bytes(out, 4, &self.identification.to_be_bytes())?;
@@ -1248,9 +1266,7 @@ impl<const RX_CAP: usize> TcpEndpoint<RX_CAP> {
         }
 
         if seg.has_flag(TCP_RST) {
-            self.state = TcpState::Closed;
-            self.last_tick = now;
-            return Ok(None);
+            return Ok(self.handle_rst(seg, now));
         }
 
         self.last_tick = now;
@@ -1270,7 +1286,9 @@ impl<const RX_CAP: usize> TcpEndpoint<RX_CAP> {
             TcpState::Closing => {
                 if seg.has_flag(TCP_ACK) && self.ack_advances(seg.ack) {
                     self.snd_una = seg.ack;
-                    self.state = TcpState::TimeWait;
+                    if seg.ack == self.snd_nxt {
+                        self.state = TcpState::TimeWait;
+                    }
                 }
                 Ok(None)
             }
@@ -1288,6 +1306,39 @@ impl<const RX_CAP: usize> TcpEndpoint<RX_CAP> {
                 Ok(None)
             }
             TcpState::Closed => Ok(None),
+        }
+    }
+
+    /// Handles incoming `RST` segments per RFC 5961 §3.2:
+    /// - Ignored in `Listen` and `Closed`.
+    /// - In `SynSent`: accepted only when `ACK` matches `snd_nxt`.
+    /// - In synchronized states: exact `seq == rcv_nxt` resets; in-window `seq`
+    ///   triggers a challenge ACK without closing; out-of-window `seq` is dropped.
+    fn handle_rst(&mut self, seg: &TcpHeader, now: LogicalTick) -> Option<TcpHeader> {
+        match self.state {
+            TcpState::Closed | TcpState::Listen => None,
+            TcpState::SynSent => {
+                if seg.has_flag(TCP_ACK) && seg.ack == self.snd_nxt {
+                    self.state = TcpState::Closed;
+                    self.last_tick = now;
+                }
+                None
+            }
+            _ => {
+                if seg.seq == self.rcv_nxt {
+                    self.state = TcpState::Closed;
+                    self.last_tick = now;
+                    None
+                } else {
+                    let delta = seg.seq.wrapping_sub(self.rcv_nxt);
+                    if delta < u32::from(self.available_window()) {
+                        self.last_tick = now;
+                        Some(self.make_ack())
+                    } else {
+                        None
+                    }
+                }
+            }
         }
     }
 
@@ -1521,7 +1572,17 @@ impl<const ARP_CAP: usize, const RX_CAP: usize> TcpIpStack<ARP_CAP, RX_CAP> {
         now: LogicalTick,
         tx_buf: &mut [u8],
     ) -> Result<Option<usize>, TcpIpError> {
-        let arp = ArpPacket::parse(payload)?;
+        let arp = match ArpPacket::parse(payload) {
+            Ok(pkt) => pkt,
+            Err(e) => {
+                self.stats.dropped = self.stats.dropped.saturating_add(1);
+                return Err(e);
+            }
+        };
+        if arp.sender_ip == self.ip {
+            self.stats.dropped = self.stats.dropped.saturating_add(1);
+            return Ok(None);
+        }
         self.arp.insert(arp.sender_ip, arp.sender_mac, now)?;
         self.stats.arp_handled = self.stats.arp_handled.saturating_add(1);
 
@@ -1557,6 +1618,10 @@ impl<const ARP_CAP: usize, const RX_CAP: usize> TcpIpStack<ARP_CAP, RX_CAP> {
         tx_buf: &mut [u8],
     ) -> Result<Option<usize>, TcpIpError> {
         let (ip_hdr, l4_payload) = Ipv4Header::parse(payload)?;
+        if ip_hdr.is_fragmented() {
+            self.stats.dropped = self.stats.dropped.saturating_add(1);
+            return Ok(None);
+        }
         if ip_hdr.dst != self.ip && !ip_hdr.dst.is_broadcast() {
             self.stats.dropped = self.stats.dropped.saturating_add(1);
             return Ok(None);
@@ -1565,6 +1630,16 @@ impl<const ARP_CAP: usize, const RX_CAP: usize> TcpIpStack<ARP_CAP, RX_CAP> {
             IP_PROTO_ICMP => {
                 let (icmp, echo_data) = IcmpEcho::parse(l4_payload)?;
                 if icmp.msg_type != ICMP_ECHO_REQUEST {
+                    return Ok(None);
+                }
+                if ip_hdr.dst.is_broadcast()
+                    || eth.dst.is_broadcast()
+                    || ip_hdr.dst.is_multicast()
+                    || ip_hdr.src == Ipv4Addr::UNSPECIFIED
+                    || ip_hdr.src.is_broadcast()
+                    || ip_hdr.src.is_multicast()
+                {
+                    self.stats.dropped = self.stats.dropped.saturating_add(1);
                     return Ok(None);
                 }
                 let reply_icmp = icmp.reply_for_request()?;

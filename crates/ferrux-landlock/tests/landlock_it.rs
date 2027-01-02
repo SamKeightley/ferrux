@@ -208,3 +208,58 @@ fn restrict_self_checked_requires_no_new_privs_and_invariants_hold() {
         Err(LandlockError::Eacces)
     );
 }
+
+#[test]
+fn implicit_refer_denial_and_cross_scope_checks() {
+    // Domain that does NOT handle REFER still implicitly denies REFER / cross-dir moves.
+    let mut ll: LandlockTable<4, 8, 4> = LandlockTable::new();
+    let handled_no_refer =
+        AccessFs::from_raw(READ_FILE | WRITE_FILE | REMOVE_FILE | MAKE_REG).unwrap();
+    let rs = ll.create_ruleset(handled_no_refer).unwrap();
+    ll.add_rule(rs, 10, handled_no_refer).unwrap();
+    ll.add_rule(rs, 20, handled_no_refer).unwrap();
+    ll.restrict_self(rs).unwrap();
+
+    let refer = AccessFs::from_raw(REFER).unwrap();
+    let rem = AccessFs::from_raw(REMOVE_FILE).unwrap();
+    let mk = AccessFs::from_raw(MAKE_REG).unwrap();
+
+    // Direct check_access for REFER is implicitly denied even when REFER wasn't handled.
+    assert_eq!(ll.check_access(&[1, 10], refer), Err(LandlockError::Eacces));
+    // Same-directory rename does NOT need REFER.
+    assert_eq!(ll.check_refer(&[1, 10], &[1, 10], rem, mk), Ok(()));
+    // Cross-directory rename MUST be denied with EXDEV when REFER is not handled.
+    assert_eq!(
+        ll.check_refer(&[1, 10], &[1, 20], rem, mk),
+        Err(LandlockError::Exdev)
+    );
+    assert_eq!(LandlockError::Exdev.to_kernel_ret(), -18);
+
+    // Explicit REFER ruleset allows cross-dir rename only when both src & dst grant REFER
+    // and dst does not widen granted access rights beyond src.
+    let mut ll2: LandlockTable<4, 8, 4> = LandlockTable::new();
+    let handled_with_refer =
+        AccessFs::from_raw(READ_FILE | WRITE_FILE | REMOVE_FILE | MAKE_REG | REFER).unwrap();
+    let src_rights = AccessFs::from_raw(READ_FILE | REMOVE_FILE | MAKE_REG | REFER).unwrap();
+    let dst_same = AccessFs::from_raw(READ_FILE | MAKE_REG | REFER).unwrap();
+    let dst_wider = AccessFs::from_raw(READ_FILE | WRITE_FILE | MAKE_REG | REFER).unwrap();
+    let rs2 = ll2.create_ruleset(handled_with_refer).unwrap();
+    ll2.add_rule(rs2, 10, src_rights).unwrap();
+    ll2.add_rule(rs2, 20, dst_same).unwrap();
+    ll2.add_rule(rs2, 30, dst_wider).unwrap();
+    ll2.restrict_self(rs2).unwrap();
+
+    // src (10) -> dst (20): both have REFER and dst ⊆ src -> allowed.
+    assert_eq!(ll2.check_refer(&[1, 10], &[1, 20], rem, mk), Ok(()));
+    // src (10) -> dst (30): dst grants WRITE_FILE which src does not -> denied with EXDEV!
+    assert_eq!(
+        ll2.check_refer(&[1, 10], &[1, 30], rem, mk),
+        Err(LandlockError::Exdev)
+    );
+    // Missing base right prioritizes EACCES over EXDEV.
+    let write = AccessFs::from_raw(WRITE_FILE).unwrap();
+    assert_eq!(
+        ll2.check_refer(&[1, 10], &[1, 20], write, mk),
+        Err(LandlockError::Eacces)
+    );
+}

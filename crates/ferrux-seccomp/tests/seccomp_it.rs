@@ -304,3 +304,101 @@ fn seccomp_hash_state_is_deterministic_and_sensitive() {
     b.push_filter(allow).unwrap();
     assert_eq!(a.hash_state(), b.hash_state());
 }
+
+#[test]
+fn stacked_filter_tie_break_newest_wins_on_equal_severity() {
+    let older_errno = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_ERRNO | 1)]).unwrap();
+    let newer_errno = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_ERRNO | 13)]).unwrap();
+    let mut stack = SeccompStack::new();
+    stack.push_filter(older_errno).unwrap();
+    stack.push_filter(newer_errno).unwrap();
+
+    let probe = SeccompData::new(SYS_READ_X86_64, AUDIT_ARCH_X86_64);
+    assert_eq!(stack.evaluate(&probe), Ok(SeccompAction::Errno(13)));
+
+    // Also verify equal Trace severity picks the newest filter's data tag.
+    let older_trace = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_TRACE | 10)]).unwrap();
+    let newer_trace = SeccompFilter::from_slice(&[BpfInsn::ret_k(SECCOMP_RET_TRACE | 20)]).unwrap();
+    let mut trace_stack = SeccompStack::new();
+    trace_stack.push_filter(older_trace).unwrap();
+    trace_stack.push_filter(newer_trace).unwrap();
+    assert_eq!(trace_stack.evaluate(&probe), Ok(SeccompAction::Trace(20)));
+}
+
+#[test]
+fn upper_byte_opcodes_and_invalid_st_stx_encodings_rejected() {
+    use ferrux_seccomp::{BPF_MEMWORDS, BPF_ST, BPF_STX};
+
+    // Upper byte set in u16 opcode must be rejected.
+    let upper_ret = BpfInsn {
+        code: 0x0100 | ferrux_seccomp::BPF_RET | ferrux_seccomp::BPF_K,
+        jt: 0,
+        jf: 0,
+        k: SECCOMP_RET_ALLOW,
+    };
+    assert_eq!(
+        SeccompFilter::from_slice(&[upper_ret]),
+        Err(SeccompError::UnsupportedInstruction {
+            index: 0,
+            code: upper_ret.code
+        })
+    );
+
+    // Extra mode/size bits on BPF_ST or BPF_STX must be rejected.
+    let bad_st = BpfInsn {
+        code: BPF_ST | 0x20,
+        jt: 0,
+        jf: 0,
+        k: 0,
+    };
+    assert_eq!(
+        SeccompFilter::from_slice(&[bad_st, BpfInsn::ret_k(SECCOMP_RET_ALLOW)]),
+        Err(SeccompError::UnsupportedInstruction {
+            index: 0,
+            code: bad_st.code
+        })
+    );
+
+    let bad_stx = BpfInsn {
+        code: BPF_STX | 0x40,
+        jt: 0,
+        jf: 0,
+        k: 0,
+    };
+    assert_eq!(
+        SeccompFilter::from_slice(&[bad_stx, BpfInsn::ret_k(SECCOMP_RET_ALLOW)]),
+        Err(SeccompError::UnsupportedInstruction {
+            index: 0,
+            code: bad_stx.code
+        })
+    );
+
+    // Out-of-range scratch slot index on valid BPF_ST / BPF_STX must be rejected.
+    let oob_st = BpfInsn {
+        code: BPF_ST,
+        jt: 0,
+        jf: 0,
+        k: BPF_MEMWORDS as u32,
+    };
+    assert_eq!(
+        SeccompFilter::from_slice(&[oob_st, BpfInsn::ret_k(SECCOMP_RET_ALLOW)]),
+        Err(SeccompError::InvalidScratchSlot {
+            index: 0,
+            slot: BPF_MEMWORDS as u32
+        })
+    );
+
+    // Direct SeccompFilter::evaluate_fail_closed kills on DIV_X by zero.
+    let div_x = SeccompFilter::from_slice(&[
+        BpfInsn::ld_imm(42),
+        BpfInsn::ldx_imm(0),
+        BpfInsn::alu_x(ferrux_seccomp::BPF_DIV),
+        BpfInsn::ret_k(SECCOMP_RET_ALLOW),
+    ])
+    .unwrap();
+    let probe = SeccompData::new(SYS_READ_X86_64, AUDIT_ARCH_X86_64);
+    assert_eq!(
+        div_x.evaluate_fail_closed(&probe),
+        SeccompAction::KillProcess
+    );
+}

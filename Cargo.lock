@@ -94,6 +94,7 @@ dependencies = [
 name = "ferrux-csprng"
 version = "0.1.0"
 dependencies = [
+ "ferrux",
  "ferrux-types",
 ]
 
@@ -708,6 +709,7 @@ dependencies = [
 name = "ferrux-tcpip"
 version = "0.1.0"
 dependencies = [
+ "ferrux",
  "ferrux-types",
 ]
 
@@ -745,6 +747,7 @@ dependencies = [
 name = "ferrux-tpm"
 version = "0.1.0"
 dependencies = [
+ "ferrux",
  "ferrux-types",
 ]
 

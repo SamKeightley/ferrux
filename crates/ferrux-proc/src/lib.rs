@@ -31,6 +31,7 @@ pub struct ProcMeta {
     pub umask: u32,
     cwd: [u8; MAX_CWD_LEN],
     cwd_len: usize,
+    has_execed: bool,
 }
 
 impl ProcMeta {
@@ -51,7 +52,14 @@ impl ProcMeta {
             umask: DEFAULT_UMASK,
             cwd,
             cwd_len: 1,
+            has_execed: false,
         }
+    }
+
+    /// Returns `true` if this process has performed an `execve` since creation.
+    #[must_use]
+    pub const fn has_execed(&self) -> bool {
+        self.has_execed
     }
 
     /// Returns the raw byte slice of the process's current working directory.
@@ -196,8 +204,121 @@ impl<const N: usize> ProcTable<N> {
             umask: parent.umask,
             cwd: parent.cwd,
             cwd_len: parent.cwd_len,
+            has_execed: false,
         };
         self.procs.insert(child)
+    }
+
+    /// Marks `pid` as having executed `execve`, which bars its parent from
+    /// subsequently changing its process group via [`Self::setpgid_checked`].
+    pub fn mark_exec(&mut self, pid: Pid) -> Result<(), Errno> {
+        let id = self.find_id(pid).ok_or(Errno::Esrch)?;
+        let meta = self.procs.get_mut(id).ok_or(Errno::Esrch)?;
+        meta.has_execed = true;
+        Ok(())
+    }
+
+    /// Creates a new session with `pid` as both session leader and process group leader
+    /// (`setsid(2)`). Returns `Err(Errno::Eperm)` if any process already has `pgid == pid`.
+    pub fn setsid(&mut self, pid: Pid) -> Result<Pid, Errno> {
+        let target_id = self.find_id(pid).ok_or(Errno::Esrch)?;
+        for (_, other) in self.procs.iter() {
+            if other.pgid == pid {
+                return Err(Errno::Eperm);
+            }
+        }
+        let meta = self.procs.get_mut(target_id).ok_or(Errno::Esrch)?;
+        meta.sid = pid;
+        meta.pgid = pid;
+        Ok(pid)
+    }
+
+    /// Removes `pid` from the process table and reparents any orphaned children to PID 1.
+    ///
+    /// - Returns `Err(Errno::Esrch)` if `pid` does not exist (or if children need reparenting
+    ///   and PID 1 is not present).
+    /// - Returns `Err(Errno::Eperm)` if attempting to remove PID 1 while it still has children.
+    pub fn remove_process(&mut self, pid: Pid) -> Result<ProcMeta, Errno> {
+        let target_id = self.find_id(pid).ok_or(Errno::Esrch)?;
+        let has_children = self.procs.iter().any(|(_, meta)| meta.ppid == pid);
+        if has_children {
+            if pid == Pid(1) {
+                return Err(Errno::Eperm);
+            }
+            if self.get(Pid(1)).is_none() {
+                return Err(Errno::Esrch);
+            }
+            for (_, meta) in self.procs.iter_mut() {
+                if meta.ppid == pid {
+                    meta.ppid = Pid(1);
+                }
+            }
+        }
+        self.procs.remove(target_id).ok_or(Errno::Esrch)
+    }
+
+    /// Sets the process group ID of `target_pid` on behalf of `caller_pid`, enforcing
+    /// POSIX / Linux `setpgid(2)` (`kernel/sys.c`) authorization checks:
+    ///
+    /// - `target_pid == Pid(0)` targets `caller_pid`; `new_pgid == Pid(0)` sets `pgid = target`.
+    /// - Caller may only modify itself or a direct child (`ESRCH` otherwise).
+    /// - Modifying a child in a different session returns `EPERM`.
+    /// - Modifying a child that has already called `execve` returns `EACCES`.
+    /// - A session leader (`target.pid == target.sid`) cannot change group (`EPERM`).
+    /// - Moving into an existing group requires that group to exist in the caller's session (`EPERM`).
+    pub fn setpgid_checked(
+        &mut self,
+        caller_pid: Pid,
+        target_pid: Pid,
+        new_pgid: Pid,
+    ) -> Result<(), Errno> {
+        let caller = *self.get(caller_pid).ok_or(Errno::Esrch)?;
+        let resolved_pid = if target_pid == ROOT_PPID {
+            caller_pid
+        } else {
+            target_pid
+        };
+        let target_pgid = if new_pgid == ROOT_PPID {
+            resolved_pid
+        } else {
+            new_pgid
+        };
+        let target_id = self.find_id(resolved_pid).ok_or(Errno::Esrch)?;
+        let target = *self.procs.get(target_id).ok_or(Errno::Esrch)?;
+
+        if target.ppid == caller.pid {
+            if target.sid != caller.sid {
+                return Err(Errno::Eperm);
+            }
+            if target.has_execed {
+                return Err(Errno::Eacces);
+            }
+        } else if target.pid != caller.pid {
+            return Err(Errno::Esrch);
+        }
+
+        if target.pid == target.sid {
+            return Err(Errno::Eperm);
+        }
+
+        if target_pgid != resolved_pid {
+            let mut found_in_session = false;
+            for (_, other) in self.procs.iter() {
+                if other.pgid == target_pgid {
+                    if other.sid != caller.sid {
+                        return Err(Errno::Eperm);
+                    }
+                    found_in_session = true;
+                }
+            }
+            if !found_in_session {
+                return Err(Errno::Eperm);
+            }
+        }
+
+        let meta = self.procs.get_mut(target_id).ok_or(Errno::Esrch)?;
+        meta.pgid = target_pgid;
+        Ok(())
     }
 
     /// Sets the process group ID of `pid`.
@@ -309,6 +430,7 @@ impl<const N: usize> ProcTable<N> {
             hasher.write_u32(meta.gid.0);
             hasher.write_u32(meta.egid.0);
             hasher.write_u32(meta.umask);
+            hasher.write_bytes(&[u8::from(meta.has_execed)]);
             hasher.write_u64(meta.cwd_len as u64);
             hasher.write_bytes(meta.cwd_bytes());
         }

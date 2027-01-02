@@ -81,6 +81,8 @@ pub enum LandlockError {
     Ebadf = 9,
     /// Access denied by active Landlock domain (`EACCES`).
     Eacces = 13,
+    /// Cross-scope link/rename denied because `LANDLOCK_ACCESS_FS_REFER` is not permitted (`EXDEV`).
+    Exdev = 18,
     /// Invalid argument or access bitmask (`EINVAL`).
     Einval = 22,
     /// Fixed-capacity ruleset or rule storage exhausted (`ENOSPC`).
@@ -96,6 +98,7 @@ impl LandlockError {
             Self::E2big => -7,
             Self::Ebadf => -9,
             Self::Eacces => -13,
+            Self::Exdev => -18,
             Self::Einval => -22,
             Self::Enospc => -28,
         }
@@ -207,11 +210,7 @@ impl<const RULES: usize> Ruleset<RULES> {
         Err(LandlockError::Enospc)
     }
 
-    fn allows(&self, inode_chain: &[u64], requested: AccessFs) -> bool {
-        let checked = requested.intersect(self.handled_access_fs);
-        if checked.is_empty() {
-            return true;
-        }
+    fn granted_for(&self, inode_chain: &[u64]) -> AccessFs {
         let mut granted = AccessFs::empty();
         for &inode in inode_chain {
             for rule in self.rules.iter().flatten() {
@@ -219,11 +218,19 @@ impl<const RULES: usize> Ruleset<RULES> {
                     granted = granted.union(rule.allowed_access);
                 }
             }
-            if granted.contains(checked) {
-                return true;
-            }
         }
-        false
+        granted
+    }
+
+    fn allows(&self, inode_chain: &[u64], requested: AccessFs) -> bool {
+        // Linux Landlock ABI: `REFER` is always implicitly handled by any active
+        // filesystem ruleset even if omitted from `handled_access_fs`.
+        let effective_handled = self.handled_access_fs.union(AccessFs(REFER));
+        let checked = requested.intersect(effective_handled);
+        if checked.is_empty() {
+            return true;
+        }
+        self.granted_for(inode_chain).contains(checked)
     }
 }
 
@@ -235,11 +242,7 @@ struct DomainLayer<const RULES: usize> {
 }
 
 impl<const RULES: usize> DomainLayer<RULES> {
-    fn allows(&self, inode_chain: &[u64], requested: AccessFs) -> bool {
-        let checked = requested.intersect(self.handled_access_fs);
-        if checked.is_empty() {
-            return true;
-        }
+    fn granted_for(&self, inode_chain: &[u64]) -> AccessFs {
         let mut granted = AccessFs::empty();
         for &inode in inode_chain {
             for rule in self.rules.iter().flatten() {
@@ -247,11 +250,19 @@ impl<const RULES: usize> DomainLayer<RULES> {
                     granted = granted.union(rule.allowed_access);
                 }
             }
-            if granted.contains(checked) {
-                return true;
-            }
         }
-        false
+        granted
+    }
+
+    fn allows(&self, inode_chain: &[u64], requested: AccessFs) -> bool {
+        // Linux Landlock ABI: `REFER` is always implicitly handled (and therefore
+        // denied unless explicitly handled and granted) by any active domain layer.
+        let effective_handled = self.handled_access_fs.union(AccessFs(REFER));
+        let checked = requested.intersect(effective_handled);
+        if checked.is_empty() {
+            return true;
+        }
+        self.granted_for(inode_chain).contains(checked)
     }
 }
 
@@ -462,7 +473,9 @@ impl<const RS: usize, const RULES: usize, const DEPTH: usize> LandlockTable<RS, 
 
     /// Checks whether all active stacked domains allow `requested` access along `inode_chain`.
     ///
-    /// Bits not in a domain's `handled_access_fs` pass through unrestricted for that domain.
+    /// Bits not in a domain's `handled_access_fs` pass through unrestricted for that domain,
+    /// except [`REFER`], which is implicitly handled and denied unless explicitly handled
+    /// and granted by a rule (matching Linux Landlock ABI v1/v2 semantics).
     pub fn check_access(
         &self,
         inode_chain: &[u64],
@@ -472,6 +485,64 @@ impl<const RS: usize, const RULES: usize, const DEPTH: usize> LandlockTable<RS, 
             if !layer.allows(inode_chain, requested) {
                 return Err(LandlockError::Eacces);
             }
+        }
+        Ok(())
+    }
+
+    /// Checks a cross-directory (or same-directory) move/link operation from `src_chain`
+    /// to `dst_chain` matching Linux `security/landlock/fs.c` `current_check_refer_path`.
+    ///
+    /// - Same-directory operations (`src_chain == dst_chain`) do not require [`REFER`].
+    /// - Cross-directory operations enforce non-`REFER` rights (`EACCES` prioritized over
+    ///   `EXDEV`), implicitly deny reparenting with [`LandlockError::Exdev`] whenever any
+    ///   active domain does not explicitly handle and grant [`REFER`] on both `src_chain`
+    ///   and `dst_chain`, and forbid moving/linking into a destination whose granted rights
+    ///   are not a subset of the source's granted rights (preventing scope widening).
+    pub fn check_refer(
+        &self,
+        src_chain: &[u64],
+        dst_chain: &[u64],
+        src_requested: AccessFs,
+        dst_requested: AccessFs,
+    ) -> Result<(), LandlockError> {
+        let non_refer_mask = AccessFs(ACCESS_FS_ALL & !REFER);
+        let src_base = src_requested.intersect(non_refer_mask);
+        let dst_base = dst_requested.intersect(non_refer_mask);
+
+        if src_chain == dst_chain {
+            return self.check_access(dst_chain, src_base.union(dst_base));
+        }
+
+        let mut refer_denied = false;
+        for layer in self.domains.iter().flatten() {
+            let src_granted = layer.granted_for(src_chain);
+            let dst_granted = layer.granted_for(dst_chain);
+
+            let src_checked = src_base.intersect(layer.handled_access_fs);
+            let dst_checked = dst_base.intersect(layer.handled_access_fs);
+            if !src_granted.contains(src_checked) || !dst_granted.contains(dst_checked) {
+                return Err(LandlockError::Eacces);
+            }
+
+            let refer_bit = AccessFs(REFER);
+            if !layer.handled_access_fs.contains(refer_bit)
+                || !src_granted.contains(refer_bit)
+                || !dst_granted.contains(refer_bit)
+            {
+                refer_denied = true;
+                continue;
+            }
+
+            // Destination hierarchy must not widen granted rights beyond source hierarchy.
+            let dst_non_refer = dst_granted.intersect(non_refer_mask);
+            let src_non_refer = src_granted.intersect(non_refer_mask);
+            if !src_non_refer.contains(dst_non_refer) {
+                refer_denied = true;
+            }
+        }
+
+        if refer_denied {
+            return Err(LandlockError::Exdev);
         }
         Ok(())
     }

@@ -434,6 +434,9 @@ impl BpfInsn {
         let class = self.opcode & BPF_CLASS_MASK;
         match class {
             BPF_ALU | BPF_ALU64 => {
+                if self.off != 0 {
+                    return Err(BpfError::InvalidOpcode(self.opcode));
+                }
                 let is_64 = class == BPF_ALU64;
                 let op = match AluOp::from_opcode(self.opcode) {
                     Ok(op) => op,
@@ -573,8 +576,17 @@ impl RegState {
         !matches!(self, Self::Uninit)
     }
 
-    const fn is_known_zero(self) -> bool {
-        matches!(self, Self::KnownScalar(0))
+    const fn is_known_zero(self, is_64: bool) -> bool {
+        match self {
+            Self::KnownScalar(v) => {
+                if is_64 {
+                    v == 0
+                } else {
+                    (v as u32) == 0
+                }
+            }
+            _ => false,
+        }
     }
 
     const fn merge(self, other: Self) -> Self {
@@ -800,7 +812,7 @@ fn eval_abstract_alu(
     if !matches!(op, AluOp::Mov) && !dst_state.is_init() {
         return Err(BpfError::UninitializedRegister { pc, reg: 0 });
     }
-    if matches!(op, AluOp::Div | AluOp::Mod) && src_state.is_known_zero() {
+    if matches!(op, AluOp::Div | AluOp::Mod) && src_state.is_known_zero(is_64) {
         return Err(BpfError::DivByZero { pc });
     }
     match (op, dst_state, src_state) {
@@ -812,6 +824,14 @@ fn eval_abstract_alu(
         (AluOp::Mov, _, RegState::StackPtr(off)) if is_64 => Ok(RegState::StackPtr(off)),
         (AluOp::Mov, _, RegState::UnknownScalar) => Ok(RegState::UnknownScalar),
         (AluOp::Mov, _, RegState::StackPtr(_)) => Ok(RegState::UnknownScalar),
+        (AluOp::Neg, RegState::KnownScalar(a), _) => {
+            let res = if is_64 {
+                a.wrapping_neg()
+            } else {
+                u64::from((a as u32).wrapping_neg())
+            };
+            Ok(RegState::KnownScalar(res))
+        }
         (AluOp::Xor, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
             let res = a ^ b;
             Ok(RegState::KnownScalar(if is_64 {
@@ -819,6 +839,38 @@ fn eval_abstract_alu(
             } else {
                 u64::from(res as u32)
             }))
+        }
+        (AluOp::Or, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
+            let res = a | b;
+            Ok(RegState::KnownScalar(if is_64 {
+                res
+            } else {
+                u64::from(res as u32)
+            }))
+        }
+        (AluOp::And, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
+            let res = a & b;
+            Ok(RegState::KnownScalar(if is_64 {
+                res
+            } else {
+                u64::from(res as u32)
+            }))
+        }
+        (AluOp::Lsh, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
+            let res = if is_64 {
+                a.wrapping_shl((b & 63) as u32)
+            } else {
+                u64::from((a as u32).wrapping_shl((b as u32) & 31))
+            };
+            Ok(RegState::KnownScalar(res))
+        }
+        (AluOp::Rsh, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
+            let res = if is_64 {
+                a.wrapping_shr((b & 63) as u32)
+            } else {
+                u64::from((a as u32).wrapping_shr((b as u32) & 31))
+            };
+            Ok(RegState::KnownScalar(res))
         }
         (AluOp::Add, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
             let res = a.wrapping_add(b);
@@ -830,6 +882,14 @@ fn eval_abstract_alu(
         }
         (AluOp::Sub, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
             let res = a.wrapping_sub(b);
+            Ok(RegState::KnownScalar(if is_64 {
+                res
+            } else {
+                u64::from(res as u32)
+            }))
+        }
+        (AluOp::Mul, RegState::KnownScalar(a), RegState::KnownScalar(b)) => {
+            let res = a.wrapping_mul(b);
             Ok(RegState::KnownScalar(if is_64 {
                 res
             } else {
@@ -1011,12 +1071,35 @@ pub fn verify_program(insns: &[BpfInsn]) -> Result<VerifiedProgram<'_>, BpfError
         return Err(BpfError::ProgramTooLarge);
     }
 
+    let len = insns.len();
+    // Upfront structural validation of every instruction (including unreachable dead code)
+    // so malformed opcodes, bad registers, non-zero ALU offsets, invalid jumps, or static
+    // immediate zero divisors can never slip through unverified.
+    let mut scan_pc = 0usize;
+    while scan_pc < len {
+        let insn = insns.get(scan_pc).copied().ok_or(BpfError::MissingExit)?;
+        let decoded = insn.decode()?;
+        match decoded {
+            DecodedInsn::Ja { off } | DecodedInsn::Jmp { off, .. } => {
+                let _ = checked_forward_target(scan_pc, off, len)?;
+            }
+            DecodedInsn::Alu {
+                op: AluOp::Div | AluOp::Mod,
+                src: OperandSrc::Imm(0),
+                ..
+            } => {
+                return Err(BpfError::DivByZero { pc: scan_pc });
+            }
+            _ => {}
+        }
+        scan_pc = scan_pc.checked_add(1).ok_or(BpfError::ProgramTooLarge)?;
+    }
+
     let mut states: [Option<VerifierState>; MAX_INSNS] = [None; MAX_INSNS];
     if let Some(first) = states.first_mut() {
         *first = Some(VerifierState::entry());
     }
 
-    let len = insns.len();
     let mut pc = 0usize;
     while pc < len {
         let maybe_state = states.get(pc).copied().flatten();
@@ -1031,8 +1114,12 @@ pub fn verify_program(insns: &[BpfInsn]) -> Result<VerifiedProgram<'_>, BpfError
 }
 
 /// Executes a single `ALU`/`ALU64` operation deterministically.
+///
+/// Matches Linux eBPF ISA (RFC 9669): runtime division by zero yields `0`, and
+/// runtime modulo by zero yields the dividend (`dst_val` for 64-bit, zero-extended
+/// low 32 bits for ALU32), without panicking.
 fn exec_alu(
-    pc: usize,
+    _pc: usize,
     is_64: bool,
     op: AluOp,
     dst_val: u64,
@@ -1043,17 +1130,13 @@ fn exec_alu(
             AluOp::Add => dst_val.wrapping_add(src_val),
             AluOp::Sub => dst_val.wrapping_sub(src_val),
             AluOp::Mul => dst_val.wrapping_mul(src_val),
-            AluOp::Div => dst_val
-                .checked_div(src_val)
-                .ok_or(BpfError::DivByZero { pc })?,
+            AluOp::Div => dst_val.checked_div(src_val).unwrap_or(0),
             AluOp::Or => dst_val | src_val,
             AluOp::And => dst_val & src_val,
             AluOp::Lsh => dst_val.wrapping_shl((src_val & 63) as u32),
             AluOp::Rsh => dst_val.wrapping_shr((src_val & 63) as u32),
             AluOp::Neg => dst_val.wrapping_neg(),
-            AluOp::Mod => dst_val
-                .checked_rem(src_val)
-                .ok_or(BpfError::DivByZero { pc })?,
+            AluOp::Mod => dst_val.checked_rem(src_val).unwrap_or(dst_val),
             AluOp::Xor => dst_val ^ src_val,
             AluOp::Mov => src_val,
             AluOp::Arsh => ((dst_val as i64).wrapping_shr((src_val & 63) as u32)) as u64,
@@ -1066,13 +1149,13 @@ fn exec_alu(
             AluOp::Add => d.wrapping_add(s),
             AluOp::Sub => d.wrapping_sub(s),
             AluOp::Mul => d.wrapping_mul(s),
-            AluOp::Div => d.checked_div(s).ok_or(BpfError::DivByZero { pc })?,
+            AluOp::Div => d.checked_div(s).unwrap_or(0),
             AluOp::Or => d | s,
             AluOp::And => d & s,
             AluOp::Lsh => d.wrapping_shl(s & 31),
             AluOp::Rsh => d.wrapping_shr(s & 31),
             AluOp::Neg => d.wrapping_neg(),
-            AluOp::Mod => d.checked_rem(s).ok_or(BpfError::DivByZero { pc })?,
+            AluOp::Mod => d.checked_rem(s).unwrap_or(d),
             AluOp::Xor => d ^ s,
             AluOp::Mov => s,
             AluOp::Arsh => ((d as i32).wrapping_shr(s & 31)) as u32,

@@ -98,9 +98,7 @@ impl PiFutexTable {
     /// - Returns `Err(Errno::Ebusy)` if `pid` already owns `key`.
     /// - Boosts the current owner's `boosted_prio` if `prio < owner.boosted_prio`.
     pub fn lock_pi(&mut self, key: FutexKey, pid: Pid, prio: u8) -> Result<PiLockOutcome, Errno> {
-        if !key.is_aligned() {
-            return Err(Errno::Einval);
-        }
+        key.validate()?;
         if self.waiters.iter().flatten().any(|w| w.pid == pid) {
             return Err(Errno::Einval);
         }
@@ -166,9 +164,7 @@ impl PiFutexTable {
     /// Returns `Ok(Some((new_owner, effective_prio)))` if ownership transferred, or `Ok(None)`
     /// if no waiters remained and the lock is now free.
     pub fn unlock_pi(&mut self, key: FutexKey, owner: Pid) -> Result<Option<(Pid, u8)>, Errno> {
-        if !key.is_aligned() {
-            return Err(Errno::Einval);
-        }
+        key.validate()?;
         let lock_idx = self.find_lock_idx(key).ok_or(Errno::Eperm)?;
         let lock_owner = self
             .locks
@@ -221,7 +217,8 @@ impl PiFutexTable {
                 continue;
             };
             live_locks = live_locks.saturating_add(1);
-            if !lock.key.is_aligned() || lock.boosted_prio > lock.owner_base_prio {
+            lock.key.validate()?;
+            if lock.boosted_prio > lock.owner_base_prio {
                 return Err(Errno::Einval);
             }
             let min_waiter = self
@@ -251,7 +248,8 @@ impl PiFutexTable {
                 continue;
             };
             live_waiters = live_waiters.saturating_add(1);
-            if !w.key.is_aligned() || w.seq == 0 || w.seq >= self.next_seq {
+            w.key.validate()?;
+            if w.seq == 0 || w.seq >= self.next_seq {
                 return Err(Errno::Einval);
             }
             if self.find_lock_idx(w.key).is_none() {

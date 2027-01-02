@@ -236,3 +236,62 @@ fn capacity_saturation_and_slot_reuse() -> Result<(), Errno> {
 
     ft.verify_invariants()
 }
+
+#[test]
+fn address_space_private_keying_null_kernel_rejection_and_requeue_bounds() -> Result<(), Errno> {
+    use ferrux_futex::AddressSpaceId;
+
+    let mut ft = FutexTable::new();
+    let mut out = [Pid(0); 4];
+
+    // 1. Reject NULL and kernel-range / non-canonical VirtAddrs with Efault.
+    let null_key = FutexKey::private_mm(AddressSpaceId(1), VirtAddr(0));
+    let kern_key =
+        FutexKey::private_mm(AddressSpaceId(1), VirtAddr(VirtAddr::KERNEL_CANONICAL_MIN));
+    let noncanon_key = FutexKey::private_mm(AddressSpaceId(1), VirtAddr(0x0000_8000_0000_0000));
+    for bad in [null_key, kern_key, noncanon_key] {
+        assert_eq!(ft.wait(bad, Pid(1), 0, 0), Err(Errno::Efault));
+        assert_eq!(ft.wake(bad, 1, &mut out), Err(Errno::Efault));
+        let good = FutexKey::shared(1, 0x10);
+        assert_eq!(ft.requeue(bad, good, 1, 1, &mut out), Err(Errno::Efault));
+        assert_eq!(ft.requeue(good, bad, 1, 1, &mut out), Err(Errno::Efault));
+    }
+
+    // 2. Threads sharing an AddressSpaceId synchronize on the same private futex,
+    // while a different AddressSpaceId at the same VirtAddr is isolated.
+    let mm_a = FutexKey::private_mm(AddressSpaceId(100), VirtAddr(0x2000));
+    let mm_b = FutexKey::private_mm(AddressSpaceId(200), VirtAddr(0x2000));
+    ft.wait(mm_a, Pid(10), 1, 1)?;
+    ft.wait(mm_a, Pid(11), 1, 1)?;
+    ft.wait(mm_b, Pid(20), 1, 1)?;
+    assert_eq!(ft.waiter_count(mm_a), 2);
+    assert_eq!(ft.waiter_count(mm_b), 1);
+    assert_eq!(ft.wake(mm_a, 2, &mut out)?, 2);
+    assert_eq!(out.get(..2), Some([Pid(10), Pid(11)].as_slice()));
+    assert_eq!(ft.waiter_count(mm_b), 1);
+    assert_eq!(ft.wake(mm_b, 1, &mut out)?, 1);
+
+    // 3. Requeue does not misclassify un-woken waiters as requeued when `woken_out`
+    // is smaller than `max_wake`, and rejects negative/overflowing counts.
+    let k1 = FutexKey::shared(50, 0x00);
+    let k2 = FutexKey::shared(50, 0x04);
+    for p in [1u32, 2, 3, 4] {
+        ft.wait(k1, Pid(p), 0, 0)?;
+    }
+    let mut small_out = [Pid(0); 1];
+    assert_eq!(
+        ft.requeue(k1, k2, usize::MAX, 1, &mut small_out),
+        Err(Errno::Einval)
+    );
+    assert_eq!(
+        ft.requeue(k1, k2, 1, usize::MAX, &mut small_out),
+        Err(Errno::Einval)
+    );
+    // Asking to wake 3 with room for only 1 must wake 1 and requeue 0 (leaving Pid 2,3,4 on k1).
+    assert_eq!(ft.requeue(k1, k2, 3, 2, &mut small_out)?, (1, 0));
+    assert_eq!(small_out, [Pid(1)]);
+    assert_eq!(ft.waiter_count(k1), 3);
+    assert_eq!(ft.waiter_count(k2), 0);
+
+    ft.verify_invariants()
+}

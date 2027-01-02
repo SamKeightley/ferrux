@@ -29,6 +29,8 @@ pub const KMSG_FACILITY_KERN: u8 = 0;
 pub const KMSG_MAX_LEVEL: u8 = 7;
 /// Minimum valid console log level accepted by `SYSLOG_ACTION_CONSOLE_LEVEL`.
 pub const KMSG_MIN_CONSOLE_LEVEL: u8 = 1;
+/// Maximum valid console log level (`KERN_DEBUG + 1`, Linux `CONSOLE_LOGLEVEL_MOTORMOUTH`).
+pub const KMSG_MAX_CONSOLE_LEVEL: u8 = 8;
 /// Default console log level (`0..=7` all visible).
 pub const KMSG_DEFAULT_CONSOLE_LEVEL: u8 = 7;
 
@@ -289,8 +291,10 @@ impl<const N: usize> KmsgRing<N> {
 
     /// Appends a structured kernel log record, overwriting the oldest entry when full.
     ///
-    /// Payloads longer than [`KMSG_MAX_MSG_LEN`] are truncated. Returns the
-    /// assigned monotonic sequence number.
+    /// Control characters (`< 0x20`, `0x7F`, including `\n`) and `\` are escaped as
+    /// `\xHH` on ingestion to prevent `/dev/kmsg` log-line forging. Escaped payloads
+    /// longer than [`KMSG_MAX_MSG_LEN`] are truncated on clean escape boundaries.
+    /// Returns the assigned monotonic sequence number.
     pub fn printk(
         &mut self,
         facility: u8,
@@ -302,11 +306,8 @@ impl<const N: usize> KmsgRing<N> {
             return Err(Errno::Einval);
         }
 
-        let copy_len = msg.len().min(KMSG_MAX_MSG_LEN);
         let mut buf = [0u8; KMSG_MAX_MSG_LEN];
-        if let (Some(dst), Some(src)) = (buf.get_mut(..copy_len), msg.get(..copy_len)) {
-            dst.copy_from_slice(src);
-        }
+        let copy_len = escape_kmsg_msg(msg, &mut buf);
 
         let seq = self.next_seq;
         let record = KmsgRecord {
@@ -400,7 +401,7 @@ impl<const N: usize> KmsgRing<N> {
                 Ok(SyslogResult::Ok)
             }
             SyslogAction::ConsoleLevel(level) => {
-                if !(KMSG_MIN_CONSOLE_LEVEL..=KMSG_MAX_LEVEL).contains(&level) {
+                if !(KMSG_MIN_CONSOLE_LEVEL..=KMSG_MAX_CONSOLE_LEVEL).contains(&level) {
                     return Err(Errno::Einval);
                 }
                 self.console_level = level;
@@ -476,7 +477,9 @@ impl<const N: usize> KmsgRing<N> {
         if N > 0 && self.head >= N {
             return Err("ring head out of bounds");
         }
-        if self.console_level < KMSG_MIN_CONSOLE_LEVEL || self.console_level > KMSG_MAX_LEVEL {
+        if self.console_level < KMSG_MIN_CONSOLE_LEVEL
+            || self.console_level > KMSG_MAX_CONSOLE_LEVEL
+        {
             return Err("console_level out of bounds");
         }
         if self.clear_seq > self.next_seq {
@@ -497,11 +500,46 @@ impl<const N: usize> KmsgRing<N> {
                 if rec.len > KMSG_MAX_MSG_LEN {
                     return Err("record payload length out of bounds");
                 }
+                if rec.msg_bytes().iter().any(|&b| b < 0x20 || b == 0x7f) {
+                    return Err("unescaped control byte in record");
+                }
                 seq = seq.saturating_add(1);
             }
         }
         Ok(())
     }
+}
+
+const HEX_LOWER: [u8; 16] = *b"0123456789abcdef";
+
+fn escape_kmsg_msg(src: &[u8], dst: &mut [u8; KMSG_MAX_MSG_LEN]) -> usize {
+    let mut pos = 0usize;
+    for &b in src {
+        if b < 0x20 || b == 0x7f || b == b'\\' {
+            let Some(end) = pos.checked_add(4) else {
+                break;
+            };
+            if end > KMSG_MAX_MSG_LEN {
+                break;
+            }
+            let hi = HEX_LOWER.get(usize::from(b >> 4)).copied().unwrap_or(b'0');
+            let lo = HEX_LOWER
+                .get(usize::from(b & 0x0f))
+                .copied()
+                .unwrap_or(b'0');
+            if let Some(slice) = dst.get_mut(pos..end) {
+                slice.copy_from_slice(&[b'\\', b'x', hi, lo]);
+            }
+            pos = end;
+        } else {
+            let Some(slot) = dst.get_mut(pos) else {
+                break;
+            };
+            *slot = b;
+            pos = pos.saturating_add(1);
+        }
+    }
+    pos
 }
 
 fn push_byte(out: &mut [u8], pos: &mut usize, byte: u8) -> Result<(), Errno> {

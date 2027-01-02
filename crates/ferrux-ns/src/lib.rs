@@ -202,17 +202,18 @@ impl IdMapEntry {
         Ok(entry)
     }
 
-    /// Validates that `length > 0` and neither the inside nor outside range overflows `u32`.
+    /// Validates that `length > 0`, neither range overflows `u32`, and neither range covers
+    /// `u32::MAX` (`INVALID_UID` / `INVALID_GID`, matching Linux `kernel/user_namespace.c`).
     pub fn validate(&self) -> Result<(), Errno> {
         if self.length == 0 {
             return Err(Errno::Einval);
         }
-        // Reject ranges that extend past u32::MAX (half-open end <= u32::MAX + 1).
-        let max_offset = self.length.checked_sub(1).ok_or(Errno::Einval)?;
-        if self.inside_id.checked_add(max_offset).is_none() {
+        // Half-open end `start + length` must fit in `u32`, which guarantees inclusive
+        // end `start + length - 1 < u32::MAX` (strictly excluding `INVALID_UID`/`INVALID_GID`).
+        if self.inside_id.checked_add(self.length).is_none() {
             return Err(Errno::Einval);
         }
-        if self.outside_id.checked_add(max_offset).is_none() {
+        if self.outside_id.checked_add(self.length).is_none() {
             return Err(Errno::Einval);
         }
         Ok(())
@@ -393,6 +394,28 @@ impl<const N: usize> IdMap<N> {
         }
         self.written = true;
         Ok(())
+    }
+
+    /// Returns `true` if the half-open inside range `[start, start + length)` is
+    /// completely contained within a single mapped extent of `self`
+    /// (matching Linux `map_id_range_down` parent-namespace containment).
+    #[must_use]
+    pub fn contains_inside_range(&self, start: u32, length: u32) -> bool {
+        if length == 0 {
+            return false;
+        }
+        let Some(end) = start.checked_add(length) else {
+            return false;
+        };
+        for entry in self.entries.iter().take(self.len).flatten() {
+            if let Some(p_end) = entry.inside_id.checked_add(entry.length)
+                && start >= entry.inside_id
+                && end <= p_end
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Forward mapping: translates an inside namespace ID to an outside ID.
@@ -850,22 +873,75 @@ impl<const N: usize> NamespaceTable<N> {
         self.decrement_ref(old_id)
     }
 
-    /// Atomically writes the UID mapping table for a user namespace.
+    /// Atomically writes the UID mapping table for a user namespace, enforcing parent
+    /// user namespace extent containment (matching Linux `kernel/user_namespace.c`).
     pub fn write_uid_map(&mut self, user_ns: NsId, entries: &[IdMapEntry]) -> Result<(), Errno> {
-        let slot = self.get_mut(user_ns).ok_or(Errno::Enoent)?;
-        if slot.kind != NsKind::User {
-            return Err(Errno::Einval);
-        }
-        slot.uid_map.write_map(entries)
+        self.write_id_map(user_ns, entries, true)
     }
 
-    /// Atomically writes the GID mapping table for a user namespace.
+    /// Atomically writes the GID mapping table for a user namespace, enforcing parent
+    /// user namespace extent containment (matching Linux `kernel/user_namespace.c`).
     pub fn write_gid_map(&mut self, user_ns: NsId, entries: &[IdMapEntry]) -> Result<(), Errno> {
-        let slot = self.get_mut(user_ns).ok_or(Errno::Enoent)?;
-        if slot.kind != NsKind::User {
+        self.write_id_map(user_ns, entries, false)
+    }
+
+    fn write_id_map(
+        &mut self,
+        user_ns: NsId,
+        entries: &[IdMapEntry],
+        is_uid: bool,
+    ) -> Result<(), Errno> {
+        let (parent_id, already_written) = {
+            let slot = self.get(user_ns).ok_or(Errno::Enoent)?;
+            if slot.kind != NsKind::User {
+                return Err(Errno::Einval);
+            }
+            let written = if is_uid {
+                slot.uid_map.is_written()
+            } else {
+                slot.gid_map.is_written()
+            };
+            (slot.parent, written)
+        };
+        if already_written {
+            return Err(Errno::Eperm);
+        }
+        if entries.is_empty() {
             return Err(Errno::Einval);
         }
-        slot.gid_map.write_map(entries)
+        if entries.len() > MAX_ID_MAP_ENTRIES {
+            return Err(Errno::Enospc);
+        }
+        for (i, &entry) in entries.iter().enumerate() {
+            entry.validate()?;
+            for &prev in entries.iter().take(i) {
+                if entry.overlaps(&prev) {
+                    return Err(Errno::Einval);
+                }
+            }
+        }
+        if let Some(pid) = parent_id {
+            let parent = self.get(pid).ok_or(Errno::Enoent)?;
+            let parent_map = if is_uid {
+                &parent.uid_map
+            } else {
+                &parent.gid_map
+            };
+            if !parent_map.is_written() {
+                return Err(Errno::Eperm);
+            }
+            for entry in entries {
+                if !parent_map.contains_inside_range(entry.outside_id, entry.length) {
+                    return Err(Errno::Eperm);
+                }
+            }
+        }
+        let slot = self.get_mut(user_ns).ok_or(Errno::Enoent)?;
+        if is_uid {
+            slot.uid_map.write_map(entries)
+        } else {
+            slot.gid_map.write_map(entries)
+        }
     }
 
     /// Forward UID translation (inside `user_ns` -> outside/parent namespace).
