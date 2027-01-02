@@ -1,16 +1,31 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-//! Deterministic, zero-allocation USB 2.0 descriptor framing, setup-packet
-//! codecs, and standard device state machine.
+//! Deterministic, zero-allocation USB 2.0 descriptor framing, bounded
+//! configuration-tree parsing, setup-packet codecs, endpoint validation,
+//! and standard device state machine.
 
 use ferrux_types::{DeterministicHasher, Errno};
 
 // Standard USB descriptor type codes (USB 2.0 spec Table 9-5).
 pub const USB_DESC_DEVICE: u8 = 0x01;
 pub const USB_DESC_CONFIG: u8 = 0x02;
+pub const USB_DESC_STRING: u8 = 0x03;
 pub const USB_DESC_INTERFACE: u8 = 0x04;
 pub const USB_DESC_ENDPOINT: u8 = 0x05;
+
+// Standard USB request codes (USB 2.0 spec Table 9-4).
+pub const USB_REQ_GET_STATUS: u8 = 0x00;
+pub const USB_REQ_CLEAR_FEATURE: u8 = 0x01;
+pub const USB_REQ_SET_FEATURE: u8 = 0x03;
+pub const USB_REQ_SET_ADDRESS: u8 = 0x05;
+pub const USB_REQ_GET_DESCRIPTOR: u8 = 0x06;
+pub const USB_REQ_SET_DESCRIPTOR: u8 = 0x07;
+pub const USB_REQ_GET_CONFIGURATION: u8 = 0x08;
+pub const USB_REQ_SET_CONFIGURATION: u8 = 0x09;
+pub const USB_REQ_GET_INTERFACE: u8 = 0x0A;
+pub const USB_REQ_SET_INTERFACE: u8 = 0x0B;
+pub const USB_REQ_SYNCH_FRAME: u8 = 0x0C;
 
 // Exact wire sizes in bytes.
 pub const USB_DEVICE_DESC_LEN: usize = 18;
@@ -21,6 +36,10 @@ pub const USB_SETUP_PACKET_LEN: usize = 8;
 
 /// Maximum valid 7-bit USB device address.
 pub const USB_MAX_ADDRESS: u8 = 127;
+/// Maximum valid 4-bit USB endpoint number (`0..=15`).
+pub const USB_MAX_ENDPOINT_NUM: u8 = 15;
+/// Bitmask for endpoint/setup direction bit (`IN = 1`, `OUT = 0`).
+pub const USB_DIR_IN: u8 = 0x80;
 
 fn read_u8(buf: &[u8], idx: usize) -> Result<u8, Errno> {
     buf.get(idx).copied().ok_or(Errno::Einval)
@@ -43,6 +62,41 @@ fn check_header(buf: &[u8], expected_len: usize, expected_type: u8) -> Result<()
         return Err(Errno::Einval);
     }
     Ok(())
+}
+
+/// Transfer direction encoded in `bmRequestType` bit 7 or `bEndpointAddress` bit 7.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum UsbDirection {
+    HostToDevice,
+    DeviceToHost,
+}
+
+/// Request type encoded in `bmRequestType` bits `[6:5]`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum UsbRequestType {
+    Standard,
+    Class,
+    Vendor,
+    Reserved,
+}
+
+/// Request recipient encoded in `bmRequestType` bits `[4:0]`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum UsbRecipient {
+    Device,
+    Interface,
+    Endpoint,
+    Other,
+    Reserved(u8),
+}
+
+/// Endpoint transfer type encoded in `bmAttributes` bits `[1:0]`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum UsbTransferType {
+    Control,
+    Isochronous,
+    Bulk,
+    Interrupt,
 }
 
 /// USB 2.0 Device Descriptor (18 bytes).
@@ -111,6 +165,15 @@ impl UsbDeviceDesc {
             num_configurations: read_u8(buf, 17)?,
         })
     }
+
+    /// Validates `max_packet_size0` against USB 2.0 allowed values (`8`, `16`, `32`, `64`).
+    pub const fn validate_ep0(&self) -> Result<(), Errno> {
+        if matches!(self.max_packet_size0, 8 | 16 | 32 | 64) {
+            Ok(())
+        } else {
+            Err(Errno::Einval)
+        }
+    }
 }
 
 /// USB 2.0 Configuration Descriptor (9 bytes).
@@ -153,6 +216,24 @@ impl UsbConfigDesc {
             bm_attributes: read_u8(buf, 7)?,
             max_power: read_u8(buf, 8)?,
         })
+    }
+
+    /// Returns `true` if bit 6 (`Self-powered`) is set in `bm_attributes`.
+    #[must_use]
+    pub const fn is_self_powered(&self) -> bool {
+        (self.bm_attributes & (1 << 6)) != 0
+    }
+
+    /// Returns `true` if bit 5 (`Remote Wakeup`) is set in `bm_attributes`.
+    #[must_use]
+    pub const fn remote_wakeup(&self) -> bool {
+        (self.bm_attributes & (1 << 5)) != 0
+    }
+
+    /// Returns the maximum bus power consumption in milliamperes (`bMaxPower * 2`).
+    #[must_use]
+    pub const fn max_power_ma(&self) -> u16 {
+        (self.max_power as u16).saturating_mul(2)
     }
 }
 
@@ -235,6 +316,173 @@ impl UsbEndpointDesc {
             interval: read_u8(buf, 6)?,
         })
     }
+
+    /// Returns the endpoint direction (`bEndpointAddress` bit 7).
+    #[must_use]
+    pub const fn direction(&self) -> UsbDirection {
+        if (self.endpoint_address & USB_DIR_IN) != 0 {
+            UsbDirection::DeviceToHost
+        } else {
+            UsbDirection::HostToDevice
+        }
+    }
+
+    /// Returns the 4-bit endpoint number (`bEndpointAddress[3:0]`).
+    #[must_use]
+    pub const fn endpoint_number(&self) -> u8 {
+        self.endpoint_address & USB_MAX_ENDPOINT_NUM
+    }
+
+    /// Returns the endpoint transfer type (`bmAttributes[1:0]`).
+    #[must_use]
+    pub const fn transfer_type(&self) -> UsbTransferType {
+        match self.bm_attributes & 0x03 {
+            0 => UsbTransferType::Control,
+            1 => UsbTransferType::Isochronous,
+            2 => UsbTransferType::Bulk,
+            _ => UsbTransferType::Interrupt,
+        }
+    }
+
+    /// Returns the maximum packet size in bytes (`wMaxPacketSize[10:0]`).
+    #[must_use]
+    pub const fn max_packet_size_bytes(&self) -> u16 {
+        self.max_packet_size & 0x07FF
+    }
+
+    /// Returns the number of additional transactions per microframe (`wMaxPacketSize[12:11]`).
+    #[must_use]
+    pub const fn additional_transactions(&self) -> u8 {
+        ((self.max_packet_size >> 11) & 0x03) as u8
+    }
+
+    /// Validates that `max_packet_size_bytes() > 0` and reserved bits in
+    /// `bEndpointAddress` (`[6:4]`) are zero.
+    pub const fn validate(&self) -> Result<(), Errno> {
+        if (self.endpoint_address & 0x70) != 0 || self.max_packet_size_bytes() == 0 {
+            return Err(Errno::Einval);
+        }
+        if self.additional_transactions() > 2 {
+            return Err(Errno::Einval);
+        }
+        Ok(())
+    }
+}
+
+/// Decoded item yielded by [`UsbDescIter`] while walking a bounded USB descriptor buffer.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum UsbDescItem<'a> {
+    Device(UsbDeviceDesc),
+    Config(UsbConfigDesc),
+    Interface(UsbInterfaceDesc),
+    Endpoint(UsbEndpointDesc),
+    Other { desc_type: u8, bytes: &'a [u8] },
+}
+
+/// Zero-allocation bounded iterator over concatenated USB descriptors.
+#[derive(Debug, Copy, Clone)]
+pub struct UsbDescIter<'a> {
+    buf: &'a [u8],
+    offset: usize,
+    failed: bool,
+}
+
+impl UsbDescIter<'_> {
+    /// Returns `true` if traversal stopped because a malformed or truncated descriptor was seen.
+    #[must_use]
+    pub const fn had_error(&self) -> bool {
+        self.failed
+    }
+}
+
+/// Creates a bounded iterator over concatenated USB descriptors in `buf`.
+#[must_use]
+pub const fn iter_descriptors(buf: &[u8]) -> UsbDescIter<'_> {
+    UsbDescIter {
+        buf,
+        offset: 0,
+        failed: false,
+    }
+}
+
+impl<'a> Iterator for UsbDescIter<'a> {
+    type Item = UsbDescItem<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed || self.offset >= self.buf.len() {
+            return None;
+        }
+        let rest = self.buf.get(self.offset..)?;
+        let raw_len = *rest.first()?;
+        let desc_len = usize::from(raw_len);
+        if desc_len < 2 || desc_len > rest.len() {
+            self.failed = true;
+            return None;
+        }
+        let desc_type = *rest.get(1)?;
+        let slice = rest.get(..desc_len)?;
+
+        let item = match desc_type {
+            USB_DESC_DEVICE => match UsbDeviceDesc::decode(slice) {
+                Ok(d) => UsbDescItem::Device(d),
+                Err(_) => {
+                    self.failed = true;
+                    return None;
+                }
+            },
+            USB_DESC_CONFIG => match UsbConfigDesc::decode(slice) {
+                Ok(c) => UsbDescItem::Config(c),
+                Err(_) => {
+                    self.failed = true;
+                    return None;
+                }
+            },
+            USB_DESC_INTERFACE => match UsbInterfaceDesc::decode(slice) {
+                Ok(i) => UsbDescItem::Interface(i),
+                Err(_) => {
+                    self.failed = true;
+                    return None;
+                }
+            },
+            USB_DESC_ENDPOINT => match UsbEndpointDesc::decode(slice) {
+                Ok(e) => UsbDescItem::Endpoint(e),
+                Err(_) => {
+                    self.failed = true;
+                    return None;
+                }
+            },
+            other => UsbDescItem::Other {
+                desc_type: other,
+                bytes: slice,
+            },
+        };
+
+        self.offset = self.offset.checked_add(desc_len)?;
+        Some(item)
+    }
+}
+
+/// Validates a complete configuration descriptor bundle: `buf` must begin with a
+/// valid [`UsbConfigDesc`] whose `wTotalLength` fits within `buf`, and every
+/// nested descriptor must be well-formed without truncation or zero length.
+///
+/// Returns `(config_desc, total_descriptor_count)`.
+pub fn validate_config_bundle(buf: &[u8]) -> Result<(UsbConfigDesc, usize), Errno> {
+    let cfg = UsbConfigDesc::decode(buf)?;
+    let total_len = usize::from(cfg.total_length);
+    if total_len < USB_CONFIG_DESC_LEN || total_len > buf.len() {
+        return Err(Errno::Einval);
+    }
+    let bounded = buf.get(..total_len).ok_or(Errno::Einval)?;
+    let mut iter = iter_descriptors(bounded);
+    let mut count = 0usize;
+    while iter.next().is_some() {
+        count = count.saturating_add(1);
+    }
+    if iter.had_error() {
+        return Err(Errno::Einval);
+    }
+    Ok((cfg, count))
 }
 
 /// USB 2.0 Control Transfer Setup Packet (8 bytes).
@@ -279,6 +527,39 @@ impl UsbSetupPacket {
             w_index: read_u16_le(buf, 4)?,
             w_length: read_u16_le(buf, 6)?,
         })
+    }
+
+    /// Returns the data-stage direction (`bmRequestType` bit 7).
+    #[must_use]
+    pub const fn direction(&self) -> UsbDirection {
+        if (self.bm_request_type & USB_DIR_IN) != 0 {
+            UsbDirection::DeviceToHost
+        } else {
+            UsbDirection::HostToDevice
+        }
+    }
+
+    /// Returns the request type (`bmRequestType[6:5]`).
+    #[must_use]
+    pub const fn request_type(&self) -> UsbRequestType {
+        match (self.bm_request_type >> 5) & 0x03 {
+            0 => UsbRequestType::Standard,
+            1 => UsbRequestType::Class,
+            2 => UsbRequestType::Vendor,
+            _ => UsbRequestType::Reserved,
+        }
+    }
+
+    /// Returns the request recipient (`bmRequestType[4:0]`).
+    #[must_use]
+    pub const fn recipient(&self) -> UsbRecipient {
+        match self.bm_request_type & 0x1F {
+            0 => UsbRecipient::Device,
+            1 => UsbRecipient::Interface,
+            2 => UsbRecipient::Endpoint,
+            3 => UsbRecipient::Other,
+            other => UsbRecipient::Reserved(other),
+        }
     }
 }
 
